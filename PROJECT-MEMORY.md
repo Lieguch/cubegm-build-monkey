@@ -5638,3 +5638,22 @@ qemu 里程碑一律**降级为参考**。
 3. 假桩覆盖：DRM 17 → `tools/guest_shim/drm_stub.c`、ALSA 20 → `alsa_stub.c`；门禁 = `tools/driver_stub_coverage.py`
    （37/37 PASS，判别力自证：正 PASS / 截断桩 FAIL）。driver.so 自身**不逆向不重写**（降级为桩对象）。
 4. `driver_so.h`（700zx1/mini_rkgame，SF3000）**仅存档**，不再作本机对齐依据。同族符号跨 SoC 必须逐台实测，不允许盲等同。
+
+---
+
+## 纪律 160（2026-10-07，R163）：假桩门禁产物级三腿 + objcopy 假绿事故
+
+1. 假桩门禁现在是**三腿**（`tools/driver_stub_coverage.py` + `tools/driver_stub_elf_gate.sh`）：
+   腿1 源级正例 / 腿2 源级反例（点名 drmModeAddFB2）/ 腿3 **产物级**（真桩 DSO 的 `.dynsym` 导出集合
+   必须是 37 项需求的超集，且按 `bind ∈ {GLOBAL,WEAK}` + 非 hidden 过滤——LOCAL/hidden 的"已定义"
+   **不能**满足外部 UNDEF，计它为覆盖就是假绿）。门禁已接进 `tools/cnb_gates.sh` 跨平台清单。
+2. **NEED 清单的唯一权威 = `driver_stub_coverage.py`**（解析 driver.so dynsym 得出 17 drm + 20 snd）。
+   `build_libdrm_stub.sh` / `build_libasound_stub.sh` 的硬编码 NEED 已删除，改 `--print-need` 导出；
+   取不到 ⇒ fail-closed。**同一规则禁止写两处**（老清单正是第二份）。
+3. ★ **objcopy `--localize-symbol` 只改 `.symtab`，不改 `.dynsym`**（R163 实测假绿：抹完符号门禁仍 PASS）。
+   动态符号要用 `--localize-dynamic-symbol`（binutils ≥ 2.39）。反例腿因此改双路：
+   4a（少给一个真桩产品，朴素可靠）+ 4b（单符号抹除，新版 binutils 才有）。
+4. ★ 判据类输出**一律落盘后完整 cat**，不交给 `tail`：R163 云端第一轮因 `tail -70` 截掉了 traceback，
+   只剩 `rc=1`，白跑一趟才发现是 `elf_check` 的 `NameError`（`rows` 推导式引用了未计算的 `missing`）。
+5. 云工作区**零上传**路径：`tools/cnb_ws_run.sh` 直接 `git fetch + reset --hard origin/main`，
+   不再需要"先备好 5MB 产物再上传"（`cnb_ws_gates.sh` 的老前置）。

@@ -4848,3 +4848,69 @@ fbdev_init() → sound_driver_init() → retro_init() → retro_load_game(NULL) 
 2. **P0**：真机 drop-in 复测按 RUNBOOK 第九/十节执行（首选同名替换看 `BEGIN.txt` 判定 menu vs autorun；卡校验即切 autorun 兜底）。
 3. **P1**：若 57-core 移植纳入本轮主线，则 filelist 侧 folder 数字→core 映射采纳本机 golden 实测（000/002/004 已测得；001 等缺项需在真机 SD 全量 filelist 上补齐）。
 4. **P2（挂起）**：R36S `UI_Res.cpd`/`resource.cpd` 的 BGRA raw 布局可作 `.cpd` 资源包逆向第二参照（需真实样本再动手，禁止凭描述猜格式）。
+
+> 追加前 `old_intact=True`（旧文 410910 B / sha 76b498a1d0428ad9…）；由 `tools/append_progress.py` 原子追加。
+## 第 163 轮 · 2026-10-07
+
+### 日期
+2026-10-07
+
+### 完成事项
+
+1. **P0-1 完成：假桩门禁的"产物级第三腿"在 CNB 云开发正式链上跑通并接入门禁清单。**
+   - `tools/driver_stub_coverage.py` 升级为三腿判据：
+     - 腿1 源级正例（桩源文本含 `<sym>(`，37/37）；
+     - 腿2 源级反例（删掉含 `drmModeAddFB2(` 的行 ⇒ 必须 FAIL 且点名）；
+     - 腿3 **产物级**：解析真桩 DSO 的 `.dynsym` **导出**集合（`bind ∈ {GLOBAL,WEAK}` 且非 `hidden` 且
+       `st_shndx != 0`），断言它是 driver.so 需桩集合（17 drm + 20 snd）的超集，并打印每项由哪个桩提供。
+     - 新增 `--print-need [drm|alsa]`（导出需求清单）、`--elf <stub.so>`（可重复）、`--selftest`；
+     - 新增 `e_machine == EM_ARM(40)` 断言：桩若被编成别的架构，给出**明确原因**而不是装作通过。
+   - `tools/driver_stub_elf_gate.sh`（新增）：① 选 armhf 编译器（真 arm-gcc 优先，否则 zig，
+     **绝不接受宿主 gcc**——会产出 ELF64）② 编两个桩 DSO ③ 跑 `--selftest --elf` ④ 反例腿。
+   - **消除"同一规则两处写"**：`build_libdrm_stub.sh` / `build_libasound_stub.sh` 里各自硬编码的
+     NEED 清单（17 drm / 20 snd）改为由 `driver_stub_coverage.py --print-need` 导出；
+     取不到 ⇒ fail-closed（exit 13），不退化成"不校验"。
+   - 接入 `tools/cnb_gates.sh` 的跨平台门禁清单（`sh tools/driver_stub_elf_gate.sh`），
+     rc=3 计"前置缺失"而非失败（与既有口径一致）。
+   - 新增 `tools/cnb_ws_run.sh`：在云工作区里跑任意一条命令；执行前 `git fetch + reset --hard
+     origin/main` ⇒ **不用上传任何文件**（工作区已有 clone 的仓库），替代 `cnb_ws_gates.sh`
+     "必须先有 5MB 产物才能跑"的前置。
+2. **云端实测结果（CNB 工作区 `cnb-gek-1k4b35tj5`，arm-linux-gnueabihf-gcc）**：
+   - 产物：`libdrm.so.2` 69800 B、`libasound.so.2` 67856 B（armhf ELF32）；
+   - 腿1 PASS（37/37）、腿2 PASS（点名 drmModeAddFB2）、腿3 PASS（37/37，逐项由
+     `libdrm.so.2` / `libasound.so.2` 提供）；构建脚本自带 nm 自证同步通过（17 drm / 20 snd）；
+   - 腿4a PASS（只给 drm 桩 ⇒ 必须 FAIL，正确点名全部 20 个 `snd_pcm_*`）；
+   - 腿4b 跳过：云端 binutils < 2.39，`objcopy --localize-dynamic-symbol` 不支持（见下方发现①）。
+3. **同步**：CNB 推送 `7f02a87 → ca8b06f → 16327bf`（coverage/gate/构建脚本/cnb_gates/cnb_ws_run + PROJECT-MEMORY）。
+
+### 新发现与决策
+
+- **① objcopy `--localize-symbol` 只改 `.symtab`，不改 `.dynsym`（本轮真实假绿事故）**：
+  反例腿最初用 `objcopy --localize-symbol=drmModeAddFB2` 造"抹掉一个符号"的桩产品，结果门禁仍 PASS
+  ⇒ 判据看似无判别力。根因：`--localize-symbol` 作用于静态符号表，动态符号表需要
+  `--localize-dynamic-symbol`（binutils ≥ 2.39）。**反例腿改双路**：4a（少给一个真桩产品，
+  朴素但 100% 可靠）+ 4b（单符号抹除，binutils 新版才有）。判别力自证由 4a 兜底，4b 为增量。
+- **② `elf_check` 的 `NameError`**：`rows` 推导式里引用了还没计算的 `missing` ⇒ 腿3 一进就抛异常，
+  且第一轮云端输出被 `tail` 截掉 traceback ⇒ 只看到 `rc=1`。两处都修了（先算 missing；判据类输出
+  一律落盘后**完整 cat**，不交给 `tail`）。
+- **③ 决策：NEED 清单的唯一权威 = `driver_stub_coverage.py`**（它解析 driver.so 的 `.dynsym`
+  得出需求）。构建脚本、门禁、CI 全部消费它，不再有第二份硬编码清单。
+- **④ 云工作区零上传路径确立**：工作区从 CNB 远端 clone，`git reset --hard origin/main` 即可拿到
+  最新主干 ⇒ "纯计算的活搬上云"不再伴随 5MB 产物上传（省带宽、省时间）。
+- **⑤ 诚实缺口**：单符号级反例（腿4b）在本机/当前云端 binutils 上**未实测**（binutils<2.39），
+  仅由 4a 提供等价的判别力证明。这是"未实测的推断"，不是"做不到"。
+
+### 下一步待办
+
+1. **P0（卡在用户的物理动作）**：真机 drop-in 复测按 `DIAG-RUNBOOK` 第九/十节执行。
+   需要用户做的：把投放包（`_sdcard_drop5/cubegm/rkgame*`，含交付版 t1 / 诊断版 t2）拷到
+   SD 卡的 `cubegm/` 目录，开机，取回 `cubegm/_diag/` 下的 `BEGIN.txt` / `trace.log` /
+   `crash.txt` / `frames.bin`。判定：出现 `BEGIN.txt` 且可读 ⇒ 诊断仪活了；第一行标明
+   menu 启动 vs autorun 启动。若开机报「sdcard is damaged」⇒ 立即切 RUNBOOK 第九节的
+   autorun 兜底（改 `setting.xml` 的 `<autorun file=…/>`），不要硬撞校验。
+2. **P1**：若 57-core 移植纳入主线，filelist 侧 folder 数字→core 映射采纳本机 golden 实测
+   （000/002/004 已测得；001 等缺项需真机 SD 全量 filelist 补齐——与 P0-2 同批取回）。
+3. **P2（挂起）**：R36S `UI_Res.cpd` / `resource.cpd` 的 BGRA raw 布局作 `.cpd` 逆向第二参照
+   （需真实样本再动手，禁止凭描述猜格式）。
+4. **可选增强**：等云端 binutils ≥ 2.39 后把腿4b 打开；或改用 `-Wl,--version-script`
+  （`local: drmModeAddFB2; global: *;`）在任意 GNU ld 上造单符号反例。
