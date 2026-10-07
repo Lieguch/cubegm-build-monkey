@@ -311,6 +311,12 @@ def main():
         A('/* %s：%d 个符号 */' % (nm, len(per_sec[nm])))
         skip = SKIP_HEAD.get(nm, 0)
         for addr, name, sz in per_sec[nm]:
+            if name == '_GLOBAL_OFFSET_TABLE_':
+                continue      # ★ R159 修正（第二处）：链接器保留符号，任何用户侧
+                              #   `.globl`/`.set` 定义都会触发
+                              #   `ld.lld: error: cannot redefine linker defined symbol`。
+                              #   该符号可能经 factory_globals.tsv / _undef_all.txt
+                              #   进入 syms 字典，被本通用循环当普通符号输出 ⇒ 显式跳过。
             off = addr - secs[nm]['addr'] - skip
             if off < 0:
                 continue      # 位于被跳过的 CRT 头部内（_IO_stdin_used）
