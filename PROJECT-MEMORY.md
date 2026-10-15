@@ -5657,3 +5657,91 @@ qemu 里程碑一律**降级为参考**。
    只剩 `rc=1`，白跑一趟才发现是 `elf_check` 的 `NameError`（`rows` 推导式引用了未计算的 `missing`）。
 5. 云工作区**零上传**路径：`tools/cnb_ws_run.sh` 直接 `git fetch + reset --hard origin/main`，
    不再需要"先备好 5MB 产物再上传"（`cnb_ws_gates.sh` 的老前置）。
+
+---
+
+## 纪律 161（2026-10-08，R165/R166）：私有 ABI 侧门禁 + fake_mem LFS 根修
+
+1. **私有 ABI = 9 符号**（不是 R164 记的 6 个）：`video_driver_setting` / `video_drivers_init` /
+   `video_driver_disp_frame` / `video_driver_setmode` / `video_driver_get_size` /
+   `video_driver_deinit` / `sound_driver_init` / `sound_driver_playframe` / `sound_driver_deinit`。
+   R164 漏掉 3 个（`video_drivers_init` / `video_driver_deinit` / `sound_driver_deinit`）的原因 =
+   **只 grep 了 `dlsym("…")` 字面量**，漏了 `run_process_constprop_0("…")` 动态绑定路径。
+   ⇒ 权威来源=golden driver.so DEFINED 实测 + 逐调用点取证，锁进 `driver_stub_coverage.py` 的 `ABI_SYMS` 常量。
+2. **私有 ABI 侧门禁 = `tools/_r165_abi_selftest.py`**（三腿：真库覆盖 9/9 / 删符必判缺 / 选错 provider 判缺），
+   **已接入 `tools/cnb_gates.sh` 跨平台清单**（纯 struct 解析，零 arm objdump 依赖；rc 非 0 计入失败）。
+3. **fake_mem.c 的 LFS 重命名根修**：`_GNU_SOURCE`→`__USE_FILE_OFFSET64`→`__REDIRECT` 把 `open`/`fopen`
+   改名为 `open64`/`fopen64`，与源里同名的真 `open64`/`fopen64` 撞名 ⇒ 汇编 `symbol 'open64' is already defined`。
+   修法 = `#undef _FILE_OFFSET_BITS` + `#undef _TIME_BITS`（**必须**位于所有 `#include` 之前，保留 `_GNU_SOURCE`）。
+   云端 arm-linux-gnueabihf-gcc 14.2 实测通过：编译 rc=0 + `.dynsym` 四符号 open/open64/fopen/fopen64 全 GLOBAL 导出。
+4. **Bootlin 工具链云端下载 16KB/s 的根治**：本地已缓存 `cache_tc/bootlin63.tar.bz2`（63685320 B == Content-Length）
+   ⇒ scp 上传到云 `/tmp` → mv 进 `cache_tc/` → `tar -xjf --strip-components=1` → `touch .ok`，
+   **完全跳过 toolchains.bootlin.com 的慢速网络**（`fetch_bootlin63.sh` 见 `.ok` 秒返回）。
+
+---
+
+## 纪律 162（2026-10-09，R167）：三处"被 frame_hash≠none 死路掩盖"的仪器静默缺陷
+
+1. **shell `case` 的 `?` 是通配符**（不是 1 字节占位）：`case "$FBHASH" in '…|????????')` 的 8 个 `?`
+   各匹配 1 个**任意字符** ⇒ 恰好吞掉合法 8 位 hex 哈希（`e96c9dc5` → MATCH 被降级 none）。B6/B6R 长期恒 FAIL
+   的真凶之一。修法：`''|--)`；"无实体"本就走 `--` 分支、无 `hash=` 字段，`????????` 纯多余且有害。
+   **不要重复**：拿 `?` 当"精确长度"去匹配十六进制/固定宽字段 —— 它匹配的是"任意单字符 ×N"。
+2. **濒死分支的变量名笔误只在分支被触达时才暴露**：`behav_diff.py:331` `fbh`（应为 `fhb`）潜伏 N 轮，
+   因 frame_hash 恒 none 从未进该分支。**不要重复**：修完"上游恒空"的 bug（如本例的通配符）后，
+   必须**再跑一遍**让下游死分支真正执行 —— 否则下一层的笔误/野值继续潜伏。
+3. **varargs `note(fmt, …)` 占位符数与实参数不符**：`fake_mem.c` 5 占位符只传 4 实参 ⇒ `mmio_trace_seq`
+   读栈上垃圾（factory=1024 / rebuild=1082131548 的假分歧正是它）。`-nostdlib` 自写 `note()` 无编译器
+   格式串校验 ⇒ 必须人工/自证脚本核对占位符与实参一一对应。**统一预防**：把
+   `behav_capture.sh` 帧提取段 + `behav_diff.py` B6 段 + `fake_mem.c` note 段纳入 `shim_fmt_selftest.py`
+   或既有自证清单（R167 待办 6，尚未做）。
+4. **本轮里程碑推进**：C4 场景三桩 + guest shim 已打通 **M3/M4/M5**，观测窗口推进到**渲染首帧提交**
+   （frame#1 两侧 hash 逐字节相等），B1-B5/B6R/B7/B8a/B8b 全 PASS；B6 判 FAIL = 帧内容**全零**
+   （`e96c9dc5` ∈ zero_baseline，诚实判定"渲染循环跑起来了但像素全零"）。下一闸门 = M6 `ui_cn.zip` 打不开
+   （两侧一致 fail，崩溃点 `@0x00000004` 空指针同构）。取证方向见 `src/upstream/xunzip/unzip.cpp:2896` 的
+   `key2[0..7]`（.bss 全局，`factory_image.S:2085` 别名 0x3E190C）运行时是否被正确初始化。
+
+---
+
+## 纪律 163（2026-10-09，R168）：key2 双重角色 + filename XOR 第 9 分歧 + 场景 D 设计缺陷
+
+1. **key2[28] 是"签名表 + 密钥"双重角色**（工厂反汇编铁证）：前 8B = EoCD/spanned 签名
+   （SearchCentralDir 比对源），**第 24B（key2[0x18]）= filename XOR 密钥**
+   （GetCurrentFileInfoInternal 0x1156c-0x115a8 循环 `buf[i] ^= key2[0x18]` 原地写回，
+   GOT 槽字面量 -0x1b4 间接取 key2）。seed 只写前 16B ⇒ 密钥位永远 0。
+   **不要重复**：把 key2 当"纯签名表"分析——它还是解密钥；真机上 filename=明文^K。
+2. **第 9 个真实分歧 = 我们 unzip.cpp 缺 filename XOR 段**（Wischik 上游没有）。修法方向：
+   读 key2 全局第 24 字节做密钥（沙箱 K=0 恒等、真机与工厂同构），别用字面量 0。
+3. **场景 D（SFC 载荷全填 0xC7）设计缺陷**（实测）：C7 污染 0x4848 ROM 头（CRC32/时间字段）
+   ⇒ 启动路径在 zip 之前分叉、两侧 exit=0 ⇒ PROBE（崩溃处理器内）无输出。
+   **不要重复**：给 SFC 数据读打全局 pattern 必然破坏上层解析（ROM 头/校验和）；
+   单变量实验要精确到 opcode 级（0x485a UniqueID/0x9f JEDEC 保持真实还不够，
+   0x4848 的 ROM 头也在"数据读"里）。
+4. **gdb batch 断点探针在 qemu-arm gdbstub 下不稳**（两次实测：断点 commands + continue
+   时序错乱，target 崩后才报 Remote communication error）。**优先用 shim 拦截层 dump**
+   （strcmp/unzStringFileNameCompare），gdb 只做静态断点单次查询。
+5. **key2 写入窗口精确化**：hook 模式崩溃现场 = 注入值（未覆写）⇒ 写入者覆写发生在
+   最后一次 zip-open 之前；"E 之后无第二次覆写"。真机 key2 真值（尤其 [0x18]）仍只有
+   真机能给（GAP 287 行结论不变）。
+6. **沙箱内 C5 find 分叉未完全解释**（K=0 XOR 恒等但工厂 fail/rebuild 成功）⇒ 遍历层
+   （GoToNext pos 推进/extra 跳过/current_file_ok）还有第二处差异，R169 P0 = 逐指令对拍
+   工厂 0x110d4-0x1190c vs 我们 unzip.cpp 3072-3340。
+
+---
+
+## 纪律 164（2026-10-09，R169）：三探针方法 + GCFI 尾部值校验（第 10 分歧形状）
+
+1. **strace 在 qemu+stdio 下会骗人**：4K stdio 缓冲把 fseek/read 全部掩盖（open 后只见
+   窗口读 + EOF seek + close）。**字节级观测必须用 LD_PRELOAD 拦截层**（fseek/fread/strcmp
+   三探针），且三探针互锁（fseek 给位置、fread 给数量、strcmp 给语义）才能定案。
+2. **探针输出必须有上限管理**：首版 64 条上限被 setting.xml 的 mxml strcmp 淹没 + fread
+   截断造成两次误判（"fseek#06 后无 fread"是 head 截断的错觉）。上限扩到 256/512 并按
+   fseek 分组计数后才得到"EOCD=22 条、CD 头=46 条"的精确结论。
+   **不要重复**：探针数据必须先检查"是否被上限截断"再下结论。
+3. **工场 GCFI（0x110d4）语义与我们（上游 Wischik）的结构差已定位到尾部**：
+   46B 头全读成功仍返 err ⇒ 0x112a0-0x11300 有上游没有的值校验。
+   GoToFirst→current_file_ok=0→unzLocateFile 一步不走的链条已三探针互锁。
+4. **假说证伪也要留档**：本轮证伪三个假说（key2[0x18] 乱码说 / GCFI 头 seek 失败说 /
+   EoCD 搜索失败说——最后一个推翻 GAP 2617 旧结论在 seed 场景下的适用性）。
+5. **对齐方向的语义**：沙箱内"两侧同构 find fail"才是 1:1 的正确状态——
+   "rebuild 能找到而工厂找不到"本身即结构差的证据，修复方向是复刻工场的 fail，
+   不是让工厂"能找到"。
