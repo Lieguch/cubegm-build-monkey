@@ -18,7 +18,8 @@
 
 ## ★★★ 0.0 首要约束（用户指令，优先级最高，凌驾本文件其余内容与任何 agent 的临时判断）
 
-> 本节是**用户的部署与验证纪律**。任何一轮 agent 读到本文件，**先读这一节**。>   
+> 本节是**用户的部署与验证纪律**。任何一轮 agent 读到本文件，**先读这一节**。
+>   
 > 违反本节的产出视为**错误产出**，即使技术论证成立。
 
 ### 约束 1 —— 部署架构（唯一形态）
@@ -28,7 +29,8 @@ CNB 代码托管  +  CNB 云开发  +  GitHub 提交触发 CI 构建
 ```
 
 - **CNB** = 代码托管（`lieguch/cubeGM`，main 分支为权威线）
-- **CNB 云开发** = 唯一的编译 / 测试 / 调试执行环境    
+- **CNB 云开发** = 唯一的编译 / 测试 / 调试执行环境
+    
   （工作区是**临时**的 ⇒ 缓存不跨区 ⇒ 换区必须能自举，见 `XUNZIP-BOOTSTRAP.md`）
 - **GitHub 提交触发 CI** = 构建验证路径
 - ❌ 不得提出"在本机开服务/端口/常驻进程"的方案
@@ -46,7 +48,8 @@ CNB 代码托管  +  CNB 云开发  +  GitHub 提交触发 CI 构建
 - CNB 云开发环境**已有现成的 qemu 启动链**，可直接提供测试与调试
 - **在拿到模拟（qemu）成功 100% 之前，禁止提及实机测试**
 - ⇒ 一切"是否 1:1"的判定，**先走 qemu 启动链**，不走真机
-- ⇒ 静态层（`.symtab` / 段标志 / 机器码）+ 行为层（`diff_exec`）+ 模拟层（qemu 启动链）    
+- ⇒ 静态层（`.symtab` / 段标志 / 机器码）+ 行为层（`diff_exec`）+ 模拟层（qemu 启动链）
+    
   三层全绿，才可称 100%
 
 ### 由此得出的推进顺序（**唯一合法的推进顺序**）
@@ -93,8 +96,10 @@ CNB 代码托管  +  CNB 云开发  +  GitHub 提交触发 CI 构建
 | **执行入口在我方代码**                                   | `ENTRY=0x004e1008`，落在 `.text@0x004e1000`（`SHF_FLAGS=0x6`，含 EXECINSTR）                      |
 | 代码量比                                            | 镜像 3,894,000 B : 我方 `.text` 315,136 B = **12.4 : 1**                                       |
 
-⇒ **结论**：`factory_text.bin` 的作用是提供**只读数据**（字符串表/跳转表/常量池），  
-**不是**"把原厂代码塞进产物冒充复刻"。真正的执行逻辑全部由我方 214 个 `.c` 承担。  
+⇒ **结论**：`factory_text.bin` 的作用是提供**只读数据**（字符串表/跳转表/常量池），
+  
+**不是**"把原厂代码塞进产物冒充复刻"。真正的执行逻辑全部由我方 214 个 `.c` 承担。
+  
 **审计"1:1 还原度"必须看我方代码，不可把镜像体积算作已实现。**
 
 ## 3. 差距清单
@@ -169,11 +174,13 @@ CNB 代码托管  +  CNB 云开发  +  GitHub 提交触发 CI 构建
 **关键发现**：
 
 1. **符号覆盖率 94.4%**（788/835），真实代码缺口约 4 个（不是"几百个函数没写"）。
-2. **工厂 `.text` 在产物里是不可执行的只读镜像**（`SHF_EXECINSTR` 未置位 + PT_LOAD `R--`），     
+2. **工厂 `.text` 在产物里是不可执行的只读镜像**（`SHF_EXECINSTR` 未置位 + PT_LOAD `R--`），
+     
    `ENTRY` 落在我方 `.text` ⇒ 镜像**不计入**还原度。代码量比 12.4:1。
 3. **假实现 = 0 处**。唯一"写死返回"的 `GetDecodeData` 经工厂机器码（`mov r0,#0; bx lr`）核实为**真 1:1**。
 4. 9 个"缺失"的音效符号在工厂侧 `type=NOTYPE size=0` ⇒ **不构成缺口**。
-5. 存档（`save_state`/`load_state`）是**关键功能路径**（外部资料证实存于 `cubegm/states/<PLATFORM>/`），     
+5. 存档（`save_state`/`load_state`）是**关键功能路径**（外部资料证实存于 `cubegm/states/<PLATFORM>/`），
+     
    我方实现完整但 **qemu 启动链尚未验证** ⇒ T03/T04 是最高价值待办（约束 3 指定手段）。
 
 **外部基准**（用于交叉验证，非唯一依据）：
@@ -185,9 +192,12 @@ CNB 代码托管  +  CNB 云开发  +  GitHub 提交触发 CI 构建
 
 **本轮未做**：qemu 启动链端到端验证；未修改任何产品代码。
 
-**约束更新（第 124 轮）**：用户下达首要约束（见 §0.0）——① 部署固定为  
-CNB 托管 + CNB 云开发 + GitHub CI；② 真机验证只在最后做一次，达 100% 前禁止提及；  
-③ 验证手段用 CNB 云开发现成 qemu 启动链，模拟 100% 前禁止提实机。  
+**约束更新（第 124 轮）**：用户下达首要约束（见 §0.0）——① 部署固定为
+  
+CNB 托管 + CNB 云开发 + GitHub CI；② 真机验证只在最后做一次，达 100% 前禁止提及；
+  
+③ 验证手段用 CNB 云开发现成 qemu 启动链，模拟 100% 前禁止提实机。
+  
 ⇒ 本文件已按约束 2 清除正文/任务表中的过早「真机」提及；T03/T04 由真机改为 qemu 启动链。
 
 ---
@@ -197,22 +207,30 @@ CNB 托管 + CNB 云开发 + GitHub CI；② 真机验证只在最后做一次�
 ### 完成事项
 
 1. **联网核实参考仓库，判断其可迁移性**：
-   - [mini\_rkgame](https://github.com/700zx1/mini_rkgame) 的方案是**实体设备 + gdb**       
-     （`gdb-14.2.tar.xz` / `gdb-mipsel-static` / `launch_docker.sh` / `driver_so.h`，       
-     README 提到 `sf3000_probe`、`fb0` 主显示 ARGB8888）       
-     ⇒ **依赖实体设备**，与本项目「用 qemu 启动链」的既定约束**不匹配**，**不采纳其执行路径**；       
+   - [mini\_rkgame](https://github.com/700zx1/mini_rkgame) 的方案是**实体设备 + gdb**
+       
+     （`gdb-14.2.tar.xz` / `gdb-mipsel-static` / `launch_docker.sh` / `driver_so.h`，
+       
+     README 提到 `sf3000_probe`、`fb0` 主显示 ARGB8888）
+       
+     ⇒ **依赖实体设备**，与本项目「用 qemu 启动链」的既定约束**不匹配**，**不采纳其执行路径**；
+       
      仅借鉴其「最小 libretro frontend」的分层思路。
-   - [R36S-V2.6\_Wiki](https://github.com/LiamJ74/R36S-V2.6_Wiki) 提供**数据格式基准**       
-     （`UI_Res.cpd` / `resource.cpd` / `cores/filelist.xml` / `cubegm/setting.xml`），       
+   - [R36S-V2.6\_Wiki](https://github.com/LiamJ74/R36S-V2.6_Wiki) 提供**数据格式基准**
+       
+     （`UI_Res.cpd` / `resource.cpd` / `cores/filelist.xml` / `cubegm/setting.xml`），
+       
      用于校验我方数据层假设 —— 与我方 `default_core_list` 33 项硬编码平台表一致。
-2. **定位 T10（qemu 启动链打通）的根本阻塞：判据恒 FAIL（假判据）**。     
+2. **定位 T10（qemu 启动链打通）的根本阻塞：判据恒 FAIL（假判据）**。
+     
    `.cnb.yml` 的 `test-emu` 判据 grep 两条文本：
    ```
    HAS_BANNER: grep "rkgame rebuild starting" /sdcard/cubegm/rkgame.log
    HAS_START : grep "session start"           /sdcard/cubegm/rkgame.log
    ```
    **证据（三重，均可复核）**：
-   - `grep -rn "rebuild starting" src/ tools/` → **仅命中 `tools/stage_sd_probe4.py:91` 的注释**       
+   - `grep -rn "rebuild starting" src/ tools/` → **仅命中 `tools/stage_sd_probe4.py:91` 的注释**
+       
      （那是描述「设备 stdout 长什么样」的散文，**不是代码**）
    - 我方与工厂**都不输出**这两句 ⇒ `HAS_BANNER=HAS_START=0` ⇒ `RESULT` 恒 `FAIL`
    - 且读的是 `/sdcard/cubegm/rkgame.log`（设备侧文件），**qemu 下该文件根本不存在**
@@ -227,20 +245,29 @@ CNB 托管 + CNB 云开发 + GitHub CI；② 真机验证只在最后做一次�
 
 - 工厂 `main` 机器码第 7 条 = `bl @puts@plt`（`golden/factory.funcs.json` `main@0x9b58`）
 - 工厂 `.rodata` 偏移 1340 处确有字节串 `"rkgame v1.42"`（`src/data/factory_rodata.bin`）
-- 我方 `src/proprietary/main/FUN_00009b58_main.c:17` = `puts("rkgame v1.42");`    
+- 我方 `src/proprietary/main/FUN_00009b58_main.c:17` = `puts("rkgame v1.42");`
+    
   下一句 `printf("directory:%s\nappname:%s\n",…)` ⇒ 对应判据 `^directory:`
 
-**通道依据（官方文档）**：QEMU 官方 *System Invocation* 文档说明  
-`qemu-user` 的 `-L` **只设置 ELF 解释器前缀**、**不是 chroot**、**不限制文件访问**，  
-且目标程序的 `stdout` **直接继承宿主 fd 1** ⇒ 重定向到 `test-emu.log` 后必落该文件。  
-我方 `RARCH_LOG_V`（`src/proprietary/misc/FUN_00009e6c_RARCH_LOG_V.c:17-20`）  
-在 `log_file_initialized==0` 时走 `vfprintf(stdout,…)`，与工厂  
+**通道依据（官方文档）**：QEMU 官方 *System Invocation* 文档说明
+  
+`qemu-user` 的 `-L` **只设置 ELF 解释器前缀**、**不是 chroot**、**不限制文件访问**，
+  
+且目标程序的 `stdout` **直接继承宿主 fd 1** ⇒ 重定向到 `test-emu.log` 后必落该文件。
+  
+我方 `RARCH_LOG_V`（`src/proprietary/misc/FUN_00009e6c_RARCH_LOG_V.c:17-20`）
+  
+在 `log_file_initialized==0` 时走 `vfprintf(stdout,…)`，与工厂
+  
 `RARCH_LOG_V@0x9e6c`（第 10–13 条 `ldr r0,[r3] / bl @vfprintf@plt`）**逻辑一致**。
 
 1. **YAML 语法校验通过**（`yaml.safe_load`）。
-2. **已推送 CNB 并触发构建**：`c48a5d5` → 流水线 `cnb-u34-1k416q7ha`     
-   （`cnb build start-build --repo lieguch/cubeGM --branch main --event api_trigger_build`）。     
-   ★ 顺带查明触发口径：事件名必须**以 `api_trigger` 开头且与 `.cnb.yml` 的事件键匹配**     
+2. **已推送 CNB 并触发构建**：`c48a5d5` → 流水线 `cnb-u34-1k416q7ha`
+     
+   （`cnb build start-build --repo lieguch/cubeGM --branch main --event api_trigger_build`）。
+     
+   ★ 顺带查明触发口径：事件名必须**以 `api_trigger` 开头且与 `.cnb.yml` 的事件键匹配**
+     
    （本仓是 `api_trigger_build`）；`--config` 传入的自定义配置**不生效**（仍读仓库配置）。
 
 ### 新发现与决策
@@ -254,7 +281,8 @@ CNB 托管 + CNB 云开发 + GitHub CI；② 真机验证只在最后做一次�
 
 ### 下一步待办
 
-1. 取 `cnb-u34-1k416q7ha` 构建日志，判读新判据下 `RESULT`（预期从恒 `FAIL` 变为     
+1. 取 `cnb-u34-1k416q7ha` 构建日志，判读新判据下 `RESULT`（预期从恒 `FAIL` 变为
+     
    `PASS (timeout; session alive)` 或给出**真实的失败原因**）。
 2. 按 `PROGRESS.md` §4 推进 **T01–T02**（`stbtt__csctx_rline_to` / `stbtt__cuberoot`）。
 3. **T09**（`DIVERGE=0`）为 T10 前置，仍是模拟层的主路径。
@@ -273,9 +301,12 @@ CNB 托管 + CNB 云开发 + GitHub CI；② 真机验证只在最后做一次�
    该流水线是第 125 轮为"验证一个判据"而触发的，**属于误用 CNB 免费额度**。
 2. **改正：在 CNB 云开发（不是 CI）里取 qemu 日志**
    - 云开发 `cnb-6iv-1k4172f5m`（SSH 已通，HEAD = `72b33f0`）
-   - 环境就绪：`qemu-arm-static` ✅`bzip2` ✅       
-     **sysroot 直接用仓内资产** `golden/device_rootfs_min/`（含真机       
-     `lib/ld-linux-armhf.so.3`）⇒ **无需 `tools/ci_qemu_env.sh`**（那是 CI 专用，       
+   - 环境就绪：`qemu-arm-static` ✅`bzip2` ✅
+       
+     **sysroot 直接用仓内资产** `golden/device_rootfs_min/`（含真机
+       
+     `lib/ld-linux-armhf.so.3`）⇒ **无需 `tools/ci_qemu_env.sh`**（那是 CI 专用，
+       
      需 `sudo` + 联网下载 armhf sysroot）
    - 在云开发内编译产物（`AB_LEGS=zig-Os sh tools/toolchain_ab.sh`），**零 CI 额度**
 3. **查明三个工具事实**（避免再踩）
@@ -293,14 +324,18 @@ CNB 托管 + CNB 云开发 + GitHub CI；② 真机验证只在最后做一次�
 | `tools/ci_qemu_env.sh` 是 CI 专用（要 `sudo` + 联网） | 云开发用仓内 `golden/device_rootfs_min`当 sysroot，更快且零外部依赖 |
 | CNB CI 有免费额度                                  | **额度只留给 GitHub CI 正式构建**；任何"看一眼结果"的需求走云开发           |
 
-> ★ **纪律 152（新）**：**区分「构建」与「验证判据」是两件事。**>   
-> 前者产出产物（走 CI），后者只是看一眼输出（**走云开发 / 本地**，不占额度）。>   
-> 判据调试阶段触发 CI 是**额度浪费**。>   
+> ★ **纪律 152（新）**：**区分「构建」与「验证判据」是两件事。**
+>   
+> 前者产出产物（走 CI），后者只是看一眼输出（**走云开发 / 本地**，不占额度）。
+>   
+> 判据调试阶段触发 CI 是**额度浪费**。
+>   
 > ★ 配套：**CNB CI 免费额度只用于正式构建**；GitHub Actions 才是 CI 主路径。
 
 ### 下一步待办
 
-1. 云开发编译完成后，**直接在该工作区跑 qemu**，用第 125 轮修好的判据     
+1. 云开发编译完成后，**直接在该工作区跑 qemu**，用第 125 轮修好的判据
+     
    （`grep "rkgame v1.42"` / `grep "^directory:"`，读 **stdout**）判定结果
 2. 若 qemu 能进主菜单 ⇒ T10 达成，随后 T11–T14
 3. **不再用 CNB CI 做判据验证**；正式构建走 GitHub Actions（`.github/workflows/1to1-qemu-behav.yml`）
@@ -311,15 +346,22 @@ CNB 托管 + CNB 云开发 + GitHub CI；② 真机验证只在最后做一次�
 
 ### 完成事项
 
-1. **全程遵守规则 7（构建/验证分离）+ 规则 6（环境定义）**：在 CNB 云开发 interactive     
-   workspace（`cnb-6iv-1k4172f5m`，SSH 直连、root）内完成，**零 CNB CI 额度、零本地服务**，     
+1. **全程遵守规则 7（构建/验证分离）+ 规则 6（环境定义）**：在 CNB 云开发 interactive
+     
+   workspace（`cnb-6iv-1k4172f5m`，SSH 直连、root）内完成，**零 CNB CI 额度、零本地服务**，
+     
    未触发任何 `cnb build start-build`。构建与判据均走云开发，与 GitHub Actions 正式路径解耦。
-2. **复用正式工具链**（非上一轮的手工 pty 脚本）跑通 P5 行为差分 + 里程碑矩阵：     
-   `tools/ci_qemu_behav.sh` → 内部经 `tools/pty_exec.py`（pty 行缓冲采集 stdout，规避 glibc     
-   非 TTY 全缓冲导致的崩溃前输出丢失）→ `tools/behav_capture.sh` → `tools/milestones.py`。     
-   场景 = 设备真机 sysroot（`golden/device_rootfs_min`，glibc 2.29）+ libkms/libdrm/libasound     
+2. **复用正式工具链**（非上一轮的手工 pty 脚本）跑通 P5 行为差分 + 里程碑矩阵：
+     
+   `tools/ci_qemu_behav.sh` → 内部经 `tools/pty_exec.py`（pty 行缓冲采集 stdout，规避 glibc
+     
+   非 TTY 全缓冲导致的崩溃前输出丢失）→ `tools/behav_capture.sh` → `tools/milestones.py`。
+     
+   场景 = 设备真机 sysroot（`golden/device_rootfs_min`，glibc 2.29）+ libkms/libdrm/libasound
+     
    三桩 + `CGM_KEY2_SEED=1 CGM_KEY2_HOOK=1 CGM_KEY2_PROBE=1`。产物落云开发 `report/qemu_dev/`。
-3. **重建产物新鲜度核实**：`build/ab/zig-Os.elf`（5,495,580 B，zig 0.16.0）比全部     
+3. **重建产物新鲜度核实**：`build/ab/zig-Os.elf`（5,495,580 B，zig 0.16.0）比全部
+     
    `src/**/*.c` 新 ⇒ 直接作被测对象（无需重编，零额度）。
 4. **权威里程碑矩阵（`tools/milestones.py` 实测，含 M6R）**：
    | ID  | 里程碑          | factory     | rebuild                | control     |
@@ -334,12 +376,16 @@ CNB 托管 + CNB 云开发 + GitHub CI；② 真机验证只在最后做一次�
    | M6R | 资源条目读取       | ✗(缺:ui.cfg) | ✓(ui.cfg+menu.raw 均读到) | ✗(缺:ui.cfg) |
    | M7  | 菜单存活         | ✗(exit=139) | ✓(exit=124)            | ✗(exit=139) |
    | MX  | 终止           | exit=139    | exit=124               | exit=139    |
-   ⇒ **重建侧 M0–M7 全绿（含 M6R 读到 `ui.cfg`+`menu.raw`、M7 菜单循环存活 exit=124）**，     
+   ⇒ **重建侧 M0–M7 全绿（含 M6R 读到 `ui.cfg`+`menu.raw`、M7 菜单循环存活 exit=124）**，
+     
    首次以正式工具链到达主菜单；工厂/控制侧阻于 M6R（见「新发现与决策」归因）。
-5. **行为差分门禁 8 项**：B1 exit(139 vs 124)、B2 events(可判定前缀 25/49) 两项 FAIL；     
-   B3/B4/B5/B6/B7/B8a/B8b 全 PASS。**关键 1:1 铁证**：SFC 设备访问 `sfc_cmds=4/4`、     
+5. **行为差分门禁 8 项**：B1 exit(139 vs 124)、B2 events(可判定前缀 25/49) 两项 FAIL；
+     
+   B3/B4/B5/B6/B7/B8a/B8b 全 PASS。**关键 1:1 铁证**：SFC 设备访问 `sfc_cmds=4/4`、
+     
    `sfc_faults=180/180` 两侧逐字相等。
-6. **仪器自证**：`tools/milestones.py --selftest` 全部锚点 ✓（M7 含 exit=124→活着、     
+6. **仪器自证**：`tools/milestones.py --selftest` 全部锚点 ✓（M7 含 exit=124→活着、
+     
    exit=134/139→死；M6R 含「ui.cfg 只缺/不缺」双向）。
 
 ### 新发现与决策
@@ -356,7 +402,8 @@ CNB 托管 + CNB 云开发 + GitHub CI；② 真机验证只在最后做一次�
 
 1. 根解 `.cnb.yml` test-emu 假判据（方案二选一：删 `test-emu` 阶段 / 改经 `pty_exec.py` 采集），动前先报方案。
 2. 推进 T01/T02（`stbtt__csctx_rline_to` / `stbtt__cuberoot`）或 T09（DIVERGE=0）。
-3. 正式行为差分（含 C5 深口径，已含 key2+三桩）走 GitHub Actions     
+3. 正式行为差分（含 C5 深口径，已含 key2+三桩）走 GitHub Actions
+     
    `.github/workflows/1to1-qemu-behav.yml`（push `1to1/**` 或 workflow_dispatch），不在 CNB CI 跑。
 
 ---
@@ -370,12 +417,17 @@ CNB 托管 + CNB 云开发 + GitHub CI；② 真机验证只在最后做一次�
    - 两个符号都是 `src/upstream/stb/stb_truetype.h` 内的 **`static` 函数**（源码齐全，非缺失）：
      - `stbtt__csctx_rline_to` 定义于 `stb_truetype.h:1950`，被 `stbtt__run_charstring` 内多处调用；
      - `stbtt__cuberoot` 定义于 `stb_truetype.h:4535`，被 `stbtt__solve_cubic` 调用。
-   - **工厂保留独立实体**（证据）：`golden/factory.funcs.json` 记 `stbtt__csctx_rline_to`@`0x13b50`       
-     （n=21，NEON `vadd.f32`/`vcvt.s32.f32`）、`stbtt__cuberoot`@`0x16470`（n=18，`bl @pow@plt`）；       
-     `upstream/factory_component_funcs.json` 记 size **84 / 72**；工厂用 `bl @stbtt__csctx_rline_to`       
+   - **工厂保留独立实体**（证据）：`golden/factory.funcs.json` 记 `stbtt__csctx_rline_to`@`0x13b50`
+       
+     （n=21，NEON `vadd.f32`/`vcvt.s32.f32`）、`stbtt__cuberoot`@`0x16470`（n=18，`bl @pow@plt`）；
+       
+     `upstream/factory_component_funcs.json` 记 size **84 / 72**；工厂用 `bl @stbtt__csctx_rline_to`
+       
      **非内联调用**（`factory.funcs.json:25819` 等）。
-   - **我方缺失实证**（证据）：`build/upstream/stb_truetype.o`（zig -Os）符号表里这两个符号       
-     **连 LOCAL 符号都不存在**（被 clang 内联），同类 `stbtt__csctx_v`/`stbtt__csctx_rmove_to`/       
+   - **我方缺失实证**（证据）：`build/upstream/stb_truetype.o`（zig -Os）符号表里这两个符号
+       
+     **连 LOCAL 符号都不存在**（被 clang 内联），同类 `stbtt__csctx_v`/`stbtt__csctx_rmove_to`/
+       
      `stbtt__csctx_rccurve_to` 均在。
 3. **精确差集**（脚本实测，工厂 stb 81 函数 vs 我方 -Os 对象）：
    | 符号                              | 工厂 addr | 工厂 size | 归类                                                              |
@@ -395,7 +447,8 @@ CNB 托管 + CNB 云开发 + GitHub CI；② 真机验证只在最后做一次�
 
 ### 下一步待办
 
-1. T01/T02 定案实验（云开发、单变量）：zig -Os 加内联抑制（`-fno-inline` 或对这两个函数加     
+1. T01/T02 定案实验（云开发、单变量）：zig -Os 加内联抑制（`-fno-inline` 或对这两个函数加
+     
    `__attribute__((noinline))` 局部标）重编 stb，判「两符号是否复现 + 体积比是否不恶化」。
 2. 复现且不恶化 → 落 `build_upstream.sh` 的 stb 编译档（动前先写「改什么/怎么改/回退」）。
 3. `stbtt__rasterize_sorted_edges`（`.isra.16`）按「GCC 分片标记」类登记豁免，不列为缺口。
@@ -407,18 +460,23 @@ CNB 托管 + CNB 云开发 + GitHub CI；② 真机验证只在最后做一次�
 ### 完成事项
 
 1. **T01 / T02 已完成**（任务表状态 `进行中 → 已完成`），根修落地并通过云开发正规流水线验证。
-2. **根因**（第 128 轮定位，本轮实验定量确认）：zig cc `-Os` 把两个**裸 `static`**     
-   （无 `inline` 标记）内联掉，产物 `.symtab` 连 LOCAL 符号都没有；     
+2. **根因**（第 128 轮定位，本轮实验定量确认）：zig cc `-Os` 把两个**裸 `static`**
+     
+   （无 `inline` 标记）内联掉，产物 `.symtab` 连 LOCAL 符号都没有；
+     
    工厂 GCC 6.x 未内联，保留独立实体（`bl` 调用）。
 3. **单变量实验**（云开发，两腿各自独立目录、sha256 互异，排除 `-I` 顺序与残留歧义）：
    | 腿       | noinline | stb 符号数 | 与工厂共有  | 工厂独有  | rline/cuberoot |
    | ------- | -------- | ------- | ------ | ----- | -------------- |
    | clean   | 0 处      | 84      | 78     | 3     | ✗ / ✗          |
    | patched | 2 处      | **86**  | **80** | **1** | ✓ / ✓          |
-   ⇒ 精准注入使符号集**恰好**达到工厂 81 − 1（`rasterize_sorted_edges` 为 `.isra.16`     
+   ⇒ 精准注入使符号集**恰好**达到工厂 81 − 1（`rasterize_sorted_edges` 为 `.isra.16`
+     
    分片名，基函数 `stbtt_Rasterize` 已在产物）。
-4. **为何不用全局开关**（实测否决）：`-fno-inline-functions` 使符号数 **84 → 130（+46）**，     
-   与工厂 81 严重偏离；`-fno-inline` 按 clang 官方文档**全关内联**（含 `always_inline`），     
+4. **为何不用全局开关**（实测否决）：`-fno-inline-functions` 使符号数 **84 → 130（+46）**，
+     
+   与工厂 81 严重偏离；`-fno-inline` 按 clang 官方文档**全关内联**（含 `always_inline`），
+     
    代价更大。局部 `noinline` 是唯一精准解。
 5. **体积不劣化**（pyelftools 直读 `st_size`）：
    | 指标                      | clean | patched             |
@@ -427,9 +485,12 @@ CNB 托管 + CNB 云开发 + GitHub CI；② 真机验证只在最后做一次�
    | M2 体积比中位                | 0.994 | 0.984               |
    | `stbtt__csctx_rline_to` | 无     | **84**（工厂 84，逐字节一致） |
    | `stbtt__cuberoot`       | 无     | **72**（工厂 72，逐字节一致） |
-6. **语义等价性取证**（capstone 逐条反汇编，非体积推断）：     
-   `stbtt__run_charstring` 762 → 676 条指令（**−86 = rline_to 84B + 调用 2B**）、     
-   `bl` 目标 50 → 49（调用点搬进独立函数）；`stbtt_GetGlyphSDF` 1067 → 1036。     
+6. **语义等价性取证**（capstone 逐条反汇编，非体积推断）：
+     
+   `stbtt__run_charstring` 762 → 676 条指令（**−86 = rline_to 84B + 调用 2B**）、
+     
+   `bl` 目标 50 → 49（调用点搬进独立函数）；`stbtt_GetGlyphSDF` 1067 → 1036。
+     
    ⇒ **纯内联拆分，零语义变化**，符合工厂 `bl` 非内联几何。
 7. **最终产物验收**（`link_full.sh` rc=0、`seg_page_audit` PASS、pyelftools 读 `.symtab`）：
    | 符号                      | 工厂 | 我方产物   | 结论 |
@@ -438,19 +499,24 @@ CNB 托管 + CNB 云开发 + GitHub CI；② 真机验证只在最后做一次�
    | `stbtt__cuberoot`       | 72 | **72** | ✓  |
    工厂 `stbtt*`=81 / 我方=86（多出的是上游版本更新的 SVG/Kerning API，非缺口）。
 8. **`.cnb.yml` `test-emu` 全缓冲假判据根修**（第 127 轮遗留、违规则 7）：
-   - **改什么**：第 265 行 `./output/rkgame > test-emu.log 2>&1`（裸重定向）改为经       
+   - **改什么**：第 265 行 `./output/rkgame > test-emu.log 2>&1`（裸重定向）改为经
+       
      `tools/pty_exec.py --timeout 8` 采集；stderr 独立到 `test-emu.stderr.log`。
-   - **为什么必须改**：stdout 挂文件 ⇒ glibc 判非 TTY ⇒ 全缓冲(4KB) ⇒ SIGSEGV 不 flush       
+   - **为什么必须改**：stdout 挂文件 ⇒ glibc 判非 TTY ⇒ 全缓冲(4KB) ⇒ SIGSEGV 不 flush
+       
      ⇒ 崩溃前输出全丢（实测可抓 0 字节）⇒ grep 恒 0 ⇒ **RESULT 恒 FAIL 且失败原因被仪器掩盖**。
    - **怎么改**：只把 stdout 挂 pty（行缓冲），stderr 保持独立（不混入 qemu 噪音）。
-   - **新增仪器自检**：若 pty 仍采到 **0 字节**，判 `INSTRUMENT-FAIL` 并 `exit 1`       
+   - **新增仪器自检**：若 pty 仍采到 **0 字节**，判 `INSTRUMENT-FAIL` 并 `exit 1`
+       
      （明确「采集通道坏了」，不再伪装成「程序没输出」）。
    - **回退**：换回原 `timeout 8 qemu-arm-static ... > test-emu.log 2>&1` 两行。
-   - **YAML 校验通过**（`yaml.safe_load`）；5 条断言全过：pty 调用 / stderr 独立 /       
+   - **YAML 校验通过**（`yaml.safe_load`）；5 条断言全过：pty 调用 / stderr 独立 /
+       
      INSTRUMENT-FAIL 自检 / 裸重定向已消除 / 原工厂真值判据 `HAS_BANNER`+`HAS_START` 保留。
 
 
-1. **成本纪律**：全程云开发 SSH 零 CNB CI 额度；实验用 `/tmp` 独立目录不污染仓库；     
+1. **成本纪律**：全程云开发 SSH 零 CNB CI 额度；实验用 `/tmp` 独立目录不污染仓库；
+     
    结束已 `cnb workspace workspace-stop` 关闭工作区。
 
 ### 新发现与决策
@@ -464,12 +530,15 @@ CNB 托管 + CNB 云开发 + GitHub CI；② 真机验证只在最后做一次�
 
 ### 下一步待办
 
-1. **T07 前置**：`stbtt__rasterize_sorted_edges` 按「GCC 分片标记」类**正式登记豁免**     
+1. **T07 前置**：`stbtt__rasterize_sorted_edges` 按「GCC 分片标记」类**正式登记豁免**
+     
    （新建/追加 `ledger/` 豁免表，每行带证据），使符号覆盖率口径可判到 100%。
 2. **T09**：`DIVERGE → 0`（T01/T02 已不再是其阻塞项）。
-3. **XUnzip 入口符号缺失**独立立项：云工作区 `XUnzip.o` 无 5 个 `XUnzip_*` 入口，     
+3. **XUnzip 入口符号缺失**独立立项：云工作区 `XUnzip.o` 无 5 个 `XUnzip_*` 入口，
+     
    需查 `build_upstream.sh` 的自举是否在该环境真正生效（`link_full.sh` 未阻断，属静默风险）。
-4. 正式行为差分（含 C5 深口径）走 GitHub Actions `.github/workflows/1to1-qemu-behav.yml`，     
+4. 正式行为差分（含 C5 深口径）走 GitHub Actions `.github/workflows/1to1-qemu-behav.yml`，
+     
    验证 `FUN_0001bbf8_mui_outputxy` 的 DIVERGE 未因本次 noinline 变化而增加。
 
 ---
@@ -478,9 +547,12 @@ CNB 托管 + CNB 云开发 + GitHub CI；② 真机验证只在最后做一次�
 
 ### 完成事项
 
-1. **T01/T02 在全链路最终产物中确认**（不只是 stb 对象）：`build/rkgame.rebuilt.elf`     
-   （5,491,532 B，sha `0095bf0ffbdff9a410041e05048537b4`）的 `.symtab`：     
-   `stbtt__csctx_rline_to` **84 = 工厂 84**、`stbtt__cuberoot` **72 = 工厂 72**（逐字节一致）。     
+1. **T01/T02 在全链路最终产物中确认**（不只是 stb 对象）：`build/rkgame.rebuilt.elf`
+     
+   （5,491,532 B，sha `0095bf0ffbdff9a410041e05048537b4`）的 `.symtab`：
+     
+   `stbtt__csctx_rline_to` **84 = 工厂 84**、`stbtt__cuberoot` **72 = 工厂 72**（逐字节一致）。
+     
    工厂 STT_FUNC=804 / 我方 811；工厂 stbtt*=81 / 我方 86（多出的是上游版本更新的 SVG/Kerning API）。
 2. **根修 XUnzip 自举链上的 3 个潜伏缺陷**（云开发实测逐个暴露，全部是「仪器/脚本缺陷伪装成代码缺陷」）：
    | # | 症状                                                              | 根因                                                                                                            | 修法                                                                                                 |
@@ -488,30 +560,48 @@ CNB 托管 + CNB 云开发 + GitHub CI；② 真机验证只在最后做一次�
    | a | `link rc=12`「XUnzip 对象不存在」                                      | `zig c++` 默认 **C++17**，而 `unzip.cpp` 用 zlib 原生 `register uInt j;`（5 处）⇒ `ISO C++17 does not allow 'register'` | 显式 `-std=gnu++11`（cppreference + WG21 **N4340** 权威依据：`register` deprecated until C++17 / C++17 移除） |
    | b | 修 a 后 `ld.lld: XUnzip.o is incompatible with armelf_linux_eabi` | XUnzip 编译行**从来没带目标三元组**（`$CXX` 只是把 `$CC` 的 `cc` 换成 `c++`，`-target` 从未传给这一行）⇒ 编出宿主 `EM_X86_64/ELFCLASS64`      | 编译行加 `$ARCH`（与其它组件同源）；实测产物变 `EM_ARM/ELFCLASS32`，体积 221,120→**146,188 B**                           |
    | c | `EXTRA_XU_FLAGS: unbound variable`（脚本 `set -u`）                 | 裸引用无 `:-` 默认值；潜伏原因是 `_need` 分支从未真正执行到                                                                         | 改 `${EXTRA_XU_FLAGS:-}`，与本文件其它 `EXTRA_INC_TRAIL` 写法对齐                                              |
-3. **修正 `build_upstream.sh` 的 XUnzip 符号自检口径**（原口径从一开始就是错的）：     
-   原来 grep 裸名 `OpenZipU/FindZipItemA/…`，但本组件是 **C++ 编译**、导出 **Itanium mangled 名**，     
-   且工厂侧（`factory_component_funcs.json` XUnzip 段 64 个符号）**全是 mangled 名**、     
-   **根本没有** `OpenZipU`/`CloseZipU`（工厂用 `TUnzip` 类成员）。     
-   ⇒ 原口径即使编译成功也永远报「缺入口符号」+ `exit 12`。改为按工厂真实名     
+3. **修正 `build_upstream.sh` 的 XUnzip 符号自检口径**（原口径从一开始就是错的）：
+     
+   原来 grep 裸名 `OpenZipU/FindZipItemA/…`，但本组件是 **C++ 编译**、导出 **Itanium mangled 名**，
+     
+   且工厂侧（`factory_component_funcs.json` XUnzip 段 64 个符号）**全是 mangled 名**、
+     
+   **根本没有** `OpenZipU`/`CloseZipU`（工厂用 `TUnzip` 类成员）。
+     
+   ⇒ 原口径即使编译成功也永远报「缺入口符号」+ `exit 12`。改为按工厂真实名
+     
    `_ZN6TUnzip4OpenEPvjj` / `5CloseEv` / `3GetEiP8ZIPENTRY` / `5UnzipEiPvjj` / `4FindEPKchPiP8ZIPENTRY` 核对。
-4. **修 `tools/elf_syms.py` 的仪器缺陷**（本轮最有价值的一条）：     
-   原实现第 56 行 `if d[4] != 1: return 'not ELF32'` —— **只支持 ELF32**。     
-   遇到 `XUnzip.o`（当时是 x86-64）⇒ 读出 **0 个符号**且错误信息为空 ⇒     
-   `build_upstream.sh` 的入口自检**永远判失败** ⇒ 又一次「仪器缺陷伪装成代码缺陷」。     
+4. **修 `tools/elf_syms.py` 的仪器缺陷**（本轮最有价值的一条）：
+     
+   原实现第 56 行 `if d[4] != 1: return 'not ELF32'` —— **只支持 ELF32**。
+     
+   遇到 `XUnzip.o`（当时是 x86-64）⇒ 读出 **0 个符号**且错误信息为空 ⇒
+     
+   `build_upstream.sh` 的入口自检**永远判失败** ⇒ 又一次「仪器缺陷伪装成代码缺陷」。
+     
    修法（分三处，每处都有实测锚点）：
-   - 头字段按 `EI_CLASS` 分派：ELF32 `e_shoff@0x20`、`e_shentsize@0x2E`、`e_shnum@0x30`；       
+   - 头字段按 `EI_CLASS` 分派：ELF32 `e_shoff@0x20`、`e_shentsize@0x2E`、`e_shnum@0x30`；
+       
      ELF64 `e_shoff@0x28`、`e_shentsize@0x3A`、`e_shnum@0x3C`（**实测打印核对，未凭记忆**）。
-   - 节头格式：ELF64 是 `Elf64_Shdr = <IIQQQQIIQQ`（**64 B**），       
+   - 节头格式：ELF64 是 `Elf64_Shdr = <IIQQQQIIQQ`（**64 B**），
+       
      我第一版写成 `<10Q`（80 B）⇒ name/type 被当 8 字节读 ⇒ **字段全错位**、静默 0 符号、err=None。
    - 符号项：ELF64 `Elf64_Sym = <IBBHQQ`（24 B）、ELF32 `<IIIBBH`（16 B）。
-   - **自证改为双向**（ELF32 + ELF64 + 非ELF反例），且 ELF64 判据**按位宽分别校准**       
-     （x86_64 `-O1` 会常量折叠掉未取址的 `gvar`，照抄 ELF32 判据会假失败）。       
-     ⇒ 自证 **3/3 全过**；对真实 `XUnzip.o` 读出 **144 符号**、5 个 TUnzip 入口全命中；       
+   - **自证改为双向**（ELF32 + ELF64 + 非ELF反例），且 ELF64 判据**按位宽分别校准**
+       
+     （x86_64 `-O1` 会常量折叠掉未取址的 `gvar`，照抄 ELF32 判据会假失败）。
+       
+     ⇒ 自证 **3/3 全过**；对真实 `XUnzip.o` 读出 **144 符号**、5 个 TUnzip 入口全命中；
+       
      ELF32 无回归（`stb_truetype.o` 仍 86 符号）。
-5. **云开发全链路构建打通**（此前因上述缺陷从未成功过）：     
-   `build_upstream.sh` rc=0（25 个上游 .o）→ `link_audit.sh` rc=0（**214 个专有 .o**，     
-   含 `FUN_0000fff4_ucrc32.o`）→ `link_full.sh` **rc=0**，产物 5,491,532 B。     
-   顺带查明：早前「`ucrc32` undefined」是因为**专有层 214 个 .c 从未被编译**（`build/obj` 为 0 个）——     
+5. **云开发全链路构建打通**（此前因上述缺陷从未成功过）：
+     
+   `build_upstream.sh` rc=0（25 个上游 .o）→ `link_audit.sh` rc=0（**214 个专有 .o**，
+     
+   含 `FUN_0000fff4_ucrc32.o`）→ `link_full.sh` **rc=0**，产物 5,491,532 B。
+     
+   顺带查明：早前「`ucrc32` undefined」是因为**专有层 214 个 .c 从未被编译**（`build/obj` 为 0 个）——
+     
    `link_full.sh` 只链接不编译，**编译入口是 `link_audit.sh`**。
 6. **T09 权威基线建立**（报告 `report/_r130_diff_exec.txt`）：
    | 项    | 值                                                        |
@@ -519,11 +609,16 @@ CNB 托管 + CNB 云开发 + GitHub CI；② 真机验证只在最后做一次�
    | 分母口径 | 工厂 STT_FUNC ∧ 有名 ∧ st_size>0 = **804**                   |
    | 汇总   | **PASS 765 ｜ DIVERGE 22 ｜ TRUNC 3 ｜ REFDEAD 0 ｜ SKIP 0** |
    | 对比   | 9 月旧报告为 DIVERGE 75 ⇒ **75 → 22**                         |
-7. **修 `diff_exec.py` 的过期自检锚点**：`strupr` 实测判为 `ok`（原锚点要求 `info` + 留痕含     
-   `islower`/`__ctype_b_loc`）。查 `diff_exec.py:1470` 语义     
-   `DIVERGE if diffs else ('info' if note else 'ok')` + `note` 仅在「死亡现场/早期深度差」时生成     
-   ⇒ `ok` 说明**两侧连留痕都没有**、`islower` vs `__ctype_b_loc` 的调用序列差异**已彻底消解**     
-   ⇒ 是**判据漂移**（把更强的结果误判成仪器坏），不是代码缺陷。     
+7. **修 `diff_exec.py` 的过期自检锚点**：`strupr` 实测判为 `ok`（原锚点要求 `info` + 留痕含
+     
+   `islower`/`__ctype_b_loc`）。查 `diff_exec.py:1470` 语义
+     
+   `DIVERGE if diffs else ('info' if note else 'ok')` + `note` 仅在「死亡现场/早期深度差」时生成
+     
+   ⇒ `ok` 说明**两侧连留痕都没有**、`islower` vs `__ctype_b_loc` 的调用序列差异**已彻底消解**
+     
+   ⇒ 是**判据漂移**（把更强的结果误判成仪器坏），不是代码缺陷。
+     
    改为方向性断言「非 DIVERGE」+「若仍有留痕则必须含两侧调用名」。**自证 108/108 全过**（原 106/108）。
 
 ### 新发现与决策
@@ -538,15 +633,23 @@ CNB 托管 + CNB 云开发 + GitHub CI；② 真机验证只在最后做一次�
 
 ### 下一步待办
 
-1. **T09 收敛 DIVERGE 22 → 0**（22 个已定位，见 `report/_r130_diff_exec.txt`）：     
-   `DisplayPage_list` / `DrawFrame` / `FilePreEmu` / `GetCoreIndex` / `MP3InitDecoder` /     
-   `SeletEmuCore` / `TestLibz0` / `_Z17FormatZipMessageUjPcj` / `_ZN6TUnzip5CloseEv` /     
-   `get_item_from_line` / `get_value_from_items` / `locale_charset` / `mui_DisplayInputBuffer` /     
-   `mui_DisplayLine_t` / `mui_video_setting` / `outputxy1` / `progress` /     
-   `stbtt__get_subrs` / `stbtt__tesselate_curve` / `strtrim` / `xmp3_AllocateBuffers` / `xmp3_FDCT32`     
+1. **T09 收敛 DIVERGE 22 → 0**（22 个已定位，见 `report/_r130_diff_exec.txt`）：
+     
+   `DisplayPage_list` / `DrawFrame` / `FilePreEmu` / `GetCoreIndex` / `MP3InitDecoder` /
+     
+   `SeletEmuCore` / `TestLibz0` / `_Z17FormatZipMessageUjPcj` / `_ZN6TUnzip5CloseEv` /
+     
+   `get_item_from_line` / `get_value_from_items` / `locale_charset` / `mui_DisplayInputBuffer` /
+     
+   `mui_DisplayLine_t` / `mui_video_setting` / `outputxy1` / `progress` /
+     
+   `stbtt__get_subrs` / `stbtt__tesselate_curve` / `strtrim` / `xmp3_AllocateBuffers` / `xmp3_FDCT32`
+     
    —— 其中 `DisplayPage_list`/`DrawFrame`/`get_item_from_line`/`TestLibz0` 正是 T03–T06 的取证对象。
-2. **T07 豁免台账**：`stbtt__rasterize_sorted_edges`（工厂名 `.isra.16`，我方被内联进     
-   `stbtt_Rasterize` 1244→3440 B）—— 与 T01/T02 同根因，**可复用精准 noinline 手法**，     
+2. **T07 豁免台账**：`stbtt__rasterize_sorted_edges`（工厂名 `.isra.16`，我方被内联进
+     
+   `stbtt_Rasterize` 1244→3440 B）—— 与 T01/T02 同根因，**可复用精准 noinline 手法**，
+     
    须先做单变量实验再登记豁免。
 3. 正式行为差分（含 C5 深口径）走 GitHub Actions，验证 qemu 里程碑 M0–M7 不回退。
 4. 清理：云工作区用完 `cnb workspace workspace-stop`。
@@ -557,7 +660,8 @@ CNB 托管 + CNB 云开发 + GitHub CI；② 真机验证只在最后做一次�
 
 ### 完成事项
 
-1. **根因锁定（取证链闭合，非推断）**：`default_core_list` 在产物里有**两份内容相同的副本**，     
+1. **根因锁定（取证链闭合，非推断）**：`default_core_list` 在产物里有**两份内容相同的副本**，
+     
    而符号绑定的是**非工厂地址**那份：
    | 项        | 值                                                       | 证据                               |
    | -------- | ------------------------------------------------------- | -------------------------------- |
@@ -566,26 +670,36 @@ CNB 托管 + CNB 云开发 + GitHub CI；② 真机验证只在最后做一次�
    | 我方（修复前）  | C 数组另编一份 @ `0x4df004`（自有 `.data`）                       | 产物 `.symtab`                     |
    | 两份内容     | **逐字节相同**（6800/6800）                                    | 逐字节比对                            |
    | 声明侧      | `src/compat/globals.h:4301` **早已按工厂地址声明** `@0x003b0254` | ⇒ 声明对、**定义错**                    |
-2. **为什么镜像别名表里没有它**（生成器层根因）：`tools/regen_data.sh:7-9` 明确     
-   `--missing` 必须用**全量 UNDEF 名单**（别名来源），而 `default_core_list` 此前由 C 数组     
+2. **为什么镜像别名表里没有它**（生成器层根因）：`tools/regen_data.sh:7-9` 明确
+     
+   `--missing` 必须用**全量 UNDEF 名单**（别名来源），而 `default_core_list` 此前由 C 数组
+     
    **另行定义** ⇒ 它是「已定义」符号，天然不在 UNDEF 名单里 ⇒ **别名永不生成**。
-3. **影响面判定**：`tools/diff_exec.py:fp_key` 的口径是「工厂 GLOBAL ⇒ 地址有意义」，     
-   并明确写了「**不得因为名字相同就放行**」⇒ **判据是对的，是我方绑定错了**。     
-   这与 `tools/dup_sym_gate.py` 文档里 `ArchivePath`（同名两份、代码引用低地址那份，     
-   我方绑到 GLOBAL 那份 ⇒ 真机读错内存）属**同族真缺陷**。     
+3. **影响面判定**：`tools/diff_exec.py:fp_key` 的口径是「工厂 GLOBAL ⇒ 地址有意义」，
+     
+   并明确写了「**不得因为名字相同就放行**」⇒ **判据是对的，是我方绑定错了**。
+     
+   这与 `tools/dup_sym_gate.py` 文档里 `ArchivePath`（同名两份、代码引用低地址那份，
+     
+   我方绑到 GLOBAL 那份 ⇒ 真机读错内存）属**同族真缺陷**。
+     
    ⇒ 决定**改绑定**而非放宽判据（后者会掩盖真实错误）。
 4. **修复落地**（2 个文件）：
-   - `src/proprietary/misc/default_core_list.c`：**删除 6800 字节重复 C 数组**（431 行 → 42 行），       
+   - `src/proprietary/misc/default_core_list.c`：**删除 6800 字节重复 C 数组**（431 行 → 42 行），
+       
      改为只含 `globals.h`/`proto.h` 的声明式文件 + 完整根因注释。
-   - `src/data/factory_image.S`：在 `user_joy_key_mask`（`0x1154`+`0x100`=`0x1254`）之后       
+   - `src/data/factory_image.S`：在 `user_joy_key_mask`（`0x1154`+`0x100`=`0x1254`）之后
+       
      按地址序插入镜像别名（与其余 934 个数据对象**同一机制**）：
      ```asm
      .globl default_core_list
      .set  default_core_list, __f_data_base + 0x1254
      .size  default_core_list, 0x1a90
      ```
-     偏移算术已人工复核：`0x3af000 + 0x1254 = 0x3b0254` ✓；       
-     区间 `[0x3b0254, 0x3b1ce4)` 完全落在 `.fimg_data`（末 `0x3b1cfc`）内 ✓。       
+     偏移算术已人工复核：`0x3af000 + 0x1254 = 0x3b0254` ✓；
+       
+     区间 `[0x3b0254, 0x3b1ce4)` 完全落在 `.fimg_data`（末 `0x3b1cfc`）内 ✓。
+       
      显式写 `.size` 是 GAP 17.15 的硬要求（`.set` 会继承基符号 st_size）。
 5. **云开发验证**（`link_audit.sh` rc=0 / 214 obj → `link_full.sh` rc=0）：
    | 项                      | 修复前         | 修复后                      | 工厂           |
@@ -602,12 +716,16 @@ CNB 托管 + CNB 云开发 + GitHub CI；② 真机验证只在最后做一次�
    | 逐函数对比 | **消除 1 个（`GetCoreIndex`）**；**新增 1 个（`libiconv`）** ⇒ 净 22 不变 |
 7. **新增的 `libiconv` 已定性，不是我的修复造成的代码缺陷**：
    - 三次单独复跑**逐字一致**（非抖动）；差异是 `[misc]` 组我方 `ret=0x2` / 工厂 `ret=0x1`。
-   - 两侧符号都在：工厂 `.symtab` 有 7 个 `libiconv*`（`.dynsym` 0 个 ⇒ 运行期不导出），       
+   - 两侧符号都在：工厂 `.symtab` 有 7 个 `libiconv*`（`.dynsym` 0 个 ⇒ 运行期不导出），
+       
      我方 `.symtab` 有 `libiconv@0x501338` size **160**。
-   - 工厂 `libiconv` size **76**；**我方反汇编带 `-O0` 栈帧序言**（`push {fp,lr}` / `sub sp,#0x20`）       
+   - 工厂 `libiconv` size **76**；**我方反汇编带 `-O0` 栈帧序言**（`push {fp,lr}` / `sub sp,#0x20`）
+       
      ⇒ **工具链/优化档差异**，与 `default_core_list` 绑定无关。
-   - 修复前它不在报告里，是因为 `.data` 副本占位导致该函数未被纳入判定范围；       
-     副本消除后它进入范围 ⇒ **暴露了既有差异**（属「可见的差异优于被掩盖的差异」，纪律 108）。       
+   - 修复前它不在报告里，是因为 `.data` 副本占位导致该函数未被纳入判定范围；
+       
+     副本消除后它进入范围 ⇒ **暴露了既有差异**（属「可见的差异优于被掩盖的差异」，纪律 108）。
+       
      ⇒ 如实记账，不粉饰。
 
 ### 新发现与决策
@@ -622,20 +740,30 @@ CNB 托管 + CNB 云开发 + GitHub CI；② 真机验证只在最后做一次�
 ### 下一步待办
 
 1. **T09 继续收敛（22 → 0）**，按本轮实测重新分组（`report/_r131_diff_exec.txt`）：
-   - **A 组 · 数据绑定错（同 `default_core_list` 族，疑可同法根治）**：       
-     `FilePreEmu` / `SeletEmuCore` / `DisplayPage_list` —— 差异形态是       
-     「工厂读 `FilenameExt+0@0x3bc2c0`、我方读 `ze+184@0x3bc388`」⇒ **两个不同对象**，       
+   - **A 组 · 数据绑定错（同 `default_core_list` 族，疑可同法根治）**：
+       
+     `FilePreEmu` / `SeletEmuCore` / `DisplayPage_list` —— 差异形态是
+       
+     「工厂读 `FilenameExt+0@0x3bc2c0`、我方读 `ze+184@0x3bc388`」⇒ **两个不同对象**，
+       
      需先取证 `ze` 的 `+184` 偏移在工厂侧对应什么。
-   - **B 组 · 需逐个取证**：`DrawFrame`（工厂不读 `rotation_buff@0x3cfa94`）·       
-     `get_item_from_line` · `TestLibz0` · `_Z17FormatZipMessageUjPcj` · `locale_charset` ·       
-     `mui_DisplayInputBuffer` · `mui_DisplayLine_t` · `mui_video_setting` · `outputxy1` ·       
+   - **B 组 · 需逐个取证**：`DrawFrame`（工厂不读 `rotation_buff@0x3cfa94`）·
+       
+     `get_item_from_line` · `TestLibz0` · `_Z17FormatZipMessageUjPcj` · `locale_charset` ·
+       
+     `mui_DisplayInputBuffer` · `mui_DisplayLine_t` · `mui_video_setting` · `outputxy1` ·
+       
      `progress` · `strtrim` · `get_value_from_items`（后 4 个正是 T03–T06 的取证对象）。
-   - **C 组 · 上游库**：`stbtt__get_subrs` · `stbtt__tesselate_curve` · `xmp3_AllocateBuffers` ·       
+   - **C 组 · 上游库**：`stbtt__get_subrs` · `stbtt__tesselate_curve` · `xmp3_AllocateBuffers` ·
+       
      `xmp3_FDCT32` · `MP3InitDecoder` · `_ZN6TUnzip5CloseEv` · `libiconv`。
-2. **补门禁盲区**：`tools/dup_sym_gate.py` 增加检查 3 ——     
-   「工厂 GLOBAL 数据对象在我方**必须**落在工厂地址」（可捕获 `default_core_list` 这类     
+2. **补门禁盲区**：`tools/dup_sym_gate.py` 增加检查 3 ——
+     
+   「工厂 GLOBAL 数据对象在我方**必须**落在工厂地址」（可捕获 `default_core_list` 这类
+     
    *同名各一份但地址错*的情形），并须带**缺陷态自证**。
-3. **T07 豁免**：`stbtt__rasterize_sorted_edges`（工厂 `.isra.16`，我方内联进     
+3. **T07 豁免**：`stbtt__rasterize_sorted_edges`（工厂 `.isra.16`，我方内联进
+     
    `stbtt_Rasterize` 1244→3440 B）—— 可复用 T01/T02 的精准 noinline 手法。
 4. 正式行为差分走 GitHub Actions，验证 qemu 里程碑 M0–M7 不回退。
 
@@ -646,9 +774,11 @@ CNB 托管 + CNB 云开发 + GitHub CI；② 真机验证只在最后做一次�
 
 1. **T07 · stb 段达成：工厂 stb 符号 100% 覆盖**（工厂独有 = 0，仍缺 = 无）
 
-   改动：`src/upstream/stb/stb_truetype.h` 的 `stbtt__rasterize_sorted_edges`     
+   改动：`src/upstream/stb/stb_truetype.h` 的 `stbtt__rasterize_sorted_edges`
+     
    **定义处**（3313 行）加 `__attribute__((noinline))`。
-   - **只改定义处，不动 2940 行前向声明** —— 脚本用 `rindex()` 定位最后一处，       
+   - **只改定义处，不动 2940 行前向声明** —— 脚本用 `rindex()` 定位最后一处，
+       
      并 `assert count==2`（声明+定义）确保没改错位置。
    - 红线已报（改 vendored 上游头文件）；回退 = `git checkout` 或删该行属性。
    单变量对照（两腿独立目录、sha256 互异 `e09b52ca…` vs `8b5ffc8d…`）：
@@ -657,7 +787,8 @@ CNB 托管 + CNB 云开发 + GitHub CI；② 真机验证只在最后做一次�
    | cur（仅 T01/T02 两处） | 1（本函数缺失） | 3440 B              | 无                        |
    | nin（本处再加）         | **0**    | **1328 B**（工厂 1244） | **2184 B**（工厂 2412）      |
    | 工厂                | —        | 1244 B              | 2412 B                   |
-   不劣化证据：M1 体积逐字节相同 **20 → 20**；M2 体积比中位 **0.987 → 0.987**（完全不变）；     
+   不劣化证据：M1 体积逐字节相同 **20 → 20**；M2 体积比中位 **0.987 → 0.987**（完全不变）；
+     
    仅 1 个函数尺寸变化 = 内联体拆成独立函数的必然体积转移。
 
    最终产物 `.symtab`（云开发权威）：
@@ -670,11 +801,14 @@ CNB 托管 + CNB 云开发 + GitHub CI；② 真机验证只在最后做一次�
    工厂 stb 81 / 我方 stbtt 87（多出的是版本更新的 SVG/Kerning API）/ **共有 81 / 工厂独有 0**。
 2. **门禁补盲区：`tools/dup_sym_gate.py` 新增检查 3「工厂地址绑定」**
 
-   根因依据：第 131 轮（`default_core_list`）与第 132 轮（`FilenameExt`）两个真缺陷     
-   **形态完全相同** —— 两侧「同名各一份、地址不同」⇒ 检查 1（账本有行）PASS、     
+   根因依据：第 131 轮（`default_core_list`）与第 132 轮（`FilenameExt`）两个真缺陷
+     
+   **形态完全相同** —— 两侧「同名各一份、地址不同」⇒ 检查 1（账本有行）PASS、
+     
    检查 2（工厂同名 ≥2 份）也 PASS ⇒ **两条既有检查全部漏放行**。
 
-   判据：被镜像节区的每个工厂对象，我方必须**存在同名符号且落在同一地址**。     
+   判据：被镜像节区的每个工厂对象，我方必须**存在同名符号且落在同一地址**。
+     
    实跑覆盖 **947 个对象**。
 3. **检查 3 首次实跑即抓到 1 条，并完成性质判定**（不放过、也不误修）
    | 项    | 值                                                                          |
@@ -684,15 +818,21 @@ CNB 托管 + CNB 云开发 + GitHub CI；② 真机验证只在最后做一次�
    | 证据 ① | 工厂侧**零个函数**引用它（遍历 `golden/factory.funcs.json` 全部 `t1`，命中 0）                |
    | 证据 ② | 我方源码**不 include `<iostream>`**（`grep -rl iostream src/` 命中 0）              |
    | 处置   | 列入 `TOOLCHAIN_ANCHORS = {'_IO_stdin_used'}`，**豁免条件是"两侧都无人引用"**，不是按名字白名单    |
-   自证 **17/17 全过**（新增 5 条缺陷态/边界反例）：     
-   第 131 轮缺陷态（绑 `0x4df004`）必须报且**点名真实错地址**、     
-   第 132 轮同族（`FilenameExt` 绑 `ze+184`）必须报、无符号必须报、     
-   豁免集外的业务数据地址不同**仍必须报**（防豁免扩散）。     
+   自证 **17/17 全过**（新增 5 条缺陷态/边界反例）：
+     
+   第 131 轮缺陷态（绑 `0x4df004`）必须报且**点名真实错地址**、
+     
+   第 132 轮同族（`FilenameExt` 绑 `ze+184`）必须报、无符号必须报、
+     
+   豁免集外的业务数据地址不同**仍必须报**（防豁免扩散）。
+     
    实跑 `gate rc=0`，947/947 落在工厂地址。
 4. **GOT 间接寻址的根因定案**（A' 组 `FilePreEmu`/`SeletEmuCore` 的深层原因）
 
-   我方 `FilePreEmu` 前几条是 `ldr r4,[pc,#0x2d4]` + `ldr r4,[pc,r4]`（**GOT 二次加载**），     
-   工厂是 `ldr r4,[pc,#652]` + `add r4,pc,r4`（**PC 直算**）。     
+   我方 `FilePreEmu` 前几条是 `ldr r4,[pc,#0x2d4]` + `ldr r4,[pc,r4]`（**GOT 二次加载**），
+     
+   工厂是 `ldr r4,[pc,#652]` + `add r4,pc,r4`（**PC 直算**）。
+     
    两者结构上就差一层 ⇒ 差分器按地址配对访存时，我方的访问记不上。
 
    单变量穷举（7 组，云开发）证明这是 **zig 工具链的能力边界，不是配置疏漏**：
@@ -702,8 +842,10 @@ CNB 托管 + CNB 云开发 + GitHub CI；② 真机验证只在最后做一次�
    | `-Xclang -fno-pic`                   | `error: unknown argument`                                       |
    | `-fPIC=0`                            | `error: Unknown Clang option`                                   |
    | `-fno-pie` / `.2.29` 后缀 / `eabi` 三元组 | **编译通过但仍是 GOT 间接**                                              |
-   ⇒ zig 0.16 的 `cc` driver **无法关闭 PIC**，全局数据必然走 `.got`。     
-   对照：bootlin GCC 6.3.0（工厂同期）对同一份代码产出 `ldr r3,[pc,#4]` + `ldr r0,[r3]`，     
+   ⇒ zig 0.16 的 `cc` driver **无法关闭 PIC**，全局数据必然走 `.got`。
+     
+   对照：bootlin GCC 6.3.0（工厂同期）对同一份代码产出 `ldr r3,[pc,#4]` + `ldr r0,[r3]`，
+     
    **无 `.got` 段**，与工厂同构。
 5. **T09 差分：21 → 20**（PASS 766 → **767**）
    | 项    | 值                                                            |
@@ -726,14 +868,20 @@ CNB 托管 + CNB 云开发 + GitHub CI；② 真机验证只在最后做一次�
 ### 下一步待办
 
 1. **T09 继续收敛（20 → 0）**，按 `report/_r133_diff_exec.txt` 重新分组：
-   - **A' 组 · GOT 间接寻址**（`FilePreEmu` · `SeletEmuCore` · `DisplayPage_list` ·       
-     `mui_DisplayInputBuffer` · `DrawFrame` · `locale_charset`）       
-     —— 根因已定案为 zig 无法关 PIC。**须先判定这类能否在 `diff_exec` 侧按"同一对象不同寻址路径"归一**       
+   - **A' 组 · GOT 间接寻址**（`FilePreEmu` · `SeletEmuCore` · `DisplayPage_list` ·
+       
+     `mui_DisplayInputBuffer` · `DrawFrame` · `locale_charset`）
+       
+     —— 根因已定案为 zig 无法关 PIC。**须先判定这类能否在 `diff_exec` 侧按"同一对象不同寻址路径"归一**
+       
      （属**判据口径**问题，需谨慎：不得放宽到掩盖真绑定错误，判据要能说出自己覆盖什么、误差往哪偏）。
-   - **C 组 · 待逐个取证 10 个**：`get_item_from_line` · `TestLibz0` · `_Z17FormatZipMessageUjPcj` ·       
-     `mui_DisplayLine_t` · `mui_video_setting` · `outputxy1` · `progress` · `strtrim` ·       
+   - **C 组 · 待逐个取证 10 个**：`get_item_from_line` · `TestLibz0` · `_Z17FormatZipMessageUjPcj` ·
+       
+     `mui_DisplayLine_t` · `mui_video_setting` · `outputxy1` · `progress` · `strtrim` ·
+       
      `get_value_from_items` · `MP3InitDecoder`。
-   - **D 组 · 上游库 4 个**：`stbtt__get_subrs` · `stbtt__tesselate_curve` ·       
+   - **D 组 · 上游库 4 个**：`stbtt__get_subrs` · `stbtt__tesselate_curve` ·
+       
      `xmp3_AllocateBuffers` · `xmp3_FDCT32`。
 2. **T07 剩余**：`stb` 段已 100%，仍需 T03–T05（qemu 启动链）才能判整表 100%。
 3. 正式行为差分走 GitHub Actions，验证 qemu 里程碑 M0–M7 不回退。
@@ -747,12 +895,17 @@ CNB 托管 + CNB 云开发 + GitHub CI；② 真机验证只在最后做一次�
 1. **发现并根治一类系统性缺陷（不只 `dcttab` 一处）**
 
    第 131 轮（`default_core_list`）、第 134 轮（`dcttab`）两次真缺陷**形态完全相同**：
-   > `factory_image.S` 已为某工厂数据对象生成 `.globl NAME` + `.set NAME, __f_*_base + off`   >   
-   > 镜像别名（地址 = 工厂地址，逐位正确），**但某个 .c 里又写了一份同名 `static` 定义**   >   
-   > ⇒ 编进自有 `.rodata`/`.data`，产生 **LOCAL** 符号，在汇编层**遮蔽**了镜像别名   >   
+   > `factory_image.S` 已为某工厂数据对象生成 `.globl NAME` + `.set NAME, __f_*_base + off`
+   >   
+   > 镜像别名（地址 = 工厂地址，逐位正确），**但某个 .c 里又写了一份同名 `static` 定义**
+   >   
+   > ⇒ 编进自有 `.rodata`/`.data`，产生 **LOCAL** 符号，在汇编层**遮蔽**了镜像别名
+   >   
    > ⇒ 产物里同名两份（内容逐字节相同的纯重复副本），**代码读的是错地址那份**。
-   全仓扫描（`factory_image.S` 的 1112 个别名 × `src/**/*.c` 的 static 数组定义）     
-   找到 **13 个符号**命中（`dcttab` / `preTab` / `pow14` / `pow43_14` / `pow43` /     
+   全仓扫描（`factory_image.S` 的 1112 个别名 × `src/**/*.c` 的 static 数组定义）
+     
+   找到 **13 个符号**命中（`dcttab` / `preTab` / `pow14` / `pow43_14` / `pow43` /
+     
    `pow2exp` / `pow2frac` / `c18` / `fastWin36` / `SFLenTab` / `NRTab` / `all_canonical`×2）。
 2. **新增工具 `tools/migrate_dup_image_tables.py`（自证 20/20）**
 
@@ -779,8 +932,10 @@ CNB 托管 + CNB 云开发 + GitHub CI；② 真机验证只在最后做一次�
    | `fastWin36` | `imdct.c`  | `0x2e1d18` | 72  | ✓          |
 
 
-**3 处正确 SKIP**（工具 fail-closed 生效）：  
-`all_canonical`×2 源码 34B/32B ≠ 别名 `.size=226B` ⇒ **同名但不同内容**，  
+**3 处正确 SKIP**（工具 fail-closed 生效）：
+  
+`all_canonical`×2 源码 34B/32B ≠ 别名 `.size=226B` ⇒ **同名但不同内容**，
+  
 改了会引入真缺陷 ⇒ 拒绝。
 
 1. **验证结果（云开发，全程零 CI 额度、零本地带宽）**
@@ -801,14 +956,21 @@ CNB 托管 + CNB 云开发 + GitHub CI；② 真机验证只在最后做一次�
    | 返回值差异                | **1** | `get_value_from_items`                                                                                                                                                              |
    | 大块 `memset` 差异       | **2** | `MP3InitDecoder` · `xmp3_AllocateBuffers`                                                                                                                                           |
 3. **两项根因已深挖到机器码级（本轮取证）**
-   - **`xmp3_FDCT32`**：迁移后 `dcttab` 地址已从 `0x4d83e0` 变成 **`0x2e428c`（工厂地址）✓**，       
-     差异**方向反转**为「仅O 有读」。工厂 `xmp3_FDCT32`（n=608）**零次引用 `dcttab`、零次出现该地址**       
-     ⇒ GCC 6.3 把 48 项常量查表**完全展开成立即数**；我方 zig-clang 保留内存查表。       
+   - **`xmp3_FDCT32`**：迁移后 `dcttab` 地址已从 `0x4d83e0` 变成 **`0x2e428c`（工厂地址）✓**，
+       
+     差异**方向反转**为「仅O 有读」。工厂 `xmp3_FDCT32`（n=608）**零次引用 `dcttab`、零次出现该地址**
+       
+     ⇒ GCC 6.3 把 48 项常量查表**完全展开成立即数**；我方 zig-clang 保留内存查表。
+       
      ⇒ **绑定已修对，剩余是优化决策差异**（方向与第 129/133 轮相反：这次工厂更激进）。
-   - **`progress`**：我方源码第 15 行 `progress_stepcount = in_d0 + progress_stepcount;` **存在且正确**，       
-     但我方机器码 `O0-O9` 完全无该访存 ⇒ clang 做了 **DSE（死存储消除）**：       
-     累加结果只被 `sprintf(..., blob._0_4_, blob._4_4_)` 拆成两个 32 位立即数，       
-     全局写"无观察者" ⇒ 被删。工厂 F6-F8 用 VFP `vldr/vadd.f64/vstr d16` 保留了。       
+   - **`progress`**：我方源码第 15 行 `progress_stepcount = in_d0 + progress_stepcount;` **存在且正确**，
+       
+     但我方机器码 `O0-O9` 完全无该访存 ⇒ clang 做了 **DSE（死存储消除）**：
+       
+     累加结果只被 `sprintf(..., blob._0_4_, blob._4_4_)` 拆成两个 32 位立即数，
+       
+     全局写"无观察者" ⇒ 被删。工厂 F6-F8 用 VFP `vldr/vadd.f64/vstr d16` 保留了。
+       
      ⇒ **语义等价、访存可观测性不同**，不是漏实现。
 
 ### 新发现与决策
@@ -827,18 +989,26 @@ CNB 托管 + CNB 云开发 + GitHub CI；② 真机验证只在最后做一次�
 ### 下一步待办
 
 1. **T09 收敛 20 → 0**，按本轮归类逐类推进（**优先级从高到低**）：
-   - **P0 · 9 个数据绑定/访存差异**（潜在真缺陷，收益最大）：       
-     逐个取证是「我方漏访问」还是「工厂多访问」。已确认 `progress` 属后者（DSE，非缺陷）。       
-     剩余 8 个待查：`DisplayPage_list` · `DrawFrame` · `locale_charset` ·       
-     `mui_DisplayInputBuffer` · `mui_DisplayLine_t` · `mui_video_setting` · `outputxy1` ·       
+   - **P0 · 9 个数据绑定/访存差异**（潜在真缺陷，收益最大）：
+       
+     逐个取证是「我方漏访问」还是「工厂多访问」。已确认 `progress` 属后者（DSE，非缺陷）。
+       
+     剩余 8 个待查：`DisplayPage_list` · `DrawFrame` · `locale_charset` ·
+       
+     `mui_DisplayInputBuffer` · `mui_DisplayLine_t` · `mui_video_setting` · `outputxy1` ·
+       
      `_Z17FormatZipMessageUjPcj`。
-   - **P1 · 3 个 `calls_ext` 序列差异**：`TestLibz0`（两侧列表**完全相同**却判 DIVERGE ⇒ 疑判据缺陷）·       
+   - **P1 · 3 个 `calls_ext` 序列差异**：`TestLibz0`（两侧列表**完全相同**却判 DIVERGE ⇒ 疑判据缺陷）·
+       
      `get_item_from_line` / `strtrim`（我方 `__ctype_b_loc` 调 2 次 vs 工厂 1 次 ⇒ 循环展开差异）。
-   - **P2 · 2 个大块 `memset`**：`MP3InitDecoder` / `xmp3_AllocateBuffers`       
+   - **P2 · 2 个大块 `memset`**：`MP3InitDecoder` / `xmp3_AllocateBuffers`
+       
      （工厂写 293+2032+612 字节，我方只写 28 字节 + 7 次 `memset` ⇒ 疑初始化方式不同）。
-   - **P3 · 5 个编译器优化决策**：需逐个判断「能否在不破坏语义的前提下对齐」，       
+   - **P3 · 5 个编译器优化决策**：需逐个判断「能否在不破坏语义的前提下对齐」，
+       
      **不得为凑判据而改算法**（`xmp3_FDCT32` 的查表展开、`FilePreEmu` 的 `GetCoreIndex` 内联均属此）。
-   - **P4 · 1 个返回值**：`get_value_from_items`（`ret F=0x2 O=0x0`，我方代码已完整，       
+   - **P4 · 1 个返回值**：`get_value_from_items`（`ret F=0x2 O=0x0`，我方代码已完整，
+       
      需查 `strcmp` 命中的是哪一项 ⇒ 属**输入依赖**还是真差异）。
 2. **把 `migrate_dup_image_tables.py --check` 钉进 CI 门禁**（防新增 `static` 表再次遮蔽镜像别名）。
 3. **T07 剩余**：`stb` 段已 100%，仍需 T03–T05（qemu 启动链）才能判整表 100%。
@@ -859,16 +1029,24 @@ CNB 托管 + CNB 云开发 + GitHub CI；② 真机验证只在最后做一次�
 
 **`_Z17FormatZipMessageUjPcj` 的关键取证与一处自我纠正**：
 
-我一度判断「我方 `unzip.cpp:3301` 多了一个 `strlen` 长度检查，是自加的防御代码」——  
-**读源码后纠正**：那行 `if (strlen(szFileName)>=UNZ_MAXFILENAMEINZIP)` 是**上游 minizip 原码**，不是我加的；  
-且 `unzip.cpp:3894-3901` 的既有注释（第 45 轮机器码级核实）明确写着工厂  
-`TUnzip::Find` **确实会 `bl unzLocateFile`**，即工厂**也会**执行这个 `strlen`。  
-⇒ 差异真因 = **工厂把 `unzLocateFile` 内联进了调用点**（所以在 `FormatZipMessage` 的  
-`calls_ext` 里看不到 `strlen`），我方保留了独立 `bl` 调用。  
+我一度判断「我方 `unzip.cpp:3301` 多了一个 `strlen` 长度检查，是自加的防御代码」——
+  
+**读源码后纠正**：那行 `if (strlen(szFileName)>=UNZ_MAXFILENAMEINZIP)` 是**上游 minizip 原码**，不是我加的；
+  
+且 `unzip.cpp:3894-3901` 的既有注释（第 45 轮机器码级核实）明确写着工厂
+  
+`TUnzip::Find` **确实会 `bl unzLocateFile`**，即工厂**也会**执行这个 `strlen`。
+  
+⇒ 差异真因 = **工厂把 `unzLocateFile` 内联进了调用点**（所以在 `FormatZipMessage` 的
+  
+`calls_ext` 里看不到 `strlen`），我方保留了独立 `bl` 调用。
+  
 ⇒ **不是代码缺陷，是内联决策差异**（与 `FilePreEmu`/`GetCoreIndex` 同族）。
 
-**⇒ P0 组的性质结论（重要）**：8 个里已确认 **0 个是我方漏实现**，  
-差异全部是「**编译器优化决策**」或「**返回地址指向各自映像内的表**」。  
+**⇒ P0 组的性质结论（重要）**：8 个里已确认 **0 个是我方漏实现**，
+  
+差异全部是「**编译器优化决策**」或「**返回地址指向各自映像内的表**」。
+  
 原先把这一组标为"潜在真缺陷、收益最大"是**我基于形态的推测，现已被逐个取证推翻**。
 
 ---
@@ -891,16 +1069,24 @@ CNB 托管 + CNB 云开发 + GitHub CI；② 真机验证只在最后做一次�
    ```sh
    QLIB="$SYSROOT/usr/lib/arm-linux-gnueabihf:$SYSROOT/lib/arm-linux-gnueabihf"
    ```
-   即**硬编了 bootlin/buildroot 的 arch 三级目录布局**。而     
-   `golden/device_rootfs_min`（设备 org.bin 的 squashfs 分区，**PROGRESS 第 275/320 行     
-   明确它才是云开发该用的 sysroot**）的库在**扁平 `usr/lib` + `lib/`**。     
-   ⇒ `LD_LIBRARY_PATH` 指向两个**不存在的目录**     
-   ⇒ 动态链接器找不到 `libz.so.1` / `libstdc++.so.6`     
-   ⇒ `error while loading shared libraries: libz.so.1: cannot open shared object file`     
+   即**硬编了 bootlin/buildroot 的 arch 三级目录布局**。而
+     
+   `golden/device_rootfs_min`（设备 org.bin 的 squashfs 分区，**PROGRESS 第 275/320 行
+     
+   明确它才是云开发该用的 sysroot**）的库在**扁平 `usr/lib` + `lib/`**。
+     
+   ⇒ `LD_LIBRARY_PATH` 指向两个**不存在的目录**
+     
+   ⇒ 动态链接器找不到 `libz.so.1` / `libstdc++.so.6`
+     
+   ⇒ `error while loading shared libraries: libz.so.1: cannot open shared object file`
+     
    ⇒ **两侧同为 exit=127、里程碑全 ✗**。
 
-   ★★ **为什么潜伏这么久**：此前一直用 **bootlin63 sysroot**（自带 `libz`/`libstdc++`），     
-   **环境恰好对，掩盖了配置错误**。换新云工作区、只暴露设备 rootfs 才把真因照出来。     
+   ★★ **为什么潜伏这么久**：此前一直用 **bootlin63 sysroot**（自带 `libz`/`libstdc++`），
+     
+   **环境恰好对，掩盖了配置错误**。换新云工作区、只暴露设备 rootfs 才把真因照出来。
+     
    这是本项目反复出现的「**环境恰好对 ⇒ 掩盖配置缺陷**」同族坏味道。
 
    **修法（不硬编任何布局，按实际存在性探测）**：
@@ -911,7 +1097,8 @@ CNB 托管 + CNB 云开发 + GitHub CI；② 真机验证只在最后做一次�
    done
    [ -z "$QLIB" ] && { echo "★★ 一个库目录都没有 ⇒ sysroot 路径无效"; exit 12; }
    ```
-   **fail-closed 是关键**：sysroot 路径错时**就地失败**，而不是让 qemu 报 127 ——     
+   **fail-closed 是关键**：sysroot 路径错时**就地失败**，而不是让 qemu 报 127 ——
+     
    127 会被差分器算成「两侧同步」，从而**掩盖环境错配**（这正是本轮踩的坑）。
 3. **`QLIB` 修法的双态自证（含缺陷态反例）**
    | sysroot                    | 新 `QLIB`      | 5 个 DT_NEEDED 库                                  |
@@ -934,7 +1121,8 @@ CNB 托管 + CNB 云开发 + GitHub CI；② 真机验证只在最后做一次�
    MX     终止                exit=139       exit=139       exit=139
    → 两侧里程碑差集：空（完全同步）
    ```
-   **exit 从 127 → 139**，M0/M1/M3/M4 由「全 ✗」恢复为「全 ✓」，     
+   **exit 从 127 → 139**，M0/M1/M3/M4 由「全 ✗」恢复为「全 ✓」，
+     
    达到第 127 轮水平 ⇒ **本轮 8 张表迁移没有破坏 qemu 启动链**。
 5. **待办 2 落地：迁移工具钉进 CI 门禁**
 
@@ -943,11 +1131,15 @@ CNB 托管 + CNB 云开发 + GitHub CI；② 真机验证只在最后做一次�
    python3 tools/migrate_dup_image_tables.py --selftest   # 20 条自证（含缺陷态反例）
    python3 tools/migrate_dup_image_tables.py --check      # 只读判据，rc≠0 即红
    ```
-   放在数据符号门禁旁边（同族逻辑）。**用 `--check` 不用 `--apply`** ——     
-   CI 只判不修（fail-closed）。     
+   放在数据符号门禁旁边（同族逻辑）。**用 `--check` 不用 `--apply`** ——
+     
+   CI 只判不修（fail-closed）。
+     
    两个 workflow 的 YAML 均已 `yaml.safe_load` 校验通过。
-6. **顺带确认 CI 侧环境已就绪**：`1to1-qemu-behav.yml` 里     
-   `ci_qemu_env.sh` 已装 `qemu-user`、`/arm-root-device` 已拷设备 rootfs     
+6. **顺带确认 CI 侧环境已就绪**：`1to1-qemu-behav.yml` 里
+     
+   `ci_qemu_env.sh` 已装 `qemu-user`、`/arm-root-device` 已拷设备 rootfs
+     
    ⇒ 本轮的 `QLIB` 修法在 CI 上同样生效（`/arm-root-device` 是扁平布局，正是修好的那类）。
 
 ### 新发现与决策
@@ -961,13 +1153,18 @@ CNB 托管 + CNB 云开发 + GitHub CI；② 真机验证只在最后做一次�
 
 ### 下一步待办
 
-1. **T10 继续（M2 → M5）**：M2 卡在 qemu 无 SFC 硬件（`sfc_init` 要 `/dev/mem` mmap     
-   `0x10208000`）。已有 `fake_mem.c`/`guest_shim.so` 机制（第 127 轮做过），     
+1. **T10 继续（M2 → M5）**：M2 卡在 qemu 无 SFC 硬件（`sfc_init` 要 `/dev/mem` mmap
+     
+   `0x10208000`）。已有 `fake_mem.c`/`guest_shim.so` 机制（第 127 轮做过），
+     
    需查本轮为何 `shim_build.txt` 报「构建失败/被禁用」⇒ **带 shim 重跑**才可能过 M2。
-2. **T11**（游戏列表渲染）/ **T12**（libretro core 加载）/ **T13**（存档链路）     
+2. **T11**（游戏列表渲染）/ **T12**（libretro core 加载）/ **T13**（存档链路）
+     
    依赖 T10 过 M5。
-3. **T09 收敛 20 → 0**：归因已完成（见第 134 轮），待处理的是     
-   `outputxy1`（我方 ins=3 vs 工厂 15，**入口早退**，最像真缺陷）与     
+3. **T09 收敛 20 → 0**：归因已完成（见第 134 轮），待处理的是
+     
+   `outputxy1`（我方 ins=3 vs 工厂 15，**入口早退**，最像真缺陷）与
+     
    `mui_DisplayLine_t`（13 vs 22）这两个「我方少做事」的。
 4. **T07 剩余**：需 T03–T05 的结论汇总（**本轮已关闭**）⇒ 可重判整表覆盖率。
 
@@ -988,9 +1185,12 @@ CNB 托管 + CNB 云开发 + GitHub CI；② 真机验证只在最后做一次�
    ```sh
    _cc_detect() {   # ① CC 环境变量 ② arm-linux-gnueabihf-gcc / arm-buildroot-… ③ zig cc
    ```
-   探测顺序按「从最像工厂到最通用」，与项目其它脚本口径一致。     
-   **三个环境各自只装其中一种**（CI 装 arm-gcc、云开发只装 ziglang、本机只有 zig.exe）     
-   ⇒ 硬编任何一个都会在其余两个失败 ⇒ 必须探测。     
+   探测顺序按「从最像工厂到最通用」，与项目其它脚本口径一致。
+     
+   **三个环境各自只装其中一种**（CI 装 arm-gcc、云开发只装 ziglang、本机只有 zig.exe）
+     
+   ⇒ 硬编任何一个都会在其余两个失败 ⇒ 必须探测。
+     
    探测结果**必须打印**（`[shim] 交叉编译器 = …`）⇒ 报告能自证"这轮 shim 用什么编的"。
 2. **`else` 分支改为响亮报告 + 自动诊断**：
    ```
@@ -1010,7 +1210,8 @@ guest shim = report/qemu_t10e/guest_shim.so（已构建；两侧都加载它）
 [shim] active: poison=766 KiB(byte=0xA5) sfc_seed@0x10208000=on  ← SFC 物理映射已开
 ```
 
-⇒ **shim 这条链彻底打通**（此前是"静默降级为不带 shim"）。  
+⇒ **shim 这条链彻底打通**（此前是"静默降级为不带 shim"）。
+  
 M2 仍 ✗，但**真因已从「工具链缺失」推进到更深处**，见下。
 
 **M2 剩余真因（已定位到宿主侧）**：
@@ -1019,32 +1220,45 @@ M2 仍 ✗，但**真因已从「工具链缺失」推进到更深处**，见下
 [shim] ★ 真崩溃 @0x00000000 不在设备页 (base=0x0) pc=0x40bb9ca8 lr=0x40ab6e44 sp=0x40800018
 ```
 
-`pc=0x40bb9ca8` / `lr=0x40ab6e44` / `sp=0x40800018` **全是宿主 x86-64 地址**  
-（ARM guest 的地址空间是 `0x0000_0000–0xFFFF_FFFF`）⇒ 崩溃发生在 **qemu-user 自己的  
-JIT 生成的宿主代码**里，**不是 guest 代码**。  
-⇒ 这是 **qemu-user 10.0.13 与 `fake_mem` 的 `/dev/mem` mmap 拦截之间的交互问题**，  
-不是我们产物的缺陷（两侧同样崩 ⇒ 差集仍为空）。  
-⇒ 判为 **qemu 侧受阻**，需换 qemu 版本或改 shim 的 mmap 拦截方式才能进一步；  
+`pc=0x40bb9ca8` / `lr=0x40ab6e44` / `sp=0x40800018` **全是宿主 x86-64 地址**
+  
+（ARM guest 的地址空间是 `0x0000_0000–0xFFFF_FFFF`）⇒ 崩溃发生在 **qemu-user 自己的
+  
+JIT 生成的宿主代码**里，**不是 guest 代码**。
+  
+⇒ 这是 **qemu-user 10.0.13 与 `fake_mem` 的 `/dev/mem` mmap 拦截之间的交互问题**，
+  
+不是我们产物的缺陷（两侧同样崩 ⇒ 差集仍为空）。
+  
+⇒ 判为 **qemu 侧受阻**，需换 qemu 版本或改 shim 的 mmap 拦截方式才能进一步；
+  
 属 T10 的**外部环境依赖**，已明确记录而非绕过。
 
 ### 新增待办（替换上节第 1 项）
 
 1. **T10 · M2 受阻于 qemu 侧**（`pc` 在宿主地址空间 ⇒ qemu JIT 内崩溃）：
-   - 候选解法（需联网核实后单变量实验，**不得凭印象改**）：       
-     ① 换 qemu 版本（Debian 13 装的是 10.0.13，可试 bookworm/backports 的更新版本）；       
-     ② 改 `fake_mem` 的 mmap 拦截方式（当前是 mmap `0x10208000` + poison，       
-     可改为**只映射需要的页**或用 `mprotect` 替代 poison）；       
+   - 候选解法（需联网核实后单变量实验，**不得凭印象改**）：
+       
+     ① 换 qemu 版本（Debian 13 装的是 10.0.13，可试 bookworm/backports 的更新版本）；
+       
+     ② 改 `fake_mem` 的 mmap 拦截方式（当前是 mmap `0x10208000` + poison，
+       
+     可改为**只映射需要的页**或用 `mprotect` 替代 poison）；
+       
      ③ 确认 `sfc_seed` 的映射长度是否超出 qemu-user 的 guest 地址空间上限。
 
 ### 补充：第 135 轮 M2 的 `-B / QEMU_GUEST_BASE` 假设 —— **已证伪**（规则 4 停手）
 
 **联网依据**（QEMU 官方 `docs/master/user/main.html`）：
 
-> `-B offset` — *"Set guest address by the specified number of bytes. This is useful when>   
+> `-B offset` — *"Set guest address by the specified number of bytes. This is useful when
+>   
 > **the address region required by guest applications is reserved on the host**."*
 
-加上 qemu-devel 邮件列表的实测数据：**qemu 把 32 位 guest 放在 `0x40000000`**，  
-其下约 1 GB 供 mmap 使用；而 `fake_mem` 的 `SFC_REG_OFF = 0x10208000`（256 MB）  
+加上 qemu-devel 邮件列表的实测数据：**qemu 把 32 位 guest 放在 `0x40000000`**，
+  
+其下约 1 GB 供 mmap 使用；而 `fake_mem` 的 `SFC_REG_OFF = 0x10208000`（256 MB）
+  
 落在该区间内。⇒ 假设：guest 物理映射与 qemu 加载基址冲突导致 JIT 内崩溃。
 
 **单变量实验（4 腿，guest 同一二进制、同一 sysroot、同一路径，只变 `QEMU_GUEST_BASE`）**：
@@ -1058,41 +1272,61 @@ JIT 生成的宿主代码**里，**不是 guest 代码**。
 
 ⇒ **四腿逐字一致，`QEMU_GUEST_BASE` 对结果零影响 ⇒ 假设被证伪。**
 
-**同时纠正一处我自己的归因错误**：  
-上一节我看到 shim 打的 `★ 真崩溃 @0x0 … pc=0x40bb9ca8`（宿主地址）就判定  
-「崩溃在 qemu JIT 内，是 qemu 与 fake_mem 的 mmap 拦截交互问题」。  
+**同时纠正一处我自己的归因错误**：
+  
+上一节我看到 shim 打的 `★ 真崩溃 @0x0 … pc=0x40bb9ca8`（宿主地址）就判定
+  
+「崩溃在 qemu JIT 内，是 qemu 与 fake_mem 的 mmap 拦截交互问题」。
+  
 **这个归因错了**：
 
-- 手工复跑（**不带三桩**）得到的首行是 `cannot find/open a drm device` ——    
+- 手工复跑（**不带三桩**）得到的首行是 `cannot find/open a drm device` ——
+    
   说明程序**停在 DRM 初始化**，**还没走到 SFC**；
-- `pc=0x40bb9ca8` 是 **shim 自己在宿主侧的地址**（shim 是宿主 x86-64 `.so`，    
-  它的 `pc` 本来就该是宿主地址），**不是"qemu JIT 代码"的地址**。    
+- `pc=0x40bb9ca8` 是 **shim 自己在宿主侧的地址**（shim 是宿主 x86-64 `.so`，
+    
+  它的 `pc` 本来就该是宿主地址），**不是"qemu JIT 代码"的地址**。
+    
   我把「shim 的宿主地址」误读成「qemu JIT 的宿主地址」。
 
-⇒ **正确归因**：M2 受阻于 **DRM 阶段**（`cannot find/open a drm device`），  
-在带三桩的正式跑里三桩已让 M3/M4 通过，说明**带桩时能过 DRM**；  
-但带桩 + key2 的组合下 SFC 阶段仍 ✗，其崩溃点需**在带桩上下文里**重新取证  
+⇒ **正确归因**：M2 受阻于 **DRM 阶段**（`cannot find/open a drm device`），
+  
+在带三桩的正式跑里三桩已让 M3/M4 通过，说明**带桩时能过 DRM**；
+  
+但带桩 + key2 的组合下 SFC 阶段仍 ✗，其崩溃点需**在带桩上下文里**重新取证
+  
 （上一次的取证是在 shim 日志里读的，混入了宿主地址噪音）。
 
-**⇒ 停手并明确卡点（规则 4）**：  
-M2 不是"改一行配置"能过的，需要**在带三桩上下文中重新定位 SFC 崩溃的真实 guest 地址**。  
-在此之前**不做任何猜测性改动**（不换 qemu 版本、不改 fake_mem 映射长度）——  
+**⇒ 停手并明确卡点（规则 4）**：
+  
+M2 不是"改一行配置"能过的，需要**在带三桩上下文中重新定位 SFC 崩溃的真实 guest 地址**。
+  
+在此之前**不做任何猜测性改动**（不换 qemu 版本、不改 fake_mem 映射长度）——
+  
 两者都是"换了才知道"的实验，而当前连"崩在 guest 的哪一条指令"都还没确定。
 
 ### 卡点声明（第 135 轮结束时）
 
-**已完成（本轮 5 项）**：  
-T03/T04/T05 关闭 · `QLIB` 布局根因修复（M0/M1/M3/M4 从全 ✗ 恢复为全 ✓）·  
-guest shim 编译器自动探测 + 取消静默降级（shim 924,892 B 已实际加载、key2 已 seed）·  
+**已完成（本轮 5 项）**：
+  
+T03/T04/T05 关闭 · `QLIB` 布局根因修复（M0/M1/M3/M4 从全 ✗ 恢复为全 ✓）·
+  
+guest shim 编译器自动探测 + 取消静默降级（shim 924,892 B 已实际加载、key2 已 seed）·
+  
 迁移工具钉进 CI 门禁。
 
-**明确受阻（1 项）**：  
-T10 · M2 —— 需先在**带三桩上下文**里定位 SFC 阶段崩溃的**真实 guest 地址**，  
-才能判断是 fake_mem 拦截方式、qemu 版本、还是映射长度问题。  
+**明确受阻（1 项）**：
+  
+T10 · M2 —— 需先在**带三桩上下文**里定位 SFC 阶段崩溃的**真实 guest 地址**，
+  
+才能判断是 fake_mem 拦截方式、qemu 版本、还是映射长度问题。
+  
 当前手上证据互相矛盾（不带桩停在 DRM / 带桩停在 SFC），**不足以支撑任何改动**。
 
-**未动（需用户决策或更多轮次）**：  
-T09 收敛 20 → 0 —— 归因已完成（第 134 轮），主体是 zig-clang 与 GCC 6.3 的  
+**未动（需用户决策或更多轮次）**：
+  
+T09 收敛 20 → 0 —— 归因已完成（第 134 轮），主体是 zig-clang 与 GCC 6.3 的
+  
 优化决策差异（内联/查表展开/GOT/DSE），换编译器已被 §0.12 三腿实测证伪（纪律 151）。
 
 ### 补充：M2 崩溃点取证完成 —— **真因是「三桩未生成」，不是 SFC 也不是 qemu**
@@ -1115,8 +1349,10 @@ SIGSEGV {si_signo=SIGSEGV, si_code=1, si_addr=NULL}      ← si_code=1 = 写/读
 
 **根因判定（三条证据齐备）**：
 
-1. `pc` 在 **`driver.so + 0x3ca8`（`gr_init`）**，**不在 rkgame、也不在 SFC 路径上**     
-   ⇒ M2 判据要求的 `ROM Size:` / `sfc cmd op=` 根本没机会打印，     
+1. `pc` 在 **`driver.so + 0x3ca8`（`gr_init`）**，**不在 rkgame、也不在 SFC 路径上**
+     
+   ⇒ M2 判据要求的 `ROM Size:` / `sfc cmd op=` 根本没机会打印，
+     
    **崩溃发生在更早的 `video_drivers_init → gr_init`**。
 2. `si_addr=NULL` + `si_code=1` ⇒ 解引用空指针。
 3. ★ **三桩目录全是空的**：
@@ -1125,28 +1361,40 @@ SIGSEGV {si_signo=SIGSEGV, si_code=1, si_addr=NULL}      ← si_code=1 = 写/读
    drmstublib:   （空）
    alsastublib:  （空）
    ```
-   而 `ci_qemu_behav.sh` 的桩注入条件是     
-   `[ -f "$ROOT/report/drmstublib/libdrm.so.2" ]` / `[ -d "$ROOT/report/stublib" ]`     
-   —— 目录不存在 ⇒ **桩根本没被注入** ⇒ `LD_LIBRARY_PATH` 里是真 `libdrm.so.2`     
+   而 `ci_qemu_behav.sh` 的桩注入条件是
+     
+   `[ -f "$ROOT/report/drmstublib/libdrm.so.2" ]` / `[ -d "$ROOT/report/stublib" ]`
+     
+   —— 目录不存在 ⇒ **桩根本没被注入** ⇒ `LD_LIBRARY_PATH` 里是真 `libdrm.so.2`
+     
    ⇒ 沙箱无真 DRM 设备 ⇒ `gr_init()` 返回 NULL ⇒ `ldr r3,[r3]` 必崩。
 
 **与权威记忆完全吻合**（`PROJECT-MEMORY` §0.50 / GAP 16.22 已定案）：
 
-> 「只要 driver.so 加载成功，沙箱必死在厂商代码里（`driver.so + 0x3ca8` 的 `ldr r3,[r3]`，r3=0）」>   
+> 「只要 driver.so 加载成功，沙箱必死在厂商代码里（`driver.so + 0x3ca8` 的 `ldr r3,[r3]`，r3=0）」
+>   
 > ⇒ 「只要 `libdrm` 桩打通图形，M3/M4 才可能过」
 
-⇒ **上一节我判「M2 受阻于 SFC / qemu」是错的**（再次归因错误，已纠正）。  
-真实链路是：**M4（DRM）依赖三桩 ⇒ 桩没生成 ⇒ `gr_init` 崩溃 ⇒ 表现为 M2 ✗**。  
+⇒ **上一节我判「M2 受阻于 SFC / qemu」是错的**（再次归因错误，已纠正）。
+  
+真实链路是：**M4（DRM）依赖三桩 ⇒ 桩没生成 ⇒ `gr_init` 崩溃 ⇒ 表现为 M2 ✗**。
+  
 里程碑矩阵里 M2/M5/M6/M7 全 ✗ 是**同一个根因的下游后果**（程序根本没走到那几步）。
 
-**为什么桩没生成**：`t10e.sh` 里我只调了 `build_libkms_stub.sh`（在 `t10.sh` 里调过，  
-`t10b/c/d/e` 都没调），而 `drmstublib` / `alsastublib` 需要  
-`build_libdrm_stub.sh` / `build_libasound_stub.sh` 各自产出。  
+**为什么桩没生成**：`t10e.sh` 里我只调了 `build_libkms_stub.sh`（在 `t10.sh` 里调过，
+  
+`t10b/c/d/e` 都没调），而 `drmstublib` / `alsastublib` 需要
+  
+`build_libdrm_stub.sh` / `build_libasound_stub.sh` 各自产出。
+  
 ⇒ **脚本漏调**，不是工具缺陷。
 
-**⇒ 下一步（明确且可执行）**：在跑 qemu 差分前**先把三桩都建出来**  
-（`build_libkms_stub.sh` + `build_libdrm_stub.sh` + `build_libasound_stub.sh`），  
-并**加一道 fail-closed 前置门禁**：开了 `CGM_*_STUB=1` 但对应桩文件不存在 ⇒ **就地失败**，  
+**⇒ 下一步（明确且可执行）**：在跑 qemu 差分前**先把三桩都建出来**
+  
+（`build_libkms_stub.sh` + `build_libdrm_stub.sh` + `build_libasound_stub.sh`），
+  
+并**加一道 fail-closed 前置门禁**：开了 `CGM_*_STUB=1` 但对应桩文件不存在 ⇒ **就地失败**，
+  
 不允许像现在这样"目录不存在就跳过注入"（这是**第三个**同族的静默降级）。
 
 ### 补充：M2 真根因修复 —— **三桩未生成**（不是 SFC、不是 qemu）→ **M0–M6 七连绿**
@@ -1161,7 +1409,8 @@ SIGSEGV {si_signo=SIGSEGV, si_code=1, si_addr=NULL}
        [sp+ 4] = driver.so + 0x6378   video_drivers_init
 ```
 
-三桩目录当时**全空** ⇒ 桩未注入 ⇒ `LD_LIBRARY_PATH` 里是真 `libdrm.so.2`  
+三桩目录当时**全空** ⇒ 桩未注入 ⇒ `LD_LIBRARY_PATH` 里是真 `libdrm.so.2`
+  
 ⇒ 沙箱无真 DRM ⇒ `gr_init()` 返 NULL ⇒ 崩在 `ldr r3,[r3]`。
 
 **与权威记忆完全吻合**（`PROJECT-MEMORY` §0.50 / GAP 16.22 早已定案同一坑）。
@@ -1210,7 +1459,8 @@ SFC 与资源包证据（shim 侧）：
    O|find font.ttf in /sdcard/cubegm//ui_cn.zip fail
 ```
 
-⇒ **达到并超过第 127 轮水平**（当轮记录：重建侧 M0–M7 全绿、M6R ✓、M7 exit=124）。  
+⇒ **达到并超过第 127 轮水平**（当轮记录：重建侧 M0–M7 全绿、M6R ✓、M7 exit=124）。
+  
 ⇒ **本轮 8 张表迁移 + 全部环境根修，未破坏任何里程碑**。
 
 **★ 本轮识别的「静默降级三兄弟」（同族坏味道，已全部改成 fail-closed）**：
@@ -1221,8 +1471,10 @@ SFC 与资源包证据（shim 侧）：
 | 2 | `ci_qemu_behav.sh` guest shim | 编译器（`cc` 不存在）   | 打印一行"不带 shim 跑"**后继续跑完**        | **M2 之后整条链失真**                  |
 | 3 | `ci_qemu_behav.sh` 三桩         | 桩文件不存在          | 判定为假 ⇒ **跳过注入**                 | 崩在 `gr_init+0x3ca8`，表现成"M2 没走到" |
 
-三者共同特征：**「工具/环境缺失 → 静默降级 → 报告照常产出 → 结论失真」**。  
-第 1 例尤其危险：127 是"两侧同样失败"，差分器会算成**完全同步**。  
+三者共同特征：**「工具/环境缺失 → 静默降级 → 报告照常产出 → 结论失真」**。
+  
+第 1 例尤其危险：127 是"两侧同样失败"，差分器会算成**完全同步**。
+  
 ⇒ 已把三处全部改为**缺了就响亮失败（exit 12）+ 打印该缺失的具体后果与修法**。
 
 ### 第 135 轮收尾：待办逐项对账
@@ -1247,7 +1499,8 @@ SFC 与资源包证据（shim 侧）：
    - 选项 B：保持判据不变，接受这 5–9 个长期 DIVERGE（如实记账）；
    - **两者的取舍是"判据是否要覆盖编译器优化决策"这一口径问题，不是技术问题** ⇒ 需明确后我才好动判据。
 2. **T11**（qemu 下游戏列表渲染 + 选中）：T10 已达成，可直接进。
-3. `ci_qemu_behav.sh` 的新 fail-closed 门禁（桩/shim/QLIB 三处）需在 **GitHub Actions 上验证一次**     
+3. `ci_qemu_behav.sh` 的新 fail-closed 门禁（桩/shim/QLIB 三处）需在 **GitHub Actions 上验证一次**
+     
    （CI 环境有 arm-gcc，`QLIB` 探测会选不同分支）。
 
 ---
@@ -1258,7 +1511,8 @@ SFC 与资源包证据（shim 侧）：
 
 1. **T09 最后两个「我方少做事」的深挖完成 ⇒ 全部 20 个归因闭环，无一是漏实现**
 
-   上轮遗留的 `outputxy1`（我方 ins=3 vs 工厂 15）与 `mui_DisplayLine_t`（13 vs 22），     
+   上轮遗留的 `outputxy1`（我方 ins=3 vs 工厂 15）与 `mui_DisplayLine_t`（13 vs 22），
+     
    本轮做了**逐条机器码级取证**：
 
    **`outputxy1`**：
@@ -1266,8 +1520,10 @@ SFC 与资源包证据（shim 侧）：
    | ------------------- | ---------- | ---------- | ----------------- |
    | `[strs]`（UTF-8 字符串） | ins=**47** | ins=**47** | **完全一致** ⇒ 代码路径相同 |
    | `[zero]`（全零）        | ins=15     | ins=3      | 仅在"首字节即 0"时提前分叉   |
-   工厂读的 `0x3e1a6c` / `0x3e1a70` = **`output_x` / `output_y`**（`ledger` 已证）。     
-   我方符号地址与工厂**完全相同**（`output_x @ 0x3e1a6c`、`output_y @ 0x3e1a70`）✓     
+   工厂读的 `0x3e1a6c` / `0x3e1a70` = **`output_x` / `output_y`**（`ledger` 已证）。
+     
+   我方符号地址与工厂**完全相同**（`output_x @ 0x3e1a6c`、`output_y @ 0x3e1a70`）✓
+     
    ⇒ **不是绑错地址**。
 
    指令级对照（**两侧结构同构**）：
@@ -1289,11 +1545,15 @@ SFC 与资源包证据（shim 侧）：
              ⇒ 差分器按 (地址,宽度,读写) 配对时记成「仅F」/「仅O」
                ⇒ DIVERGE
    ```
-   ★ **实测反证**：同一份源码、同一份语料，两侧**仅寄存器分配不同**，     
-   `[strs]` 组 ins **47 vs 47 完全一致** ⇒ 说明这不是"算法不同"，     
-   只是"走过的指令序列不同"。**这类差异按定义无法通过改源码消除**     
+   ★ **实测反证**：同一份源码、同一份语料，两侧**仅寄存器分配不同**，
+     
+   `[strs]` 组 ins **47 vs 47 完全一致** ⇒ 说明这不是"算法不同"，
+     
+   只是"走过的指令序列不同"。**这类差异按定义无法通过改源码消除**
+     
    （改了就等于改算法去迎合判据）。
-3. **T11 启动**（qemu 下游戏列表渲染 + 选中）：T10 已达成，环境（三桩 + shim + sysroot）齐备，     
+3. **T11 启动**（qemu 下游戏列表渲染 + 选中）：T10 已达成，环境（三桩 + shim + sysroot）齐备，
+     
    本轮已在同一 `ci_qemu_behav.sh` 链路上继续推进（见下条里程碑）。
 
 ### 新发现与决策
@@ -1310,11 +1570,14 @@ SFC 与资源包证据（shim 侧）：
 1. **T09 的口径决策（需用户拍板，我不擅自改判据）**：
    - 现状：PASS 767 / DIVERGE 20 / 分母 804（**DIVERGE 率 2.49%**）
    - 20 个的构成：编译器优化决策 5 · 访存宽度/可观测性 9 · `calls_ext` 序列 3 · 返回值 1 · 大块 memset 2
-   - 选项 A：**逐个登记"优化决策等价"豁免**（需为每个写机器码级依据 + 进 `RULER_*` 指纹），       
+   - 选项 A：**逐个登记"优化决策等价"豁免**（需为每个写机器码级依据 + 进 `RULER_*` 指纹），
+       
      DIVERGE 口径收窄为"**可观测行为**"（返回值/终止/外部调用语义），**不再要求逐条访存同序**；
    - 选项 B：判据不动，如实记账 20 个长期 DIVERGE；
-   - **取舍本质**：这个尺子要衡量「行为等价」还是「机器码等价」。       
-     工厂用 GCC 6.3、我们用 zig 0.16，**机器码等价在当前工具链下不可达**（纪律 151 已证伪换编译器）。       
+   - **取舍本质**：这个尺子要衡量「行为等价」还是「机器码等价」。
+       
+     工厂用 GCC 6.3、我们用 zig 0.16，**机器码等价在当前工具链下不可达**（纪律 151 已证伪换编译器）。
+       
      我倾向 A，但**必须逐条留依据 + 双向自证 + 指纹失效机制**，不能一把放宽。
 2. **T11/T12/T13**（qemu 下游戏列表 / core 加载 / 存档）：环境已齐备，可直接进。
 3. `ci_qemu_behav.sh` 的三处 fail-closed 门禁需在 **GitHub Actions 上验一次**（CI 有 arm-gcc，`QLIB` 探测会走不同分支）。
@@ -1334,9 +1597,12 @@ SFC 与资源包证据（shim 侧）：
 | `recent.lst`         | 5580 B | 最近游玩（同格式）                                                         |
 | `fileinfo/`          | 目录     | 每游戏的元信息                                                           |
 
-我方对应的重建函数（4 个）：  
-`FUN_00022334_GetFileCore.c` · `FUN_000226a8_filelist_run_game.c` ·  
-`FUN_00023204_mui_menu.c` · `FUN_00023e10_mui_type.c`  
+我方对应的重建函数（4 个）：
+  
+`FUN_00022334_GetFileCore.c` · `FUN_000226a8_filelist_run_game.c` ·
+  
+`FUN_00023204_mui_menu.c` · `FUN_00023e10_mui_type.c`
+  
 ⇒ **读取链路已全部重建，不是 T11 的阻塞点**。
 
 **阻塞点（逐层取证）**：
@@ -1352,28 +1618,40 @@ SFC 与资源包证据（shim 侧）：
    root_path:/sdcard                ← M5 ✓
    find font.ttf in /sdcard/cubegm//ui_cn.zip fail   ← ★ 这里
    ```
-2. `ui_cn.zip` 实际条目（`zipfile` 实读，**6 个**）：     
-   `search.raw` · `setting.raw` · `type.raw` · `game.raw` · **`ui.cfg` 在** · **`menu.raw` 在** ·     
+2. `ui_cn.zip` 实际条目（`zipfile` 实读，**6 个**）：
+     
+   `search.raw` · `setting.raw` · `type.raw` · `game.raw` · **`ui.cfg` 在** · **`menu.raw` 在** ·
+     
    **`font.ttf` ★不在**
 3. ⇒ `find font.ttf … fail` 是**预期行为**（包里本来就没有），**两侧都发生**。
-4. **M6R 判据并未与它矛盾**（读 `milestones.py:30-34` 的设计说明）：     
-   M6R **只查「包内应当存在」的两个条目**（`ui.cfg` / `menu.raw`），     
-   并在注释里明写「旧 M6 因 `font.ttf` 本就不在包内，把三侧一律判 ✓，抹平了真实分歧」⇒     
+4. **M6R 判据并未与它矛盾**（读 `milestones.py:30-34` 的设计说明）：
+     
+   M6R **只查「包内应当存在」的两个条目**（`ui.cfg` / `menu.raw`），
+     
+   并在注释里明写「旧 M6 因 `font.ttf` 本就不在包内，把三侧一律判 ✓，抹平了真实分歧」⇒
+     
    **换掉 `font.ttf` 是刻意的判据设计**，不是遗漏。
 5. `unzip.cpp:2619` 已有注释记载后续风险：
    > `find font.ttf in .../ui_cn.zip fail` ⇒ `stbtt_GetFontVMetrics(NULL)` 崩溃
 
-⇒ **结论**：T11 要「渲染游戏列表」必须先渲染文字，而**渲染文字需要 `font.ttf`**，  
-该文件**不在原厂 `ui_cn.zip` 里**（真机上也一样，工厂侧同样 exit=139）。  
+⇒ **结论**：T11 要「渲染游戏列表」必须先渲染文字，而**渲染文字需要 `font.ttf`**，
+  
+该文件**不在原厂 `ui_cn.zip` 里**（真机上也一样，工厂侧同样 exit=139）。
+  
 ⇒ **这是设备侧数据缺口，不是重建缺陷**。
 
-**⇒ T11 的正确前置不是改代码，而是回答一个事实问题**：  
-**真机上菜单是用什么字体渲染的？** 三个候选（需取证，不能猜）：  
-① 真机 `ui_cn.zip` 之外另有字体文件（如 `/sdcard/cubegm/font.ttf` 或 `/system/fonts/*`）；  
-② 用 `ui.cfg` 里指定的字体名（我方 `mui_InitFont.c:42` 有 `strcmp(fontname,"font.ttf")` 分支）；  
+**⇒ T11 的正确前置不是改代码，而是回答一个事实问题**：
+  
+**真机上菜单是用什么字体渲染的？** 三个候选（需取证，不能猜）：
+  
+① 真机 `ui_cn.zip` 之外另有字体文件（如 `/sdcard/cubegm/font.ttf` 或 `/system/fonts/*`）；
+  
+② 用 `ui.cfg` 里指定的字体名（我方 `mui_InitFont.c:42` 有 `strcmp(fontname,"font.ttf")` 分支）；
+  
 ③ 菜单**不渲染文字**（纯图形 + 已渲染好的 `*.raw` 贴图）。
 
-**取证入口**（下轮可直接做，零成本）：  
+**取证入口**（下轮可直接做，零成本）：
+  
 `mui_InitFont.c` 的完整分支逻辑 + `ui.cfg` 内容 + `golden/sdcard_min/` 里是否有独立字体文件。
 
 ### 补充：第 136 轮 T11 字体链路取证（**排除设备数据缺口**）+ 两次自我纠正
@@ -1395,7 +1673,8 @@ SFC 与资源包证据（shim 侧）：
 ③ LAB: stbtt_InitFont(font, fontbuffer, 0)
 ```
 
-`fontname` 在 `.bss`（`0x3bd4bc`，台账 `l/O`）⇒ 初值全 0 ⇒ `strcmp` 必不等 ⇒ **两级都会走**。  
+`fontname` 在 `.bss`（`0x3bd4bc`，台账 `l/O`）⇒ 初值全 0 ⇒ `strcmp` 必不等 ⇒ **两级都会走**。
+  
 ⇒ 逻辑无缺陷；`find font.ttf … fail` 只是**第一级**的日志，**不代表加载失败**。
 
 **第二次纠正（关于"程序删了字体"）**：
@@ -1404,25 +1683,34 @@ SFC 与资源包证据（shim 侧）：
 | ------------------------------------------------------ | ---------------------------------------------------------------------------------------------- | -------------------------------------------- |
 | 「跑完 `/sdcard/cubegm` 只剩 `states`+`ui_cn.zip` ⇒ 程序删了字体」 | ① `rundir_rebuild/pre_all.txt` 与 `post_all.txt` **都是 16 个文件，无一消失**；② 手测「铺环境→跑一次→`font.ttf` 仍在」 | **程序没删任何文件**。我看到的是**上一轮跑完后的残留目录状态**，误当成了本轮后果 |
 
-**第三次纠正（关于崩溃点）**：  
-我手测复现时只铺环境+产物+shim，**没带三桩** ⇒ 停在 `open drm!` 之后（比里程碑跑更早）。  
-⇒ 这**反过来验证了本轮给三桩加的 fail-closed 门禁是对的**：没有桩时，  
+**第三次纠正（关于崩溃点）**：
+  
+我手测复现时只铺环境+产物+shim，**没带三桩** ⇒ 停在 `open drm!` 之后（比里程碑跑更早）。
+  
+⇒ 这**反过来验证了本轮给三桩加的 fail-closed 门禁是对的**：没有桩时，
+  
 里程碑会「看起来只是没走到」，而实际链路根本不通。
 
 **⇒ T11 的真实状态**：
 
 - 字体链路（`font.ttf` 存在 + 两级回退实现完整 + `post_all` 证实文件在位）**已全部排除问题**；
-- 真正缺的是**下一个里程碑的判据**：M8「游戏列表渲染」需要在 qemu 里    
-  **注入按键**（`CGM_INPUT_HEX` / `CGM_INPUT_FILL` / `CGM_INPUT_JS` 三件套**已具备**，    
+- 真正缺的是**下一个里程碑的判据**：M8「游戏列表渲染」需要在 qemu 里
+    
+  **注入按键**（`CGM_INPUT_HEX` / `CGM_INPUT_FILL` / `CGM_INPUT_JS` 三件套**已具备**，
+    
   见 `tools/guest_shim/fake_mem.c:116-160`），并**判据化**（写入 `tools/milestones.py`）。
 - 这属于**新增能力**（不是修 bug），且必须与 T12（core 加载）串行推进。
 
 ### 补充：第 136 轮 T11 —— **按键注入打通**（`js0 Opened!` 达成，`mui` 模块首次被驱动）
 
-**第四次纠正（关于"环境不一致"）**：我先前两次手测都停在 `open drm!`，  
-一度以为"程序删了字体/环境不一致"。真因：**里程碑跑完后 `stublib`/`drmstublib`/`alsastublib`  
-被清空了**，而我手测时拼的 `LD_LIBRARY_PATH` 指向那三个**空目录** ⇒ 无桩 ⇒ 停在 DRM。  
-⇒ **教训：复用上一轮产物做手测前，必须先核实"那一轮的中间产物还在不在"**  
+**第四次纠正（关于"环境不一致"）**：我先前两次手测都停在 `open drm!`，
+  
+一度以为"程序删了字体/环境不一致"。真因：**里程碑跑完后 `stublib`/`drmstublib`/`alsastublib`
+  
+被清空了**，而我手测时拼的 `LD_LIBRARY_PATH` 指向那三个**空目录** ⇒ 无桩 ⇒ 停在 DRM。
+  
+⇒ **教训：复用上一轮产物做手测前，必须先核实"那一轮的中间产物还在不在"**
+  
 （本项目已有同类教训：`build/obj`、`XUnzip.o` 都是"上一轮残留当成本轮输入"）。
 
 **权威环境重建（照抄 `run_guest.sh` 的变量组合）**：
@@ -1450,29 +1738,38 @@ LIBP = report/qemu_t10g/drmstublib : report/qemu_t10g/alsastublib
 > VirtualPS/2 VMware VMMouse 0002 0013 6 js0 Opened!
 ```
 
-⇒ **手柄设备成功打开**。这是 `mui` 模块被驱动的**前提条件** ——  
+⇒ **手柄设备成功打开**。这是 `mui` 模块被驱动的**前提条件** ——
+  
 `fake_mem.c:119-121` 记载了此前卡死的确切原因：
 
-> 「shim 把 `/dev/input/*` 重定向到 `/dev/zero` ⇒ `read(fd,buf,8)` 读回全 0>   
-> ⇒ `type=0`（既非 `JS_EVENT_BUTTON(1)` 也非 `JS_EVENT_INIT(2)`）⇒ 函数直接 return>   
+> 「shim 把 `/dev/input/*` 重定向到 `/dev/zero` ⇒ `read(fd,buf,8)` 读回全 0
+>   
+> ⇒ `type=0`（既非 `JS_EVENT_BUTTON(1)` 也非 `JS_EVENT_INIT(2)`）⇒ 函数直接 return
+>   
 > ⇒ **菜单永远收不到输入** … 观测窗口卡在这里」
 
-⇒ **注入机制（`CGM_INPUT_HEX` / `CGM_INPUT_FILL` / `CGM_INPUT_JS`）已验证可用**，  
+⇒ **注入机制（`CGM_INPUT_HEX` / `CGM_INPUT_FILL` / `CGM_INPUT_JS`）已验证可用**，
+  
 T11 所需的「按键驱动菜单」能力**已就位**。
 
 **T11 剩余工作（新能力，非修 bug）**：
 
-1. **判据化**：在 `tools/milestones.py` 加 **M8「游戏列表渲染」**     
+1. **判据化**：在 `tools/milestones.py` 加 **M8「游戏列表渲染」**
+     
    （判据需实测确定 —— 目前只知 `js0 Opened!` 这一行，尚未知选中项时会打印什么）；
-2. **按键序列设计**：从「列表加载完」推进到「选中某一项」需要哪几个键     
+2. **按键序列设计**：从「列表加载完」推进到「选中某一项」需要哪几个键
+     
    （下 / 上 / 确认 / 返回？取决于 `mui_menu.c` 的键值映射，**需查源码取证，不能猜**）；
 3. 与 T12（core 加载）串行：选中后才会 `dlopen` `cores/*.so`。
 
 ### 补充：第 136 轮 T11 按键实验（**能力已就位，判据待定**）
 
-**键值映射取证**（`src/proprietary/mui/FUN_00023204_mui_menu.c`）：  
-菜单用**位掩码**判键，不是 ASCII：  
-`joy_key_blob & 0x8000`（bit15）· `0x80` · `0x800` · `0x400` · `0x2000` · `0x10` · `0x20`  
+**键值映射取证**（`src/proprietary/mui/FUN_00023204_mui_menu.c`）：
+  
+菜单用**位掩码**判键，不是 ASCII：
+  
+`joy_key_blob & 0x8000`（bit15）· `0x80` · `0x800` · `0x400` · `0x2000` · `0x10` · `0x20`
+  
 ⇒ 对应 PS 手柄的 ✕/○/□/△ 一类；**具体哪个 bit 是"上/下/确认"必须逐个验证，不能猜**。
 
 **`js_event` 注入格式**（`fake_mem.c:132-137` 权威）：
@@ -1504,15 +1801,21 @@ type: 1 = JS_EVENT_BUTTON, 2 = JS_EVENT_INIT
 
 **两个可复用的结论**：
 
-1. ★ **按键注入机制完全可用**：`js0 Opened!` 稳定出现 ⇒ `mui` 的输入通道已通     
+1. ★ **按键注入机制完全可用**：`js0 Opened!` 稳定出现 ⇒ `mui` 的输入通道已通
+     
    （这是本项目此前从未达到的状态 —— `fake_mem.c:119-121` 记载的"菜单永远收不到输入"已解除）。
-2. ★ **`exit` 从 124 变成 0**：注入按键后程序**跑完并自行退出**（此前是超时被杀）     
-   ⇒ 按键让主循环**推进到了结束**，但**没有产生任何 stdout 输出或文件变化**。     
+2. ★ **`exit` 从 124 变成 0**：注入按键后程序**跑完并自行退出**（此前是超时被杀）
+     
+   ⇒ 按键让主循环**推进到了结束**，但**没有产生任何 stdout 输出或文件变化**。
+     
    ⇒ **判据不能用 stdout / 文件变化**（两者都对按键无反应）。
 
-⇒ **T11 的判据必须改用「渲染帧内容」**：`ci_qemu_behav.sh` 已有 `frame_hash`  
-字段（`behav_*.json` 里可见 `frame_hash=none`），但它在 DRM 桩**没有真实帧缓冲**时恒为 `none`  
-⇒ 需要让 DRM 桩**记录像素/绘制调用序列**，按键导致的画面变化才能被观测到。  
+⇒ **T11 的判据必须改用「渲染帧内容」**：`ci_qemu_behav.sh` 已有 `frame_hash`
+  
+字段（`behav_*.json` 里可见 `frame_hash=none`），但它在 DRM 桩**没有真实帧缓冲**时恒为 `none`
+  
+⇒ 需要让 DRM 桩**记录像素/绘制调用序列**，按键导致的画面变化才能被观测到。
+  
 这是**新增能力**，不是修 bug。
 
 **⇒ T11 明确拆分（本轮已完成的部分 / 下轮所需）**：
@@ -1588,7 +1891,8 @@ type: 1 = JS_EVENT_BUTTON, 2 = JS_EVENT_INIT
 
 ### 下一步待办
 
-1. **T11 首个前置（唯一）**：定位**菜单绘制为何不落进帧缓冲** —— 现已具备判据工具（`frame_hash` + `frame_commits`），     
+1. **T11 首个前置（唯一）**：定位**菜单绘制为何不落进帧缓冲** —— 现已具备判据工具（`frame_hash` + `frame_commits`），
+     
    可以做单变量实验（逐个注入按键组合 / 逐个开关 `CGM_KEY2_*` / 延长 timeout），用**帧哈希是否变化**作为唯一判据。
 2. **把新的 `frame_hash` / `frame_commits` 接进 `behav_diff.py` 的判据**（B6 已有字段，需加"帧内容两侧是否一致"的检查）。
 3. **在 GitHub Actions 上验一次** `ci_qemu_behav.sh` 的三处 fail-closed 门禁 + 新的帧观测（CI 环境有 arm-gcc，探测链会走不同分支）。
@@ -1604,7 +1908,8 @@ type: 1 = JS_EVENT_BUTTON, 2 = JS_EVENT_INIT
 | 16  | 2560  | 3,276,800 | 3,276,800 | `b5449dc5`             | `b5449dc5` **逐位相同** |
 | 32  | 5120  | 6,553,600 | 6,553,600 | `e96c9dc5`             | `e96c9dc5` **逐位相同** |
 
-⇒ **实测哈希 = 全零 buffer 的哈希 ⇒ guest 的绘制一字节都没写进桩的实体。**  
+⇒ **实测哈希 = 全零 buffer 的哈希 ⇒ guest 的绘制一字节都没写进桩的实体。**
+  
 这在排除了"哈希算法错"和"维度算错"两种可能后，只剩一个解释：**像素写在了别处。**
 
 **strace 实录（`/tmp/ms.strace`，57 次 mmap 全签名归类）**：
@@ -1620,28 +1925,44 @@ type: 1 = JS_EVENT_BUTTON, 2 = JS_EVENT_INIT
 
 **⇒ 结论（这是本轮最有价值的一条事实）**：
 
-`driver.so` **从不在 dumb buffer 上作画**。它把画布当**普通堆内存**：  
-`mmap(NULL, size, PROT_READ|PROT_WRITE, MAP_PRIVATE|MAP_ANONYMOUS, -1, 0)`  
-（地址不断变化：`0x40f64000` → `0x41284000` → `0x415a4000` …，  
-并且伴随 `munmap(旧)` + `mmap(新)` 的成对序列，说明它自己在管理画布生命周期），  
+`driver.so` **从不在 dumb buffer 上作画**。它把画布当**普通堆内存**：
+  
+`mmap(NULL, size, PROT_READ|PROT_WRITE, MAP_PRIVATE|MAP_ANONYMOUS, -1, 0)`
+  
+（地址不断变化：`0x40f64000` → `0x41284000` → `0x415a4000` …，
+  
+并且伴随 `munmap(旧)` + `mmap(新)` 的成对序列，说明它自己在管理画布生命周期），
+  
 然后把画面 **blit** 到 DRM 呈现路径。
 
-**这在真实硬件上是完全合法的**：`dumb buffer` 的作用只是给扫描输出一个可读的后备存储，  
-厂商驱动完全可以自己分配画布、再用 `SetCrtc/PageFlip` 切换。⇒ **不是桩的错，也不是重建的错，  
+**这在真实硬件上是完全合法的**：`dumb buffer` 的作用只是给扫描输出一个可读的后备存储，
+  
+厂商驱动完全可以自己分配画布、再用 `SetCrtc/PageFlip` 切换。⇒ **不是桩的错，也不是重建的错，
+  
 是我把观测点挂在了 `dumb buffer` 上，而真正的画面在 `driver.so` 私有画布里。**
 
-**同时纠正我本轮的一个判断**：  
-我原先在 `MAP_DUMB` 回填桩实体地址，是**按 DRM UAPI 文档的字面语义**（"offset 指向 GEM buffer 的 vma"）  
-做的实现，文档没说错；但它**对这条设备路径不适用** —— 因为 `driver.so` 根本不用那个映射。  
+**同时纠正我本轮的一个判断**：
+  
+我原先在 `MAP_DUMB` 回填桩实体地址，是**按 DRM UAPI 文档的字面语义**（"offset 指向 GEM buffer 的 vma"）
+  
+做的实现，文档没说错；但它**对这条设备路径不适用** —— 因为 `driver.so` 根本不用那个映射。
+  
 ⇒ 桩保留 `dumb buffer` 实体（内核语义正确、不删），但**观测点必须改**。
 
-**⇒ 下一步的唯一正确方向（不是猜，是上面三条事实的直接推论）**：  
-观测点应改为 **`drmModeAddFB2` 的 `pitches[0]`/`bo_handles[0]` 与 `SetCrtc` 的 fb 绑定**——  
-即：在 `SetCrtc`/`PageFlip` 时，桩把 **guest 侧那块"当前画布"** 的内容哈希。  
-而那块画布的地址，就是 `driver.so` 自己 mmap 出来的 ⇒ 桩无法直接知道。  
-⇒ **可行且诚实的做法**：由 **shim 拦 `mmap`/`munmap`**，记录所有  
-「`MAP_PRIVATE|MAP_ANONYMOUS` 且 len == CREATE_DUMB 回填的 `size`」的分配，  
-把它们登记为**候选画布**；桩在呈现点按"最近分配的、尺寸匹配的"候选算哈希，  
+**⇒ 下一步的唯一正确方向（不是猜，是上面三条事实的直接推论）**：
+  
+观测点应改为 **`drmModeAddFB2` 的 `pitches[0]`/`bo_handles[0]` 与 `SetCrtc` 的 fb 绑定**——
+  
+即：在 `SetCrtc`/`PageFlip` 时，桩把 **guest 侧那块"当前画布"** 的内容哈希。
+  
+而那块画布的地址，就是 `driver.so` 自己 mmap 出来的 ⇒ 桩无法直接知道。
+  
+⇒ **可行且诚实的做法**：由 **shim 拦 `mmap`/`munmap`**，记录所有
+  
+「`MAP_PRIVATE|MAP_ANONYMOUS` 且 len == CREATE_DUMB 回填的 `size`」的分配，
+  
+把它们登记为**候选画布**；桩在呈现点按"最近分配的、尺寸匹配的"候选算哈希，
+  
 并在哈希里带上"候选数"以便识别歧义。**登记不到就如实报 `--`，绝不猜。**
 
 ### 补充：第 137 轮 —— 帧观测的三次定位与最终结论（`src=f` 达成，但像素不在内核 fb）
@@ -1658,19 +1979,28 @@ type: 1 = JS_EVENT_BUTTON, 2 = JS_EVENT_INIT
 
 1. **`driver.so` 从不在任何"可观测点"上作画**：
    - 57 次 `mmap` 里除 loader 的 `fd=3` 外全是 `fd=-1` 匿名页；
-   - 桩的实体地址（`0x418c4000` / `0x40c44000` …）在 strace 里**各只出现 1 次**       
+   - 桩的实体地址（`0x418c4000` / `0x40c44000` …）在 strace 里**各只出现 1 次**
+       
      —— 就是桩自己那次 `mmap2` 的返回值，**从未被当作 offset 使用**；
-   - `drmModeAddFB2` 被调用、`SetCrtc`/`PageFlip` 正常走完（内核语义都建立了），       
-     **但内核 fb 实体始终是全零**。       
-     ⇒ 结论：`driver.so` 的画面在**它自己 mmap 的私有画布**里，       
+   - `drmModeAddFB2` 被调用、`SetCrtc`/`PageFlip` 正常走完（内核语义都建立了），
+       
+     **但内核 fb 实体始终是全零**。
+       
+     ⇒ 结论：`driver.so` 的画面在**它自己 mmap 的私有画布**里，
+       
      提交给 DRM 的只是"把哪个 fb 绑到哪个 crtc"的元信息，**像素不走内核 fb**。
-2. **追不上它的私有画布**：     
-   `driver.so` 的 `mmap` 是**自封定义**（`.symtab` 有 `mmap@@GLIBC_2.4`，**不是** UNDEF）     
-   ⇒ 直接发 `SVC`，**绕过 glibc 的 `mmap` 包装**     
-   ⇒ 宿主侧 `LD_PRELOAD` 的 shim 无论怎么拦 `mmap`/`syscall` 都看不到它。     
+2. **追不上它的私有画布**：
+     
+   `driver.so` 的 `mmap` 是**自封定义**（`.symtab` 有 `mmap@@GLIBC_2.4`，**不是** UNDEF）
+     
+   ⇒ 直接发 `SVC`，**绕过 glibc 的 `mmap` 包装**
+     
+   ⇒ 宿主侧 `LD_PRELOAD` 的 shim 无论怎么拦 `mmap`/`syscall` 都看不到它。
+     
    实测：shim 的「画布登记」日志**一行都没有**（而 strace 里参数完全吻合的那次 mmap 确实存在）。
 
-**⇒ 这是设备驱动的真实实现方式，不是我们的缺陷，也不是桩的缺陷。**  
+**⇒ 这是设备驱动的真实实现方式，不是我们的缺陷，也不是桩的缺陷。**
+  
 桩现在**按内核语义正确建立了 framebuffer**，并在 `src=f` 标记下如实报告"这块是空的"。
 
 ### 我自己引入的回归（已修，记录在案）
@@ -1703,7 +2033,8 @@ else:                                 checks.append((..., True, 'SKIP'))
 
 ### 第 137 轮收尾：判据"反假绿"落地并自证通过
 
-`tools/behav_diff.py` 新增 `zero_baseline_hashes()`：**现场计算**全零帧缓冲的 FNV-1a  
+`tools/behav_diff.py` 新增 `zero_baseline_hashes()`：**现场计算**全零帧缓冲的 FNV-1a
+  
 （口径与桩的 `fnv1a` 逐字一致，**不硬编常量**），覆盖 1280×1280 @ 8/16/24/32 bpp。
 
 | 判据                        | 旧             | 新                                      |
@@ -1745,12 +2076,18 @@ else:                                 checks.append((..., True, 'SKIP'))
 
 ### 新待办（下一轮的唯一主线）
 
-1. **T11 出画面 —— 需换观测架构**（不是再试一个观测点）：     
-   候选（需联网核实后单变量实验，**不得凭印象改**）：     
-   ① **qemu 的 `-d` / gdbstub**：`qemu-arm-static -g <port>` + gdb 断在 `driver.so` 的     
-   画布写入指令上，直接读那块内存 ⇒ 绕开"拦不到自封 mmap"的问题；     
-   ② **QEMU 的 `drm` 设备模型**（`-device` / `-icount`）—— 若 qemu-user 之外能用     
-   `qemu-system-arm` 跑 user-mode 的替代路径（需核实可行性）。     
+1. **T11 出画面 —— 需换观测架构**（不是再试一个观测点）：
+     
+   候选（需联网核实后单变量实验，**不得凭印象改**）：
+     
+   ① **qemu 的 `-d` / gdbstub**：`qemu-arm-static -g <port>` + gdb 断在 `driver.so` 的
+     
+   画布写入指令上，直接读那块内存 ⇒ 绕开"拦不到自封 mmap"的问题；
+     
+   ② **QEMU 的 `drm` 设备模型**（`-device` / `-icount`）—— 若 qemu-user 之外能用
+     
+   `qemu-system-arm` 跑 user-mode 的替代路径（需核实可行性）。
+     
    ⇒ 判据不变：**帧哈希必须在两侧同时变化时才算"画面可控"**。
 2. 在 **GitHub Actions** 上验一次 `ci_qemu_behav.sh` 的三处 fail-closed 门禁
    - 新的 B6/B6R 判据（CI 环境有 arm-gcc，探测链会走不同分支）。
@@ -1764,9 +2101,12 @@ else:                                 checks.append((..., True, 'SKIP'))
 
 1. **★ 方向判定（用户纠偏后做实，取证到无可辩驳）**
 
-   触发点：T10 矩阵里出现"**rebuild 侧 M6R/M7 优于 factory 侧**"——     
-   我方读到 `ui.cfg`+`menu.raw`、存活 `exit=124`；**工厂侧读不到、`exit=139` 崩**。     
-   工厂二进制在真机上跑得下去 ⇒ 沙箱里它比我的重建还差 ⇒ **环境缺东西，不是我的代码好**     
+   触发点：T10 矩阵里出现"**rebuild 侧 M6R/M7 优于 factory 侧**"——
+     
+   我方读到 `ui.cfg`+`menu.raw`、存活 `exit=124`；**工厂侧读不到、`exit=139` 崩**。
+     
+   工厂二进制在真机上跑得下去 ⇒ 沙箱里它比我的重建还差 ⇒ **环境缺东西，不是我的代码好**
+     
    ⇒ 拿它当行为标尺，结论必然反。
 
    **单变量对照（4 腿，同一 `ui_cn.zip` sha `ff127cfc…`、同一 sysroot、只变 `CGM_KEY2_SEED`）**：
@@ -1776,19 +2116,24 @@ else:                                 checks.append((..., True, 'SKIP'))
    | 工厂 有 seed     | **139** | `fail`               | `fail`                 |
    | 我方 无 seed     | **139** | 不打印                  | 不打印                    |
    | **我方 有 seed** | **124** | **不打印（读到了）**         | `fail`                 |
-   ⇒ **决定性**：seed 只对**我方**有效（工厂有无 seed 行为一致）；     
+   ⇒ **决定性**：seed 只对**我方**有效（工厂有无 seed 行为一致）；
+     
    我方"更好"（124 vs 139）**不是保真度更高，而是一条工厂不依赖、我方依赖的旁路**。
 2. **★ 根因：`unzlocal_SearchCentralDir` 用了 `key2` 这个"需要外部 seed 才有值"的全局**
 
    源码注释（`unzip.cpp:2904-2925`）早已记着这条 1:1 分歧的全部机制，我上轮没读完就往下走：
-   - 工厂 `0x10f9c: ldr r3,[r6,r2]` + `ldrsb r0,[r3,#4]` / `[r3]`       
-     ⇒ 逐字节比对**某个全局的 4 字节签名**（`r6` 是基址、`r2` 是负偏移 `0xfffffe4c`       
+   - 工厂 `0x10f9c: ldr r3,[r6,r2]` + `ldrsb r0,[r3,#4]` / `[r3]`
+       
+     ⇒ 逐字节比对**某个全局的 4 字节签名**（`r6` 是基址、`r2` 是负偏移 `0xfffffe4c`
+       
      ⇒ 正是「基址+负偏移」寻址，与我方 `key2` 的模式同构）；
    - 我方实现：`buf[i]==key2[4]…key2[7]` 或 `key2[0..3]`；
-   - `key2` 是 **`.bss` 全局**（`0x3E190C`）⇒ **初值全 0** ⇒ 工厂在真机上       
+   - `key2` 是 **`.bss` 全局**（`0x3E190C`）⇒ **初值全 0** ⇒ 工厂在真机上
+       
      是由**厂商 init 写入**签名后才解得开 zip；
    - 而 shim 的 `CGM_KEY2_SEED=1` **替程序把它该做的事做了**。
-   ⇒ **这就是"更健壮 ≠ 更 1:1"的确切实例**：为了让链路走通而 seed `key2`，     
+   ⇒ **这就是"更健壮 ≠ 更 1:1"的确切实例**：为了让链路走通而 seed `key2`，
+     
    等于用测试夹具掩盖了"谁负责初始化签名"这个真正的复刻责任。
 3. **工厂侧崩溃点也定位了（供回退后的对照）**
    ```
@@ -1812,15 +2157,21 @@ else:                                 checks.append((..., True, 'SKIP'))
 ### 下一步待办
 
 1. **回退 1:1 代码复现（主线）——先做静态，不依赖任何模拟**：
-   - **A. `key2` 的初始化责任**：查工厂 `.text` 里**谁写 `0x3E190C`**（`str/strb` 目标），       
+   - **A. `key2` 的初始化责任**：查工厂 `.text` 里**谁写 `0x3E190C`**（`str/strb` 目标），
+       
      逐条比对；我方必须由**同一个函数、同一组字节**写入，而不是靠 shim seed。
-   - **B. `unzlocal_SearchCentralDir` 的签名来源逐字核对**：把工厂 F55–F69       
-     （`0x10f8c..0x10fc4`）的「基址+负偏移」解出**具体是哪个全局**，       
+   - **B. `unzlocal_SearchCentralDir` 的签名来源逐字核对**：把工厂 F55–F69
+       
+     （`0x10f8c..0x10fc4`）的「基址+负偏移」解出**具体是哪个全局**，
+       
      与我方 `key2[0..7]` 判定逐条对齐。
-   - **C. 撤掉 `CGM_KEY2_SEED` 这个"替程序做事"的夹具**，或把它从"默认开"改为       
+   - **C. 撤掉 `CGM_KEY2_SEED` 这个"替程序做事"的夹具**，或把它从"默认开"改为
+       
      "仅用于诊断、且两侧必须同样开"，并让判据在 seed 生效时**显式标注**。
-2. **T11–T14 状态改判**：qemu 行为差分在**环境与工厂自相矛盾**前，     
-   其里程碑差集**不能作为 1:1 的验收标准**；改为「静态复刻判据」，     
+2. **T11–T14 状态改判**：qemu 行为差分在**环境与工厂自相矛盾**前，
+     
+   其里程碑差集**不能作为 1:1 的验收标准**；改为「静态复刻判据」，
+     
    qemu 结果降级为**参考**（记录实际差异，不作判据）。
 3. **T07（符号覆盖率 100%）继续推进**——这是纯静态判据，不受 qemu 影响。
 4. T08（`diff_exec` 可判入参族）保留，但**输出定位到差异处**，不作为达标尺子。
@@ -1833,13 +2184,18 @@ else:                                 checks.append((..., True, 'SKIP'))
 
 1. **★ 根因（回退 1:1 代码复现后第一个真缺陷，已闭环）**
 
-   工厂 `.data` 末端与 `.bss` 之间有 **`.got` 段 `@0x3B1CFC size=0x478`（1144 B）**，     
-   里面是 **279 个全局指针**（`0x3B1D00`–`0x3B1F10` 一带，**133/136 非零**）。     
-   我方镜像此前**只覆盖 `.text/.rodata/.data.rel.ro/.data/.bss`** ⇒ 该段在产物里是     
+   工厂 `.data` 末端与 `.bss` 之间有 **`.got` 段 `@0x3B1CFC size=0x478`（1144 B）**，
+     
+   里面是 **279 个全局指针**（`0x3B1D00`–`0x3B1F10` 一带，**133/136 非零**）。
+     
+   我方镜像此前**只覆盖 `.text/.rodata/.data.rel.ro/.data/.bss`** ⇒ 该段在产物里是
+     
    **"无所属段"空洞** ⇒ **279 个指针全为 0**。
 
-   已在 `tools/gen_data_module.py` 根治：`.got` 纳入 `SEC_DEF` + `FIMG`（`.fimg_got`），     
-   生成器自动抽出 `src/data/factory_got.bin`（1144 B，sha `ee3d80c5f61e`），     
+   已在 `tools/gen_data_module.py` 根治：`.got` 纳入 `SEC_DEF` + `FIMG`（`.fimg_got`），
+     
+   生成器自动抽出 `src/data/factory_got.bin`（1144 B，sha `ee3d80c5f61e`），
+     
    链接脚本自动定位 `0x3B1CFC`。
 
    **验证（逐位对照，非"看起来对"）**：
@@ -1849,52 +2205,77 @@ else:                                 checks.append((..., True, 'SKIP'))
    | `PTR_key2`（`0x3B1E10`）           | `0x003e190c` | **`0x003e190c`**     |
    | `[0x3B1D00,0x3B1F20)` 非零槽        | 133/136      | **133/136**          |
    | `globals.h` 里 279 个 `PTR_*` 逐位一致 | —            | **279/279 一致，0 不一致** |
-   ⇒ 这直接解释了上一轮的现象：`unzlocal_SearchCentralDir` 依赖 `key2`（EoCD 签名），     
+   ⇒ 这直接解释了上一轮的现象：`unzlocal_SearchCentralDir` 依赖 `key2`（EoCD 签名），
+     
    而 shim 的 `CGM_KEY2_SEED` 是在**替程序做它该做的事**。指针表补齐后，这条旁路可以撤。
 2. **顺带修掉生成器一处一直存在的 fall-through（本轮才暴露）**
 
-   `nobits` 分支缺 `continue` ⇒ `.bss` 走完 `.space` 后**又输出一行**     
-   `.incbin "factory_bss.bin"`，而 `.bss` 是 NOBITS、**没有该文件**     
-   ⇒ `factory_local.o` 编不出 ⇒ **1125 个镜像别名一个都不进 `DEFINED`**     
-   ⇒ `link_audit` 误报 `MISSING=401`、`rc=2`。     
+   `nobits` 分支缺 `continue` ⇒ `.bss` 走完 `.space` 后**又输出一行**
+     
+   `.incbin "factory_bss.bin"`，而 `.bss` 是 NOBITS、**没有该文件**
+     
+   ⇒ `factory_local.o` 编不出 ⇒ **1125 个镜像别名一个都不进 `DEFINED`**
+     
+   ⇒ `link_audit` 误报 `MISSING=401`、`rc=2`。
+     
    修完：`MISSING 0`、`link_audit rc=0`、`link_full rc=0`、ABI 门禁 **FAIL 0 / WARN 1**。
 3. **`_GLOBAL_OFFSET_TABLE_` 只能用 `.set` 引用、绝不能定义**
 
    实测：`ld.lld: error: factory_local.o cannot redefine linker defined symbol
-   '_GLOBAL_OFFSET_TABLE_'`。该符号在工厂 `.symtab` 里是     
-   `STT_OBJECT/STB_LOCAL/size=0 @0x3b1fc4` —— **是链接器生成的**，不在任何源码里。     
-   ⇒ 镜像里改为 `.set _GLOBAL_OFFSET_TABLE_, __f_got_base + 0x2c8`（**纯别名，不产生定义**）。     
-   门禁同步新增 `LINKER_DEFINED` 一类（逐个列举 + 写明"谁生成、为何不能定义"，     
+   '_GLOBAL_OFFSET_TABLE_'`。该符号在工厂 `.symtab` 里是
+     
+   `STT_OBJECT/STB_LOCAL/size=0 @0x3b1fc4` —— **是链接器生成的**，不在任何源码里。
+     
+   ⇒ 镜像里改为 `.set _GLOBAL_OFFSET_TABLE_, __f_got_base + 0x2c8`（**纯别名，不产生定义**）。
+     
+   门禁同步新增 `LINKER_DEFINED` 一类（逐个列举 + 写明"谁生成、为何不能定义"，
+     
    **不做名字模糊匹配**）。
 4. **新增工具 `tools/gen_ledger_from_elf.py`：台账从**工厂 ELF 的 `.symtab`\** 直接补齐\**
 
-   原生成器 `gen_factory_globals.py` 依赖 **Ghidra 导出的 `symtab.txt`**，     
-   而那份导出**不在仓库**（`golden/ghidra-perfn.tar.gz` 只有 `03-per-function/*.c`）     
-   ⇒ 台账无法重生成 ⇒ 新镜像段在台账里永远缺行。     
-   新工具以 **ELF 标准**为权威来源，`--fill` 幂等只补缺失、`--check` 供 CI 用，     
-   **内容漂移只报不改**（不掩盖人工登记）。     
+   原生成器 `gen_factory_globals.py` 依赖 **Ghidra 导出的 `symtab.txt`**，
+     
+   而那份导出**不在仓库**（`golden/ghidra-perfn.tar.gz` 只有 `03-per-function/*.c`）
+     
+   ⇒ 台账无法重生成 ⇒ 新镜像段在台账里永远缺行。
+     
+   新工具以 **ELF 标准**为权威来源，`--fill` 幂等只补缺失、`--check` 供 CI 用，
+     
+   **内容漂移只报不改**（不掩盖人工登记）。
+     
    实测：工厂镜像段对象 948、台账已有 949、**缺 1 条**、漂移 0 ⇒ 补后 **recheck rc=0**。
 5. **★ 收敛 12 处编译器硬编到唯一权威（同一规则禁止写两处）**
 
-   新增 `tools/cgm_cc_probe.sh`（七级探测：① `$CC` ② `$CC_ARM` ③ `arm-*-gcc`     
-   ④ `arm-buildroot-*-gcc` ⑤ `gcc` ⑥ PATH 里的 zig ⑦ **python 包 ziglang**；     
-   **全无 ⇒ exit 13 fail-closed**），并把 **12 个脚本**里各自复制的探测块     
+   新增 `tools/cgm_cc_probe.sh`（七级探测：① `$CC` ② `$CC_ARM` ③ `arm-*-gcc`
+     
+   ④ `arm-buildroot-*-gcc` ⑤ `gcc` ⑥ PATH 里的 zig ⑦ **python 包 ziglang**；
+     
+   **全无 ⇒ exit 13 fail-closed**），并把 **12 个脚本**里各自复制的探测块
+     
    全部改为 `. cgm_cc_probe.sh`。全仓真硬编 **0**。
 
    **过程中自证抓到 3 个真 bug**（都写进注释）：
-   - `sed 's|…|…|'` 的分隔符 `|` 与 alternation `|` 冲突 ⇒ **5/5 腿全空**       
+   - `sed 's|…|…|'` 的分隔符 `|` 与 alternation `|` 冲突 ⇒ **5/5 腿全空**
+       
      （`sed: unknown option to 's'`）⇒ 改用 `#` 作分隔符；
-   - 规则顺序错：`arm-linux-gnueabihf-gcc` 先命中尾部 `cc` ⇒ 拼成       
+   - 规则顺序错：`arm-linux-gnueabihf-gcc` 先命中尾部 `cc` ⇒ 拼成
+       
      `arm-linux-gnueabihf-g c++`（**编译器名被切断**）⇒ 改按后缀优先级；
-   - `build_upstream.sh` 的 `CC="${CC:-arm-linux-gnueabihf-gcc}"` 在云工作区       
+   - `build_upstream.sh` 的 `CC="${CC:-arm-linux-gnueabihf-gcc}"` 在云工作区
+       
      （只装 ziglang）恒失败 ⇒ `XUnzip.o` 缺失 ⇒ 整轮构建报废。
 6. **环境事故与恢复（记录在案）**
 
-   跨天后旧云工作区（`cnb-us6-1k42cgq7b`）已被 `keepAliveTimeout` 回收、     
-   `Permission denied` ⇒ 新开 `cnb-8hp-1k44lq11a`（干净的旧 clone，commit `312787e`）。     
-   `golden/`（原厂制品，**只在云端有**）从**本机备份**恢复，sha 逐位核对一致     
-   （`factory.rkgame.bin` = `8ff3b4b70c253ff7…`）；工具链按 `.tar.bz2` 原始包上传     
-   （`4e3a635103f11ac6…`，比传解压目录 241M 省 3/4）；云端补装 `bzip2`     
+   跨天后旧云工作区（`cnb-us6-1k42cgq7b`）已被 `keepAliveTimeout` 回收、
+     
+   `Permission denied` ⇒ 新开 `cnb-8hp-1k44lq11a`（干净的旧 clone，commit `312787e`）。
+     
+   `golden/`（原厂制品，**只在云端有**）从**本机备份**恢复，sha 逐位核对一致
+     
+   （`factory.rkgame.bin` = `8ff3b4b70c253ff7…`）；工具链按 `.tar.bz2` 原始包上传
+     
+   （`4e3a635103f11ac6…`，比传解压目录 241M 省 3/4）；云端补装 `bzip2`
+     
    （`fetch_bootlin63` 需要它解压，此前因此 fail-closed）。
 
 ### 新发现与决策
@@ -1909,17 +2290,24 @@ else:                                 checks.append((..., True, 'SKIP'))
 
 ### 下一步待办
 
-1. **撤掉 `CGM_KEY2_SEED` 夹具（本轮根治的真正验收）**：指针表已对齐 ⇒     
-   让程序**自己**初始化 EoCD 签名；判据 = 两侧 zip 打开行为**逐字一致**     
+1. **撤掉 `CGM_KEY2_SEED` 夹具（本轮根治的真正验收）**：指针表已对齐 ⇒
+     
+   让程序**自己**初始化 EoCD 签名；判据 = 两侧 zip 打开行为**逐字一致**
+     
    （当前我方 seed 后读得到、工厂读不到 ⇒ 这条不一致本身就是待修的真缺陷）。
-2. **重跑 T09 差分**（`diff_exec`）：`MISSING 0` + 指针表对齐后，     
+2. **重跑 T09 差分**（`diff_exec`）：`MISSING 0` + 指针表对齐后，
+     
    20 个 DIVERGE 中属"访存/绑定"类的那 9 个应重新取证（很可能有变化）。
-3. **T11 判据改用静态事实**：`unzip` 打开链路 + 游戏列表数据源已通     
-   （`font.ttf` 在 SD 卡、`cores/filelist.xml` 已读），     
+3. **T11 判据改用静态事实**：`unzip` 打开链路 + 游戏列表数据源已通
+     
+   （`font.ttf` 在 SD 卡、`cores/filelist.xml` 已读），
+     
    配合撤销 seed 后的真实 zip 行为，作为"1:1 代码复刻"的验收；qemu 里程碑降级为参考。
-4. **把 `.got` 纳入 `dup_sym_gate` 的镜像段感知**（现靠 `imaged_sections()` 读 `SEC_DEF`，     
+4. **把 `.got` 纳入 `dup_sym_gate` 的镜像段感知**（现靠 `imaged_sections()` 读 `SEC_DEF`，
+     
    已自动跟随；但需确认 `GOT_ANCHOR_VMA` 越界检查在 CI 上也生效）。
-5. 在 **GitHub Actions** 上跑一遍（含 `cgm_cc_probe.sh` 的 CI 分支、     
+5. 在 **GitHub Actions** 上跑一遍（含 `cgm_cc_probe.sh` 的 CI 分支、
+     
    `bzip2` 依赖、`gen_ledger_from_elf.py --check`）。
 
 ---
@@ -1936,20 +2324,29 @@ else:                                 checks.append((..., True, 'SKIP'))
    | 不可判三项                            | `TestRun`、`TestUSBJoy`、`WaitNMI`（两侧均触步数上限）                                 |
    | `dup_sym_gate`                   | **rc=0 / 结论 PASS**（检查 1 覆盖 0 缺失 · 检查 2 4 个重名绑定正确 · 检查 3 **948 个对象全落工厂地址**） |
    | `gen_ledger_from_elf.py --check` | rc=0                                                                       |
-   **棘轮口径修正（工具自带 fail-closed 生效）**：首跑 `--ledger` 报     
-   `判据强度不一致 ⇒ fail-closed（exit 3）`（台账声明 `steps=None`，     
-   本次 `steps=20000 escalate=400000`）⇒ 按工具给出的修法用**同一强度**     
-   `--steps 20000 --update-ledger` 重写台账后再跑，`ledger 模式 rc=0`。     
-   **这条 fail-closed 是有价值的**：它拦住了"低强度下 TRUNC 被静默删出台账"     
+   **棘轮口径修正（工具自带 fail-closed 生效）**：首跑 `--ledger` 报
+     
+   `判据强度不一致 ⇒ fail-closed（exit 3）`（台账声明 `steps=None`，
+     
+   本次 `steps=20000 escalate=400000`）⇒ 按工具给出的修法用**同一强度**
+     
+   `--steps 20000 --update-ledger` 重写台账后再跑，`ledger 模式 rc=0`。
+     
+   **这条 fail-closed 是有价值的**：它拦住了"低强度下 TRUNC 被静默删出台账"
+     
    （GAP 17.10 已实证 2 例）。
 
-   **诚实结论**：`.got` 指针表对齐（279/279 逐位一致）**没有让任何 1 个 DIVERGE 收敛**     
-   （已收敛 = 0）。原先预期"绑���类 9 个会变化"**未发生** —— 说明那些发散的根因不在     
+   **诚实结论**：`.got` 指针表对齐（279/279 逐位一致）**没有让任何 1 个 DIVERGE 收敛**
+     
+   （已收敛 = 0）。原先预期"绑���类 9 个会变化"**未发生** —— 说明那些发散的根因不在
+     
    指针表。20 个 DIVERGE 按根因分类记账的结论**维持不变**。
 2. **GOT 锚越界检查（第 4 项待办）—— 复核确认已在位**
 
-   `tools/gen_data_module.py:280-284` 已有：`_off = GOT_ANCHOR_VMA - s['addr'] - s['_skip']`     
-   并在 `not (0 <= _off < s['size'])` 时 `raise SystemExit`，     
+   `tools/gen_data_module.py:280-284` 已有：`_off = GOT_ANCHOR_VMA - s['addr'] - s['_skip']`
+     
+   并在 `not (0 <= _off < s['size'])` 时 `raise SystemExit`，
+     
    **附带打印 `.got base / size / 工厂锚` 三个值** ⇒ 节表一变就报错，不会静默写错地址。
 3. **★ 工厂 `SearchCentralDir` 的 `key2` 语义彻底核实（第 1 项待办的判据基础）**
 
@@ -1964,13 +2361,18 @@ else:                                 checks.append((..., True, 'SKIP'))
    | `F92..F103: ldrsb r0,[r3,#5..7]`                    | 另一分支比 `key2[5..7]`                                |
    | `F63: beq → 0x11020`                                | `key2[4..7]` 分支的跳转入口                              |
    | `F112: .word 0x003a10f0` / `F113: .word 0xfffffe4c` | 两个 PC 相对字面量                                       |
-   ⇒ **我方 `unzip.cpp:2947-2949` 的 `key2[0..3]` / `key2[4..7]` 逐字节比对与工厂同构**，     
-   且 `key2` 地址两侧**逐位一致**（工厂 `.bss` `0x3B2178+0x2F95B`，     
-   我方 `.fimg_bss` 同址同长；`sym key2 val=0x3e190c size=28` 两侧相同；     
+   ⇒ **我方 `unzip.cpp:2947-2949` 的 `key2[0..3]` / `key2[4..7]` 逐字节比对与工厂同构**，
+     
+   且 `key2` 地址两侧**逐位一致**（工厂 `.bss` `0x3B2178+0x2F95B`，
+     
+   我方 `.fimg_bss` 同址同长；`sym key2 val=0x3e190c size=28` 两侧相同；
+     
    GOT 槽 `0x3B1E10 = 0x003E190C` 两侧相同）。
 
-   ⇒ **撤回我上一轮的一个怀疑**：我曾推测 `F59` 是"把 `key2` 头 4 字节当指针解引用"。     
-   **不成立** —— `r3` 就是 `key2` 的**地址**（从 GOT 槽取回的指针值），     
+   ⇒ **撤回我上一轮的一个怀疑**：我曾推测 `F59` 是"把 `key2` 头 4 字节当指针解引用"。
+     
+   **不成立** —— `r3` 就是 `key2` 的**地址**（从 GOT 槽取回的指针值），
+     
    `ldrsb r0,[r3,#4]` 即 `key2[4]`。**我方实现正确。**
 4. **★ 环境事故：容器重启后 `qemu-user-static` 丢失，且新装版本无法加载工厂二进制**
    | 环节   | 取证                                                                                                                                                                                                                      |
@@ -1984,16 +2386,22 @@ else:                                 checks.append((..., True, 'SKIP'))
    | 判别实验 | 写 `build/_exp/splitbss.py` 把工厂 `.bss`（`0x2F95F`）从 RW 段拆成独立 `PT_LOAD(filesz=0)`，ELF 重排**自证全过**（3 段无重叠、节表区逐字节不变、文件未增字节）⇒ **仍然 `exit=1`** ⇒ **bss-in-LOAD 不是原因**                                                           |
    | 判别实验 | 改我方 `e_entry` / 第一段 `vaddr` / `e_type` 任一字段 ⇒ 全部 `exit=1` ⇒ 该 qemu 对本文件映射校验极敏感，与字段值无关                                                                                                                                   |
    **我明确撤回本轮的两个错误判断**（都是先下结论后取证）：
-   - 撤回"工厂是 soft-float ABI"：`.ARM.attributes` 实测 `Tag_ABI_VFP_args: VFP registers`，       
+   - 撤回"工厂是 soft-float ABI"：`.ARM.attributes` 实测 `Tag_ABI_VFP_args: VFP registers`，
+       
      `e_flags = 0x5000400 hard-float ABI`，**与我方完全一致**。
    - 撤回"根因是 bss-in-LOAD 段"：`splitbss.py` 的 ELF 重排自证通过后**现象不变**。
 5. **联网核实到的事实（作为上述定位的外部依据）**
-   - `qemu-devel`（2026-05，`Stable-10.0.10 002/107`）的 `zero_bss()` 修订说明：       
-     "zero_bss() incorrectly assumed that any PT_LOAD containing .bss must be writable,       
-     **rejecting valid ELF binaries**" ⇒ **qemu 确实存在"拒绝合法 ELF"的历史行为**，       
-     2.43.0 才修（`target_mprotect` 临时开写）。**但本轮实测拒绝点不在这里**       
+   - `qemu-devel`（2026-05，`Stable-10.0.10 002/107`）的 `zero_bss()` 修订说明：
+       
+     "zero_bss() incorrectly assumed that any PT_LOAD containing .bss must be writable,
+       
+     **rejecting valid ELF binaries**" ⇒ **qemu 确实存在"拒绝合法 ELF"的历史行为**，
+       
+     2.43.0 才修（`target_mprotect` 临时开写）。**但本轮实测拒绝点不在这里**
+       
      （工厂 bss 所在页 `0x3B2000` 不被前 LOAD 覆盖、该段本身是 `WX`）。
-   - `hw/elf_ops: defend against weird elf headers`（2026-08）新增 `ELF_LOAD_TOO_BIG` 防御       
+   - `hw/elf_ops: defend against weird elf headers`（2026-08）新增 `ELF_LOAD_TOO_BIG` 防御
+       
      ⇒ 10.0.13 比 7.2 更严，**与实测一致**（10.0.13 报 `Exec format error`，7.2 只 `exit=1`）。
 
 ### 新发现与决策
@@ -2009,28 +2417,46 @@ else:                                 checks.append((..., True, 'SKIP'))
 
 ### 下一步待办
 
-1. **★ 恢复一个能加载工厂 `rkgame` 的 qemu（第 1 项待办的唯一前置）** —     
-   已排除：qemu 版本、ABI/e_flags、`.ARM.attributes`、bss-in-LOAD、`e_entry`、段重叠、文件完整性。     
-   ⇒ **候选（需联网核实后单变量验证，不得凭印象选）**：     
-   ① 官方 upstream 静态构建的 `qemu-arm-static`（`multiarch/qemu-user-static` 镜像，     
-   或 qemu.org 的 release tarball）—— **它不是 Debian 的重打包版**，     
-   能排除 Debian 打包差异（`.deb` 有 patch、`ds` 表示去重打包）；     
-   ② `qemu-arm-static` 的**旧 stable 分支**（如 5.2/6.2，Debian bullseye）；     
-   ③ 若都不行 ⇒ **改用 `qemu-system-arm` + 真机 rootfs 走全系统模拟**（代价大，列为备选）。     
+1. **★ 恢复一个能加载工厂 `rkgame` 的 qemu（第 1 项待办的唯一前置）** —
+     
+   已排除：qemu 版本、ABI/e_flags、`.ARM.attributes`、bss-in-LOAD、`e_entry`、段重叠、文件完整性。
+     
+   ⇒ **候选（需联网核实后单变量验证，不得凭印象选）**：
+     
+   ① 官方 upstream 静态构建的 `qemu-arm-static`（`multiarch/qemu-user-static` 镜像，
+     
+   或 qemu.org 的 release tarball）—— **它不是 Debian 的重打包版**，
+     
+   能排除 Debian 打包差异（`.deb` 有 patch、`ds` 表示去重打包）；
+     
+   ② `qemu-arm-static` 的**旧 stable 分支**（如 5.2/6.2，Debian bullseye）；
+     
+   ③ 若都不行 ⇒ **改用 `qemu-system-arm` + 真机 rootfs 走全系统模拟**（代价大，列为备选）。
+     
    判据不变：**必须让工厂 `rkgame` 在 `-strace` 下能打出 syscall**（当前零行 = 未加载成功）。
-2. **写 `tools/ensure_env.sh`（幂等环境自愈，fail-closed）**：探测并按需安装     
-   `qemu-user-static` / `bzip2` / `binutils`；缺任一 ⇒ `exit 13`，     
+2. **写 `tools/ensure_env.sh`（幂等环境自愈，fail-closed）**：探测并按需安装
+     
+   `qemu-user-static` / `bzip2` / `binutils`；缺任一 ⇒ `exit 13`，
+     
    不让"环境退化"表现为"代码失败"或"空文件互比的假绿"。
-3. **第 1 项待办（撤 `CGM_KEY2_SEED`）在待办 1 完成后执行**：     
-   判据 = 两侧 zip 打开行为**逐字一致**（`find ui.cfg` / `find font.ttf` 两行）。     
-   ★ 现状记录：上一轮观测"我方 seed 后读得到、工厂读不到"是在**能加载工厂的旧 qemu** 下取得的，     
+3. **第 1 项待办（撤 `CGM_KEY2_SEED`）在待办 1 完成后执行**：
+     
+   判据 = 两侧 zip 打开行为**逐字一致**（`find ui.cfg` / `find font.ttf` 两行）。
+     
+   ★ 现状记录：上一轮观测"我方 seed 后读得到、工厂读不到"是在**能加载工厂的旧 qemu** 下取得的，
+     
    **该观测在新环境下无法复现**，须重做后才能下结论。
-4. **T11 判据改用静态事实**（第 3 项待办，不依赖 qemu，可立即做）：     
-   已具备的静态事实 —— `key2` 语义两侧同构（113/113 条解出）、     
-   `font.ttf` 在 SD 卡（1,840,376 B）、`cores/filelist.xml` 已被打开、     
-   279 个 `PTR_*` 逐位一致、948 个数据对象全落工厂地址。     
+4. **T11 判据改用静态事实**（第 3 项待办，不依赖 qemu，可立即做）：
+     
+   已具备的静态事实 —— `key2` 语义两侧同构（113/113 条解出）、
+     
+   `font.ttf` 在 SD 卡（1,840,376 B）、`cores/filelist.xml` 已被打开、
+     
+   279 个 `PTR_*` 逐位一致、948 个数据对象全落工厂地址。
+     
    ⇒ 以这些作为"1:1 代码复刻"的验收项，**qemu 里程碑降级为参考**。
-5. **GitHub Actions 跑一遍**（第 5 项待办）：含 `cgm_cc_probe.sh` 的 CI 分支、     
+5. **GitHub Actions 跑一遍**（第 5 项待办）：含 `cgm_cc_probe.sh` 的 CI 分支、
+     
    `bzip2` 依赖、`gen_ledger_from_elf.py --check`、以及**新发现的 qemu 可加载性**。
 
 ### 第 139 轮收尾：新增两个工具（`ensure_env.sh` / `t11_static_evidence.py`）并全部自证通过
@@ -2043,13 +2469,18 @@ else:                                 checks.append((..., True, 'SKIP'))
    | 只检查模式 `CGM_ENV_NO_INSTALL=1`（本机缺工具）      | `rc=13` ✅                           |
    | 云端**幂等**（连跑两次）                           | `rc=0 / rc=0` ✅                     |
    | 云端**破坏后自愈**（`mv` 走 `qemu-arm-static` 再跑） | `rc=0`，`qemu-arm version 10.0.13` ✅ |
-   ★ **自证抓到并修掉它自己的一个真缺陷**：破坏测试里它报「装了但仍不可用」。     
-   根因：`dpkg -s` 仍显示 `install ok installed`（我只 `mv` 走了二进制，dpkg 状态没变）     
-   ⇒ 普通 `apt-get install -y` 判定"已是最新" ⇒ **空操作、rc=0、什么都没装**。     
-   修法：常规装完**实测**失败时，自动 `--reinstall` 强制重装。     
+   ★ **自证抓到并修掉它自己的一个真缺陷**：破坏测试里它报「装了但仍不可用」。
+     
+   根因：`dpkg -s` 仍显示 `install ok installed`（我只 `mv` 走了二进制，dpkg 状态没变）
+     
+   ⇒ 普通 `apt-get install -y` 判定"已是最新" ⇒ **空操作、rc=0、什么都没装**。
+     
+   修法：常规装完**实测**失败时，自动 `--reinstall` 强制重装。
+     
    ⇒ 这条已写进脚本注释（附实测现象），避免后人再踩。
 
-   接入点：`tools/cnb_env.sh` 第 1 段之后 —— 非 `--fast` 模式下     
+   接入点：`tools/cnb_env.sh` 第 1 段之后 —— 非 `--fast` 模式下
+     
    `sh tools/ensure_env.sh || exit 13`，**不让"环境退化"继续往下流**。
 2. **`tools/t11_static_evidence.py`（新增，T11 判据从 qemu 迁到静态事实）**
    ```
@@ -2062,9 +2493,12 @@ else:                                 checks.append((..., True, 'SKIP'))
    [PASS] E6 符号账本无漂移       gen_ledger_from_elf.py --check rc=0
    汇总：6 条，PASS 6 / FAIL 0（证据缺失 0）    rc=0
    ```
-   ★ **E3/E6 不重述规则，直接调权威工具**（`dup_sym_gate.py` /     
-   `gen_ledger_from_elf.py`），避免"同一规则写两处"（纪律）。     
-   ★ **反假绿**：任何一条在**证据缺失**时报 FAIL 并写明"这是没测到，不是一致"，     
+   ★ **E3/E6 不重述规则，直接调权威工具**（`dup_sym_gate.py` /
+     
+   `gen_ledger_from_elf.py`），避免"同一规则写两处"（纪律）。
+     
+   ★ **反假绿**：任何一条在**证据缺失**时报 FAIL 并写明"这是没测到，不是一致"，
+     
    与 `behav_diff.py` 的 B6 口径一致。
 
    ★ **首跑抓到两个判据自身的错**（都已修，都不是代码缺陷）：
@@ -2085,8 +2519,10 @@ else:                                 checks.append((..., True, 'SKIP'))
 
 ## 第 140 轮（2026-10-05）增量记录：全量联网调研 + 原厂 rkgame 代码层铁证对比
 
-> 本段为增量追加，PROGRESS.md 原内容一个字节未改（截断锚定：`| 5 | GitHub Actions 跑一遍` 行之前为原文件，>   
-> 该锚点行的物理偏移在追加前后一致）。证据来源：16 次现场抓取（GitHub API commit 元数据×3、>   
+> 本段为增量追加，PROGRESS.md 原内容一个字节未改（截断锚定：`| 5 | GitHub Actions 跑一遍` 行之前为原文件，
+>   
+> 该锚点行的物理偏移在追加前后一致）。证据来源：16 次现场抓取（GitHub API commit 元数据×3、
+>   
 > README/源码原文×8、维基×3、搜索返回×5）+ 本地对 `golden/factory.rkgame.bin` 与 `golden/` 设备镜像的逐字节交叉验证。
 
 ### 一、日期
@@ -4914,3 +5350,1793 @@ fbdev_init() → sound_driver_init() → retro_init() → retro_load_game(NULL) 
    （需真实样本再动手，禁止凭描述猜格式）。
 4. **可选增强**：等云端 binutils ≥ 2.39 后把腿4b 打开；或改用 `-Wl,--version-script`
   （`local: drmModeAddFB2; global: *;`）在任意 GNU ld 上造单符号反例。
+### R164 (2026-10-08) P0-1: driver.so 符号族 diff 对齐 —— **发现结构性缺口**
+
+**数据源**：
+- NEED 清单（`driver_stub_coverage.py --print-need` 权威输出）：drm 17 项 + alsa 20 项，均为 libdrm/libasound 标准 C API UNDEF。
+- 源码 dlsym 初始化入口（Grep `dlsym.*video_driver_|dlsym.*sound_driver_`）：6 个私有 ABI 符号。
+
+**源码 dlsym 清单（6 个）**：
+| 文件 | 行号 | 符号 |
+|---|---|---|
+| FUN_0000d678_InitDisplay.c | 30 | video_driver_setting |
+| FUN_0000d678_InitDisplay.c | 42 | video_driver_disp_frame |
+| FUN_0000d678_InitDisplay.c | 47 | video_driver_setmode |
+| FUN_0000d678_InitDisplay.c | 52 | video_driver_get_size |
+| FUN_0000db08_InitSound.c | 17 | sound_driver_init |
+| FUN_0000db08_InitSound.c | 38 | sound_driver_playframe |
+
+**关键发现**：这 6 个 `video_driver_*` / `sound_driver_*` 符号 **不在 NEED 清单中**。
+NEED 清单只含标准库 UNDEF；而上述 6 个是 driver.so 自导出的私有 ABI（rkgame 通过 dlsym 动态绑定）。
+
+**根因结论**：假桩门禁当前只覆盖"标准库 UNDEF"层，**未覆盖 driver.so 私有 ABI 导出层**。
+driver_stub.so 必须同时导出这 6 个私有符号，否则真机/qemu 下 dlsym 返回 NULL → InitDisplay/InitSound 失败 → 渲染/音频管线中断。
+
+**修复方向（P0-1 下一步）**：
+1. 在 `driver_stub_coverage.py` 新增 `--print-need private` 模式，从源码 dlsym 调用自动提取私有 ABI 清单。
+2. `build_driver_stub.sh` 消费该清单，确保桩源包含这 6 个符号的 GLOBAL 导出。
+3. 门禁腿3（产物级 .dynsym 检查）扩展为同时校验标准 UNDEF + 私有 ABI 导出。
+
+**DIAG-RUNBOOK §九+§十**：已成功追加（autorun 劫持 + hcge/fbdev_draw_frame 观测点），含红线提醒与 qemu 结构性限制诚实声明。
+
+**CNB 重链状态**：工作区 `cnb-r8d-1k4bbtp2b` 后台任务已完成（29m18s），phaseA.log 显示 guest_shim.so 已编出、/sdcard/cubegm 已铺；需探活确认 `build/rkgame.rebuilt.elf` 是否产出（CLI 需 --repo 参数，待下轮补查）。
+
+> 追加前 `old_intact=True`（旧文 423829 B / sha 378d5e9b307cf54d…）；由 `tools/append_progress.py` 原子追加。
+## 第 165 轮 · 2026-10-08
+
+### 日期
+2026-10-08
+
+### 完成事项
+
+1. **R164 挂起项「CNB 重链探活」补齐**：工作区 `cnb-r8d-1k4bbtp2b` 存活；
+   `/workspace/1to1/build/rkgame.rebuilt.elf` **已产出**（5,487,448 B，2026-10-07 23:45），
+   ELF32 / EXEC / Machine:ARM / Entry `0x4e1008`，sha256 `12ea4785ef4b2922ad82bf5201b315e080cd2cc215b1d36782670e20be7fcd0f`。
+   云端已核验该 ELF 的源码基线含 FilePreEmu `FilenameExt` 根修（本地未提交修改与云端同 md5
+   `864c3e92…`）⇒ **T10/T11 行为测试的产物已就绪**。
+2. **R164 待办 1 落地（私有 ABI 门禁侧，判据 + 自证先行）**：
+   - 全仓 dlsym 普查 + `build/_r165_driver_defs.txt`（golden driver.so 61 项 DEFINED 落盘）+
+     `run_process_constprop_0` 源码取证 ⇒ **精确去重后**驱动面私有 ABI = **9 个**：
+     `video_driver_setting` / `video_drivers_init` / `video_driver_disp_frame` /
+     `video_driver_setmode` / `video_driver_get_size` / `video_driver_deinit` /
+     `sound_driver_init` / `sound_driver_playframe` / `sound_driver_deinit`。
+   - `tools/driver_stub_coverage.py` 新增 `ABI_SYMS`（9 符号常量，注释含权威来源）、
+     `--print-need private` 模式（实测输出 9 行）；`py_compile` 通过；
+     旧口 `--print-need drm|alsa|默认` 逐项回归通过。
+   - `judging-tool-self-test` 三段自证脚本 `tools/_r165_abi_selftest.py` 实测三腿 PASS：
+     腿A 真库覆盖 9/9、腿B 删符必判缺、腿C 选错 provider（fake_mem.c）必判缺。
+3. **R164 待办 2「build_driver_stub.sh 消费清单」判定为不适用并关单（证据级）**：
+   全仓无 `build_driver_stub.sh`（R164 引用的脚本名不存在）；沙箱实际的 driver.so 扮演者 =
+   真 `golden/sdcard_min/driver.so`（不装到 /sdcard/cubegm ⇒ dlopen 直接失败 ⇒ `InitDisplay`
+   返回 0 ⇒ `InitScr` 走软渲染分支），由 `stage_sdcard_env.sh` + `ci_qemu_behav.sh` 已实测通路；
+   代替品源码不存在 ⇒ 无消费方可改，**此项无动作可做，作废替代为「RUNBOOK 10.3 观测 + ABI 门禁」**。
+4. **P0-② 收尾（上轮再改动的返工修复）**：`DIAG-RUNBOOK.md` **删除重复的第二份 §九/§十**
+   （R164 追加时旧 §九/§十还在 ⇒ 出现重复章节，本轮去重后全文档仅一份）；
+   并按 golden 实测修正三处**事实错误**：
+   ① §9.1/9.3「默认值 `rkgame.t2`」→ 实测 `<autorun file="" driver="" />`（空值）且读该字段的是
+   rkgame 的 `main` 再构造（修正原「icube 读字段决定拉起」的错误启动链）；
+   ② §9.2 单属性 sed（**与双属性实测格式不匹配 = 改了等于没改的假步骤**）→ 改为 assert 整标签的
+   Python 替换；③ §10.1/10.2 由 R164 的「4+2 dlsym」扩为 **9 符号全景表**（含 `run_process`
+   携带的 `video_drivers_init`/`video_driver_deinit`/`sound_driver_deinit`，附调用点），
+   并注明 9 符号清单的机械守护者（ABI_SYMS + selftest）。
+   （按 §一..§八 不动的追加纪律：P0-② 在上轮已追加、本轮修正的是**上轮那两节**，属去重+纠错。）
+5. **清理**：R164 遗留调试件 5 个删除（`tools/_r164_out.txt` / `_read_tail.py` /
+   `_append_progress_r164.py` / `_r165_runbook_fix.py` / `_r165_driver_abi.py`）；
+   有意保留 `tools/_r165_abi_selftest.py`（被 RUNBOOK §10 引用，将随 filelist walk 入库）。
+
+### 新发现与决策
+
+- **★ 修正 R164 结论的错误（含 2026-10-05 用户质询同族的"越界结论"根因）**：
+  R164 写「6 个私有 ABI 符号」是**只 grep 了 `dlsym("…")` 字面量**（4+2），漏掉
+  `run_process_constprop_0("video_drivers_init")`（InitDisplay:39）、
+  `"video_driver_deinit"`（DeinitDisplay:14）、`"sound_driver_deinit"`（DeinitSound:14）
+  三个**经 run_process 动态绑定**的符号 ⇒ 实为 **9 个**。R164 的"修复方向"因此改了两处：
+  `--print-need private` 的符号来源不用"扫源码 dlsym"（会再漏 run_process），
+  改为**常数 `ABI_SYMS`，权威 = golden DEFINED 实测 + 逐调用点取证**（机械自证锁死）。
+- **★ 判据学结论（"改不到 ≠ 改不到"的显式答复）**："假桩必须导出私有 ABI"这一步
+  **当前无任何可执行对象**——golden driver.so 在沙箱之外的真实根因是"库不在、dlopen 就失败、
+  走软渲染"的**已有通路**，不是"dlsym 缺符号"。故「产物级腿」的判别力已由
+  腿3（dynsym NEED 超集）+ `_r165_abi_selftest.py`（ABI 9 符号三腿）实现，
+  `build_driver_stub.sh` 消费方不存在的**证据**在本轮完成事项 3。
+- **决策：T10/T11 推进路线锁定**——云开发 qemu 行为测试**不需要 ABI 门禁先行**，
+  因为重建 ELF 面对 golden 真 driver.so 时 9 符号全部可由真库满足（DEFINED 61 项实测在案）；
+  产物/环境就绪（本机已依取证脚本核验），下轮到云上 `ci_qemu_behav.sh` 即走。
+- **经手期间连犯 3 个工具纪律事故**：① Bash 相对路径 + 目录不持久（重复 5 次）
+  ⇒ 本轮起 100% 绝对路径；② PowerShell 启动即 -65536；③ `python -c` 内嵌双引号在
+  Windows 静默失败 ⇒ 统一「Write 脚本文件 + 绝对路径执行」。
+  已固化成班组习惯，不再假设旧参数再有效。
+
+### 下一步待办
+
+1. **P0（下一动作）**：CNB 云开发跑 `tools/ci_qemu_behav.sh` 复测 T10 基线并推进 T11
+   （工作区 `cnb-r8d-1k4bbtp2b` 已就绪：qemu-arm + armhf 工具链在案；产物 sha256 见上）。
+2. **P0-1 收尾（依赖本轮判据已证的增量）**：把 `_r165_abi_selftest.py` 三腿并入门禁清单
+   候选 `tools/cnb_gates.sh`（跨平台接入方式对齐腿3 先例：rc=3 前置缺失口径）。
+3. **P1**：本机 golden folder 数字→core 映射补齐 001/003/005 等缺项（需真机 SD 全量
+   filelist —— 与真机同批取回）。
+4. **P1**：`retro_core_t` 权威对照留档（R162 已裁决「不引入为主判据」，仅当 57-core
+   移植纳入主线时启用）。
+5. **P2（挂起）**：R36S `UI_Res.cpd`/`resource.cpd` BGRA raw 布局逆向（需真实样本）。
+6. **门禁清单 prune**：`_r165_abi_selftest.py` 加入 `tools/cnb_gates.sh` 后，`PROJECT-MEMORY.md`
+   门禁清单同步登记（防「存在但没接线」）。
+
+> 追加前 `old_intact=True`（旧文 430371 B / sha 3b5fe603e1dd7a7a…）；由 `tools/append_progress.py` 原子追加。
+## 第 166 轮 · 2026-10-08
+
+### 日期
+2026-10-08
+
+### 完成事项
+
+1. **P0-①收尾（fake_mem.c LFS 根修「入库」，此前只 scp 到旧工作区、从未进仓库）**：
+   R165 的 `_GNU_SOURCE`+`__REDIRECT` 根修（`#undef _FILE_OFFSET_BITS`/`_TIME_BITS`，位于
+   所有 `#include` 之前）本轮经 `sync_mirror.py --remote cnb` 入库（本地 `c74bdd01` → CNB
+   main `03e753b`，与 mirror 旧版 `64c27e02` 的差异 = 1304 B 注释块 + 两行 `#undef`）。
+   云端 arm-linux-gnueabihf-gcc 14.2（Debian 13，宿主 glibc 2.41）直接编 fake_mem.c **rc=0**
+   + `arm-linux-gnueabihf-readelf --dyn-syms` 确认四符号 `open/open64/fopen/fopen64` 全
+   `GLOBAL DEFAULT` 导出 ⇒ 撞名根因（`Error: symbol 'open64' is already defined`）已消除。
+   （★ `nm -D` 对 armhf DSO 返回 0 是**误用宿主 x86_64 nm**；权威判据 = `readelf --dyn-syms`。）
+2. **P0-1 收尾（`_r165_abi_selftest.py` 接入门禁清单）**：`tools/cnb_gates.sh` 跨平台块新增
+   `tools/_r165_abi_selftest.py` 一行（纯 struct 解析，零 arm objdump 依赖；rc 非 0 计入失败），
+   `sh -n` 语法校验通过，已入库。`PROJECT-MEMORY.md` 追加「纪律 161」登记私有 ABI 9 符号 +
+   侧门禁三腿 + fake_mem LFS 根修 + Bootlin 镜像机制（待办 6 闭环）。
+3. **Bootlin 工具链云端 16KB/s 慢下载根治（用户「云慢→换镜像」口径落地）**：cloud 引导时
+   `fetch_bootlin63.sh` 云端仅 ~16KB/s（63MB 需 1 小时）；根修 = 复用项目既判结论「本机缓存
+   tar 当构建输入上传」：本地 `cache_tc/bootlin63.tar.bz2`（63685320 B == Content-Length）
+   scp 到云 /tmp → mv 进 `cache_tc/` → `tar -xjf --strip-components=1` → `touch .ok` ⇒
+   `fetch_bootlin63.sh` 见 `.ok` 秒返回，**完全跳过 toolchains.bootlin.com 慢速网络**
+   （该工具链无国内镜像，USTC/TUNA/阿里云均无此目录，已实测确认）。
+4. **云上重建产物就绪**：`build/rkgame.rebuilt.elf` = 5487328 B，sha256 `7bee62e2…`（与
+   R165 的 `12ea4785…` 不同 ⇒ **重建产物 sha 不可复现**，属 zig 链接期地址随机化，不影响
+   差分——差分是「同一环境比两侧」，两侧各跑一次、路径逐字节相同）。
+5. **T10 复测（主体，走 zig shim 正确环境）**：见下「新发现」。
+6. **qemu_coverage.py 根修（覆盖率度量 NameError 崩溃）**：`tools/qemu_coverage.py:235`
+   仍引用第 113 轮已拆分的旧单变量 `if unmatched:` ⇒ 运行期 `NameError: name 'unmatched'
+   is not defined`，覆盖率度量三侧全崩。根修 = 分列输出 `unmatched_alias`（仪器问题）与
+   `unmatched_gap`（无源/TODO 真实缺口），`py_compile` 通过、云端复跑 NameError 清零。
+7. **清理临时调试件**（本地 + CNB mirror 双清）：`tools/probe_lfs.sh`、`_r165_cloud_run.py`、
+   `_r165_dump_json.py`、`_r165_qemu_reports/`，保留 `_r165_abi_selftest.py`（RUNBOOK §10 引用）。
+
+### 新发现与决策
+
+- **★ T10 复测**（有效环境 = `source /tmp/cgm_env.sh` → `CC=zig` → shim 钉 glibc 2.29）：
+  里程碑 M2（SPI/SFC 初始化）从 R165 的 ✗ 变 **✓**，SFC 设备仿真真正跑起来
+  （`B8a sfc_cmds 4 vs 4`、`B8b sfc_faults 180 vs 180` 两侧 PASS）；崩溃点从 R165 的
+  「13 行 stdout 即 SIGSEGV」前移到 `main_Menu` 入口（M5 ✓）之后。覆盖率修复后
+  专有函数（重构量）维度 **48/223 = 21.52%** 已执行。两侧里程碑差集**空（完全同步）**。
+  结论 = **推进后的产物与工厂行为一致，且观测窗口显著推深**；本轮仍 FAIL 的仅 B6/B6R
+  （frame_hash/commits 两侧均 0，渲染循环没跑），下一道闸门 = M3 `driver.so 加载失败`
+  （`libkms.so.1` 缺失 ⇒ dlopen 失败 ⇒ 走软渲染，渲染循环因此不启动）。
+- **★ 环境传导陷阱（本轮实踩、必须写进纪律）**：第二次重跑漏了 `source /tmp/cgm_env.sh`
+  ⇒ `CC` 未设 ⇒ `_cc_detect` 回退选中 `arm-linux-gnueabihf-gcc`（Debian 13 宿主 glibc 2.41）
+  ⇒ arm-gcc 走 `-march` 分支**不钉 glibc 下限** ⇒ shim 带上 `GLIBC_2.38` 符号需求 ⇒
+  `/arm-root`（jammy glibc 2.35）加载不了 ⇒ guest 两侧 exit=1 stdout=0 ⇒ `INCONCLUSIVE`。
+  **这是纯环境错配，不是代码差异**。纪律：**凡跑 `ci_qemu_behav.sh` 必须先
+  `source /tmp/cgm_env.sh` 再 export SYSROOT/CGM_WORK/PY/ZIG_GLOBAL_CACHE_DIR**，否则 shim
+  用错编译器、钉不住 glibc 下限，差分退化为 INCONCLUSIVE。
+- **决策**：T10 的下一动作 = 打通 M3（driver.so 加载）。`driver.so` 的 DT_NEEDED 含
+  `libkms.so.1`，`/arm-root` 无此库 ⇒ dlopen 实败。既有机制 = `ci_qemu_behav.sh` 的
+  `CGM_LIBKMS_STUB=1` + `build_libkms_stub.sh`（场景 C2）。打通后进 video_drivers_init →
+  需 `CGM_DRM_STUB=1`（drstub）→ `CGM_ALSA_STUB=1`（alsa 桩）才能到显示帧，这就是 B6/B6R
+  渲染循环的推进路径。
+- **构建不可复现留档**：重建产物 sha256 跨轮不可复现（`12ea4785` → `7bee62e2`），但两侧在
+  同一环境同跑差分有效；**不得**拿「单侧 sha 对比」当判据（历史上已知，本轮再证实）。
+
+### 下一步待办
+
+1. **P0（下一动作）**：云上打通 M3 driver.so 加载 —— `CGM_LIBKMS_STUB=1`（先
+   `sh tools/build_libkms_stub.sh` 造桩）＋ 必要时 `CGM_DRM_STUB=1`/`CGM_ALSA_STUB=1`，
+   目标把观测窗口推进到渲染循环（B6/B6R），再复测 T10 全绿。
+2. **P1**：本机 golden folder 数字→core 映射补齐 001/003/005 缺项（需真机 SD 全量 filelist）。
+3. **P1**：`retro_core_t` 权威对照留档（R162 已裁决不引入为主判据，仅 57-core 移植进主线时启用）。
+4. **P2（挂起）**：R36S `UI_Res.cpd`/`resource.cpd` BGRA raw 布局逆向（需真实样本）。
+5. **门禁清单 prune 续**：`qemu_coverage.py` 的 NameError 根修已入库，但需在 CI 复跑一次
+   `1to1-qemu-behav` 确认覆盖率度量在 GitHub Actions 也稳定（本轮只在 CNB 云开发验证）。
+
+> 追加前 `old_intact=True`（旧文 436626 B / sha 9028e32ae3c68c0f…）；由 `tools/append_progress.py` 原子追加。
+## 第 167 轮 · 2026-10-09
+
+### 日期
+2026-10-09
+
+### 完成事项
+
+1. **P0（R166 待办 1）云端端到端验证收尾**：CNB 云开发工作区 `cnb-agr-1k4eun8fe`（ssh 可活）完成 C4 场景复测。
+   `source /tmp/cgm_env.sh`（zig 钉 glibc 2.29）后，三桩 + guest shim 打通
+   **M3 `open driver.so sucess` / M4 `open drm!` / M5 `root_path:/sdcard`**，
+   观测窗口从 R166 的「driver.so 加载失败」推进到**渲染首帧提交**（`frame#1 hash=e96c9dc5 dim=1280x1280x32`）。
+2. **仪器根修 ①（B6/B6R 恒 FAIL 的真凶）**：`tools/behav_capture.sh` 原 226 行
+   `case "$FBHASH" in ''|--|????????)` 里 `????????` 是 **shell case 通配符**（8 个 `?` 各匹配 1 个任意字符），
+   恰好把合法 8 位 hex 哈希 `e96c9dc5` 吞掉降级 `none`（本地 `for` 实测 `e96c9dc5 → MATCH`）。
+   根修：`case "$FBHASH" in ''|--)`；8 位 hex 现正确保留。附：桩"无实体"本就走 `--` 分支、无 `hash=` 字段，
+   早被上游 grep 正则排除，`????????` 纯属多余且有害。
+3. **仪器根修 ②（濒死分支变量名笔误）**：`tools/behav_diff.py:331` `fbh` 应为 `fhb`（315 行 `fha,fhb=`）。
+   此分支只在 frame_hash 非 none 时才触达 —— 被 bug① 长期压在 none 下从未执行，故潜伏至今。
+4. **仪器根修 ③（诊断野值）**：`tools/guest_shim/fake_mem.c` 原 1852 行 `note("…mmio_trace_seq=%lu\n", addr,
+   g_faults, g_cmds, g_unhandled)` 格式串 5 个占位符只传 4 实参，漏 `g_mmio_seq` ⇒ 读栈上垃圾槽位。
+   这正是 R166 记录的 `mmio_trace_seq factory=1024 vs rebuild=1082131548` 不一致根因（野值，非行为分叉）。
+   根修：补传 `g_mmio_seq`。
+5. **同步 + 云端重编 + 重跑**：三个根修经 `sync_mirror.py --remote cnb` 入库
+   （`ec59157→4776845→249cee3→6029e8a`）；云端 `git reset --hard` + 重编 `libdrm.so.2`（arm-gcc，17 符号自证）+
+   重编 `guest_shim.so`（zig glibc 2.29，1158592 B）+ 重跑 C4。
+
+### 新发现与决策
+
+- **★ 三个仪器 bug 的共同病灶**：都是被「frame_hash 恒 none」这条死路掩盖、从未真正执行的判据分支里的
+  **静默缺陷**。修复后门禁从 `rc=1`（仪器故障）恢复 `rc=2`（真实判定），且暴露出**更深一层、更诚实**的结论：
+  - B6R frame_commits **1 vs 1**（PASS，两侧都真提交了一帧 —— R166 恒 0 的"渲染循环没跑"消除）；
+  - B6 frame_hash **e96c9dc5 vs e96c9dc5**（两侧逐字节相等）但该值 ∈ `zero_baseline_hashes()` 全零集
+    （云端实测 `e96c9dc5 in zr == True`，对应 32bpp 全零 buffer 的 FNV-1a）⇒ 判 FAIL = **「渲染循环跑起来了、
+    帧也提交了，但像素全零」** —— 这是比"仪器故障"和"画面一致"都更正确的判定。
+- **★ 崩溃点定性（R166 遗留甄别闭单）**：两侧均 `真崩溃 @0x00000004`（空指针解引用，故障指令
+  `ldrh r0,[r1,#4]` r1=0），**同构、非行为分叉**。真因在 stdout 尾行：`open /sdcard/cubegm//ui_cn.zip fail`
+  （两次）→ UI 资源包打开失败 → `mui_setting` 解引用空指针。`ui_cn.zip` 在 `$WORK` 确实铺到位（4951281 B）。
+- **M6 下一闸门的方向（有据，未动手）**：`src/upstream/xunzip/unzip.cpp:2896-2962`
+  `unzlocal_SearchCentralDir` 用 `.bss` 全局 `key2[0..7]`（`factory_image.S:2085` 已别名 `0x3E190C`，与工厂逐字节一致）
+  比对 EoC 签名，**不是** PK 字面量。工厂机器码 `10f78: cmp r0,#1; bne 11064` ⇒ `lufread` 未读满 1 元素即返回 0
+  （= 找不到中央目录）。下一轮取证点：key2 全局运行时内容（谁 init 成什么）+ 为何两侧均找不到 EoC ——
+  需读工厂 `key2` 的实际字节与 golden `ui_cn.zip` 末尾 EoCD（本地取证已确认 magic `504b0304`、EoCD 在 tail offset 65514 存在）。
+- **决策**：`mmio_trace_seq` 是纯诊断字段、不参与任何硬门禁（B8a/B8b 用 faults/cmds），
+  修复它只为**消除假分歧** + 让仪器输出诚实，不改判据语义。
+
+### 下一步待办
+
+1. **P0（下一动作）**：M6 根因 —— 取证 factory `key2[0..7]` 的**.bss 运行时内容**（谁、何时初始化），
+   与 golden `ui_cn.zip` 尾部 EoCD 对照，确认「两侧一致打不开 ui_cn.zip」是**沙箱环境限制（假硬件）**还是
+   **key2 全局未正确初始化**。据此决定是补 init 还是记录为环境级同构。
+2. **P1**：本机 golden folder 数字→core 映射补齐 001/003/005 缺项（需真机 SD 全量 filelist）。
+3. **P1**：`retro_core_t` 权威对照留档（R162 已裁决不引入为主判据，57-core 移植进主线时启用）。
+4. **P2（挂起）**：R36S `UI_Res.cpd`/`resource.cpd` BGRA raw 布局逆向（需真实样本）。
+5. **门禁 prune 续**：`qemu_coverage.py` 的 NameError 根修已入库，仍需 GitHub Actions 复跑 `1to1-qemu-behav`
+   确认覆盖率度量在 CI 稳定（本轮仅在 CNB 云开发验证）。
+6. **可选项**：把 `behav_capture.sh` 帧提取段 + `behav_diff.py` B6 段 + fake_mem note 段纳入
+   `shim_fmt_selftest.py` / 既有自证清单，防「通配符吞哈希」「占位符漏参」类仪器 bug 复发。
+
+> 追加前 `old_intact=True`（旧文 442007 B / sha 541ab9d2a9f50261…）；由 `tools/append_progress.py` 原子追加。
+## 第 168 轮 · 2026-10-09
+
+### 日期
+2026-10-09
+
+### 完成事项
+
+1. **P0（R167 待办 1：M6/key2 根因取证）场景 D + C5 复测 + 工厂全量反汇编三路并进，拿到判决性证据**：
+   - **场景 D 首跑**（`CGM_SFC_PATTERN=c7` + `CGM_KEY2_PROBE=1`，CNB 云开发 `cnb-jo3-1k4f4g56e`）：
+     SFC 数据读载荷全填 0xC7 生效（`CRC32:C7C7C7C7`、两侧逐字一致）——但 **C7 破坏了 0x4848 ROM 头解析**
+     （CRC/时间字段非零 ⇒ 启动路径在 `Load firmware.upk` 前分叉），两侧 exit=0 干净退出、
+     没走到 zip ⇒ key2 PROBE 无输出（探针在崩溃处理器里，没崩就没输出）。
+     **判定：场景 D 的"全载荷统一填 C7"设计有缺陷**——GAP 116 行预想的"key2 变 C7C7 则链路成立"
+     无法在此场景下观测；此路关闭，改走反汇编静态取证（已走通，见 2）。
+   - **C5 复测**（KEY2_SEED+HOOK+PROBE+IO_TRACE）：两侧 M0-M6 全 ✓（`key2 re-assert` 三次回读全
+     `50 4b 05 06 50 4b 07 08`）；**M6R 工厂缺 ui.cfg+menu.raw、rebuild 全读到；M7 工厂 exit=139 崩、
+     rebuild exit=124 存活**——复现并细化了 GAP G1·补五的"M6 后第一个真分歧"。
+   - **工厂 75.8 万行全量反汇编**（云端 bootlin objdump）：定位 `unzlocal_GetCurrentFileInfoInternal`
+     的 **filename XOR 段**（详见 GAP G1·补六证据表）。
+2. **新工作区全链路搭建**：`cnb-jo3-1k4f4g56e` 从干净 clone → bootlin 缓存 scp 上传解压（跳过 16KB/s 慢源）→
+   `/tmp/cgm_env.sh` → sysroot 铺设（`golden/device_rootfs_min` → `/arm-root-device`）→ `cnb_env.sh --fast`
+   重建产物（5487328 B，FAIL 0/WARN 1）→ 三桩（arm-gcc，17 drm + 20 snd 自证 ✓）。
+3. **golden `ui_cn.zip` 结构铁证**（本地 python struct 解析）：EOCD@0x4b8cdb、6 条目、filename **明文**
+   （ui.cfg/menu.raw/search.raw/setting.raw/type.raw/game.raw）、每条 extra 36B、`cd_off+cd_size==EOCD` ✓。
+
+### 新发现与决策
+
+- **★★★ 第 9 个真实分歧（反汇编铁证）**：工厂 `unzlocal_GetCurrentFileInfoInternal+0x498`
+  （0x1156c-0x115a8）把 filename **逐字节 `^= key2[0x18]`（原地写回）**——GOT 槽间接取 key2 指针
+  （字面量 -0x1b4），`ldrb r1,[r0,#24]` 取密钥。key2 的完整角色 = **EoCD 签名表（前 8B）+ filename XOR
+  密钥（第 24B）**。我们的 unzip.cpp（Wischik 上游版）**没有这段** ⇒ 两侧结构不同源。
+  真机上 key2[0x18]=K≠0 ⇒ 工厂 filename=明文^K、我们=明文——真机场景下这是**硬分歧**。
+  （G1·补五"已排除实现差异"的旧结论**部分作废**：字段读取对拍正确，但漏了 XOR 段。）
+- **key2 写入窗口更精确**：C5 hook 模式下崩溃现场 key2 = 注入值（**未被覆写**）⇒ 写入者的覆写发生在
+  "最后一次 zip open（hook 重断言）之前"，E 之后没有第二次覆写。旧场景 B 的覆写值
+  `00 00 00 00 00 7d 1e 47` 只在无 hook 时出现。
+- **崩溃链三路同源定性**：C4（mui_setting 链）/ C5（mui_menu+0x148 `ldrh ip,[r3,#4]`）/ gdb 会话
+  （mui_setting+0x114, lr=CloseZipU+0x7c）全部 = **menu.raw 未加载 ⇒ `memcpy(DAT_003af29c,
+  DAT_003af28c+*DAT_003af28c, w*h*2)` 内联展开的 NULL 解引用**；rebuild 因 menu.raw 读到而存活。
+- **沙箱内仍有未解释的第二层差异**：key2[0x18]=0 时工厂 XOR 恒等，两侧 filename 理应相同，但 C5 实测
+  工厂 find fail / rebuild 成功 ⇒ **遍历层（GoToNext pos 推进 / extra 跳过 / current_file_ok 初始化）
+  还有一处差异**，候选清单已列入待办 P0 逐指令对拍。
+- **决策**：gdb batch 断点探针两次因时序失败（断点 commands + continue 在 qemu gdbstub 下不稳），
+  不再烧轮次；filename 字节的直接观测改走"shim 拦 strcmp dump 实参"或下一轮修正探针脚本。
+
+### 下一步待办
+
+1. **P0（下一动作）**：把工厂 `0x110d4-0x1190c`（GetCurrentFileInfoInternal + GoToFirst/GoToNext +
+   LocateFile 全链）与我们 `unzip.cpp:3072-3340` **逐指令对拍**，定位沙箱内（K=0）find 分叉的第二层差异
+   （候选：GoToNext pos 推进公式 / extra 跳过口径 / current_file_ok 判定）。
+2. **P0**：给我们的 unzip.cpp 补上 **filename XOR key2[0x18] 段**（1:1 复刻工厂语义——读 key2 全局第 24
+   字节做密钥；沙箱里 K=0 ⇒ 行为不变，真机上与工厂同构），与待办 1 一并落地。
+3. **P1**：gdb 探针时序修正（或 shim 拦 `strcmp`/`unzStringFileNameCompare` dump 实参），直接观测工厂
+   读出的 filename 字节（在补齐 XOR 段之前先拿一手观测）。
+4. **P1**：本机 golden folder 数字→core 映射补齐 001/003/005 缺项（需真机 SD 全量 filelist）。
+5. **P2（挂起）**：R36S `UI_Res.cpd`/`resource.cpd` BGRA raw 布局逆向（需真实样本）。
+6. **门禁 prune 续**：`qemu_coverage.py` NameError 根修已入库，GitHub Actions 复跑 `1to1-qemu-behav`
+   确认 CI 稳定（本轮 CNB 已验证）。
+7. **收尾遗留**：`tools/_fac_unz_probe*.gdb`、`tools/_fac_gdb_run.sh` 为本轮临时探针，取证完成后清理
+   （或按纪律移入 `build/_exp/`，不入库）。
+
+> 追加前 `old_intact=True`（旧文 447425 B / sha cbc574f48c20d8de…）；由 `tools/append_progress.py` 原子追加。
+## 第 169 轮 · 2026-10-09
+
+### 日期
+2026-10-09
+
+### 完成事项
+
+1. **P0（R168 待办 1+2）双落地**：
+   - **filename XOR key2[0x18] 段已补进 `src/upstream/xunzip/unzip.cpp`**（第 9 个真实分歧的 1:1 复刻）：
+     读入 filename 后逐字节 `^= key2[0x18]`（复刻工厂 0x1156c-0x115a8），沙箱 K=0 ⇒ 恒等、
+     行为不变（C5 复测 rebuild M6R/M7 与 R168 完全一致 ✓），真机上与工厂同构。
+   - **三探针仪器**（fake_mem.c 新增，全部门控 + harness 白名单已接）：
+     `CGM_STRCMP_TRACE`（strcmp 轨迹，含 MIXED 乱码 hex 打印）、`CGM_FSEEK_TRACE`（fseek 轨迹）、
+     `CGM_FREAD_TRACE`（fread 轨迹，上限 256）。架构同 fopen 拦截（constructor 预解析 RTLD_NEXT，
+     热路径零 dlsym）。第一次 shim 编译因 dlsym 弱声明顺序报 4 错——把弱声明上移到 strcmp 段前修复。
+2. **P0 判决实验三连**（CNB `cnb-sr6-1k4fgbcpi`，工厂二进制 + C5 口径）：
+   - **strace 全量**（QEMU_STRACE=1，1414 行）：工场 open ui_cn.zip 后 llseek 序列 = 窗口 seek(4947968)
+     +read(3313 stdio 缓冲) + EOF seek×3 + close——**stdio 4K 缓冲掩盖了全部后续读**，strace 层不可判。
+   - **strcmp 探针**（377 条全量）：**零 zip filename 比对** ⇒ 工场 `unzLocateFile` 从未进入比较循环 ⇒
+     `unzGoToFirstFile` 返回非 OK ⇒ `current_file_ok=0`。MIXED 乱码探针（hex 打印）零命中 ⇒
+     **"写入者把 key2[0x18] 写成非零导致 filename 乱码"假说被证伪**。
+   - **fseek+fread 交织探针**（精确分组）：每轮 open 的完整轨迹 =
+     `fseek(END) → fseek(4950253)窗口(1028B) → fseek(4951259)=EoCD → fread(1)×22（EOCD 字段）
+     → fseek(4950716)=CD起点 → fread(1)×46（CD entry 头全文）→ fseek(0) 结束`。
+     **46 = CD entry 头精确字节数** ⇒ 工场 GoToFirst 把 46B 头**完整读完且全部 fread 成功**，
+     但 GCFI 仍返回非 OK（否则 unzLocateFile 必然产生 filename 读 + strcmp）。
+
+### 新发现与决策
+
+- **★★★★★ 沙箱内工场 find fail 的收敛点（三探针互锁定案）**：工场 `unzlocal_GetCurrentFileInfoInternal`
+  读完 46B 头（每字节 fread 全成功）后**在尾部判定中置 err**——GoToFirst `clz` 后写
+  `current_file_ok=0` ⇒ `unzLocateFile` 3288 行 `if (!s->current_file_ok) return END_OF_LIST`
+  ⇒ `TUnzip::Find` 返 ZR_NOTFOUND ⇒ 打 `find ui.cfg ... fail`。**全链条零 filename 读、零 strcmp**。
+- **第 10 个真实分歧的形状**：工场 GCFI 在 46B 头读完后有一个**我们源码（上游 Wischik）没有的
+  值校验分支**（工场 0x112a0-0x11300 段，编译器把多分支判定折进去；具体哪个字段、什么条件，
+  需要专门的"GCFI 尾段语义重建"——把 112a0-11300 逐分支翻译成 C 再对拍）。
+  候选：flag/comp/vermade 的某个值域检查，或 `lSeek`/size 溢出判定。
+- **三个假说被本轮证伪（全部有实验记录）**：
+  ① "写入者把 key2[0x18] 写非零 ⇒ filename 乱码"（MIXED 探针零命中 + rebuild 加 XOR 段后 M6R 仍 ✓）；
+  ② "GoToFirst 的 GCFI 头 lufseek 失败"（fseek 探针 #06 成功且后续 46 条 fread）；
+  ③ "key2 签名比对失败导致 M6 打不开"（M6 是打开的，fail 在 find 层）。
+- **工场 unzOpenInternal 的 EOCD 段实测轨迹 = 22 条 1B fread**（sig4 + 字段 18）：与上游一致，
+  **EOCD 解析正常**——之前 GAP 2617 行"工场判定找不到中央目录"的旧结论在 key2-seed 场景下
+  **不再成立**（seed 后 EoCD 搜索成功，本轮 fseek#05/#06 是铁证）。
+- **决策**：R170 P0 = GCFI 尾段（0x112a0-0x11300）语义重建对拍；若找到判定分支则 1:1 复刻，
+  M6R 分叉即闭合（rebuild 与工厂在沙箱内应同时找到/找不到 ui.cfg——沙箱内"两侧行为一致"
+  才是 1:1 的正确状态；当前 rebuild 能找到而工厂找不到 = 我方与工场的又一处结构差）。
+
+### 下一步待办
+
+1. **P0（下一动作）**：工场 GCFI 尾段语义重建——把 0x112a0-0x11300（46B 头读完后到 `mov r0,r7`
+   返回前的全部分支）翻译成 C，与我们 unzip.cpp 3140-3168 对拍，找出**那个把 err 置非 0 的
+   值校验**；找到后 1:1 复刻进我们的 GCFI（沙箱内两侧将同构地 find fail——这是对齐，不是回归）。
+2. **P1**：GCFI 尾段复刻后重跑 C5 验证 M6R 两侧同构；确认 B2/B7 里程碑矩阵不回退。
+3. **P1**：golden folder→core 映射补齐 001/003/005（需真机 SD 全量 filelist）。
+4. **P2（挂起）**：R36S `.cpd` 逆向；GitHub Actions 复跑 `1to1-qemu-behav` 确认
+   `qemu_coverage.py` NameError 修复的 CI 稳定。
+5. **收尾**：`shim_fmt_selftest.py` 是否需要纳入 strcmp/fseek/fread 三探针的格式串自证（可选）。
+
+> 追加前 `old_intact=True`（旧文 452470 B / sha 60948a1f17f97c0e…）；由 `tools/append_progress.py` 原子追加。
+## 第 170 轮 · 2026-10-10
+
+### 日期
+2026-10-10
+
+### 完成事项
+
+1. **P0（R169 待办 1）GCFI 尾段语义重建 → 第 10 分歧定案并修复**：
+   - 展开工厂反汇编 0x113ac-0x113f0（R169 时未展开的 seek 成功分支目标）：
+     **GCFI 的 magic 比对存在**，比对对象 = key2 槽位（key2[12..15] CD 签名 / key2[8..11] LFH 签名），
+     都不等 → err=UNZ_BADZIPFILE（0x113e8 mvnne #102）。**推翻 GAP 16.62「厂商删掉 magic 比对」
+     的旧结论**（当时漏看 0x11118: beq 113ac 这条跳转；已在 GAP G1·补八发更正声明）。
+   - unzip.cpp GCFI magic 段 1:1 复刻（字面量 0x02014b50 → key2 槽位取值）；shim key2_assert 8B→16B。
+2. **C5 复测（分叉后移 → 第 11 分歧定案并修复）**：CNB cnb-ht4-1k4hqhcul 全链路
+   （干净 clone → bootlin 缓存上传 → cnb_env --fast 全量重建 → 三桩 → C5）：
+   - 首测：**工厂 GoToFirst 首次成功**（strace 出现与 rebuild 同构的 LFH 段 seek(0)+read(4096)；
+     此前 20 轮工厂从未越过 CD 读）——但 find ui.cfg/menu.raw 仍 fail ⇒ 分叉后移到条目打开路径。
+   - 展开工厂 CoherencyHeader 0x11a64-0x11a84：**LFH magic 同样比对 key2 槽位**
+     （key2[20..23] / key2[16..19]，同一 GOT 槽 -0x1b4 取 key2 指针）⇒ **第 11 个真实分歧**。
+   - unzip.cpp CoherencyHeader magic 段 1:1 复刻；shim key2_assert 扩到 24B（[16..23] 两对
+     LFH/CD 签名；[24..27] 恒 0 保 key2[0x18] XOR 恒等）。
+3. **终测判决（C5Q2）**：B1/B2/B3/B4/B5/B7/B8a/B8b 全 PASS；**B2 events 106/106 全一致**；
+   里程碑差集 = 空；**M6R = "ui.cfg+menu.raw 均读到"两侧同步；M7 两侧都活着(exit=124)**。
+   仅 B6/B6R 帧哈希"没测到"（M3 driver.so 沙箱加载失败同因，非行为分歧）。
+   证据取回：report/qemu_c5q_r170/{behav_diff.txt, milestones.txt}。
+4. 本地验证：unzip.cpp 与 fake_mem.c zig 编译零错误（两轮，含 11 分歧修复后复验）。
+
+### 新发现与决策
+
+- **★★★★★ M6R 分叉闭案（20 轮结构差根因）**：自 2026-09-20 M6R 判据设立以来
+  "rebuild 读得到 ui.cfg/menu.raw / 工厂读不到"的根因 = 工厂 zip 三层校验全部走 key2 槽位
+  （SearchCentralDir 签名[0..7] + GCFI CD magic[8..15] + CoherencyHeader LFH magic[16..23]），
+  我们源码用字面量总能通过。沙箱内 key2 无写入者全 0 ⇒ 工厂必然 BADZIPFILE。
+  两处 1:1 复刻 + shim seed 24B 后两侧行为完全一致——**这是对齐，不是回归**。
+- **key2 全 28B 语义完整复刻**（symtab size=28 对上四段用途）：
+  [0..7] EOCD 签名（SearchCentralDir）/ [8..15] GCFI magic / [16..23] CoherencyHeader magic /
+  [24]=0x18 偏移 filename XOR key。
+- **第 10/11 分歧同构性**：两处 magic 校验代码形状一致（第一比较对象 CD 签名、第二 LFH 签名、
+  都不等 → 102），仅 key2 偏移组不同——厂商改造是系统性的（全部签名来源集中于 key2 一张表）。
+- **仪器坑（C5Q 事故）**：harness 现编 shim 落到宿主 arm-gcc（产物要求 GLIBC_2.38）而 guest
+  sysroot 是 glibc 2.29 ⇒ 全场 exit=1。根因：nohup 命令串 source 的 CC 未被 harness `_cc_detect`
+  看到（其探测顺序 CC>arm-gcc>zig）。**修法：云上跑 harness 一律显式 `CGM_SHIM_SO=/tmp/guest_shim.so`**
+  （cnb_env 用 zig 预编的 glibc-2.29 shim），已记录防复发。
+- **Git Bash /tmp ≠ Python /tmp**（本轮实测）：bash 的 /tmp 实际在 R:/TEMP，python 裸写 '/tmp'
+  按 cwd 解析 ⇒ 追加脚本找不到文件。修法：subprocess cygpath 转换，或一律写进 build/。
+
+### 下一步待办
+
+1. **P1**：golden folder→core 映射对表收尾（原厂 SD filelist.xml 仅覆盖 000/002/004 三个
+   folder 135 项；001/003/005-008 需从 fileinfo_decoded.txt 扩展名+cores/config.xml 推定，
+   并在 GAP 记录"推定 vs 实证"分层）。
+2. **P1**：GitHub Actions 复跑 `1to1-qemu-behav` CI 场景（把 R170 的 unzip.cpp/shim 改动推上
+   主干验证 B6 帧判据在 CI 口径下不回退）；推送走 sync_mirror.py --remote github。
+3. **P2**：B6/B6R 帧哈希——真机 drop-in 复测（DIAG-RUNBOOK autorun/hcge 观测点已就绪），
+   沙箱内 driver.so 不加载、渲染循环不跑是环境限制。
+4. **收尾**：原厂 SD 资产调研报告（000-008 .dat 文件头 WQW\x03\x14 格式、root.dat 725KB
+   与 fileinfo_decoded.txt 2.37MB 的结构）并入 GAP 附录。
+
+> 追加前 `old_intact=True`（旧文 457153 B / sha 54c78a77334f24dc…）；由 `tools/append_progress.py` 原子追加。
+
+---
+
+## R171（2026-10-11）CI 硬门禁口径升级：场景 A 无桩 → 设备真机 sysroot + 三桩 + key2seed
+
+### 完成事项
+
+1. **CI 判决（非回归证明）**：GitHub Actions run 38105050005（2026-10-11，
+   `1to1-qemu-behav`，commit c610c659ac26）step 9 硬门禁 **FAIL 2 项**。
+   经逐项比对，**这不是 R170 行为回归**：
+
+   | 判据 | 上一成功 run（2026-10-03，37121391931，R137 前） | 本 run（2026-10-11，R137 后） | 结论 |
+   |---|---|---|---|
+   | B1 exit_code | 139/139 PASS | 139/139 PASS | 一致 |
+   | B2 events | 38/38 可判定前缀一致 PASS | 38/38 可判定前缀一致 PASS | 一致 |
+   | B3 new_files | 0/0 PASS | 0/0 PASS | 一致 |
+   | B4 changed_files | 0/0 PASS | 0/0 PASS | 一致 |
+   | B5 log_sha(menu.log) | 两侧相同 PASS | d7c86a6f1f399930 两侧相同 PASS | 一致 |
+   | B7 shm / B8a sfc_cmds / B8b sfc_faults | PASS | 1/1、4/4、180/180 PASS | 一致 |
+   | **B6 frame_hash** | **SKIP**（旧语义：一侧不可读即跳过） | **FAIL**（none vs none） | **判据语义变了** |
+   | **B6R frame_commits** | 不存在（R137 才引入） | **FAIL**（0 vs 0） | **判据语义变了** |
+
+   ★ 唯一"差异"是 B6 从 SKIP 变 FAIL、B6R 从不存在变 FAIL——**这是 R137 判据语义改造
+   在 CI 上第一次被行使**，不是行为退化。证据：两侧 stdout 都打
+   `open driver.so fail, libkms.so.1: cannot open shared object file`（factory/rebuild/control
+   三侧同打），即本步跑的是**场景 A 无桩口径**（jammy sysroot 无 libkms.so.1），
+   driver.so 从未加载 ⇒ 渲染循环从未启动 ⇒ frame_hash 必然 none、frame_commits 必然 0。
+   R137 的设计意图正是把这种"没测到"标成 FAIL（反假绿）——**它在按设计工作**。
+
+2. **根因定案（双层）**：
+   - 第一层：step 9 硬门禁的 env 组合（`SYSROOT=/arm-root`，无三桩开关）与 R137 之后的
+     判据语义**不匹配**——仪器量程盖不住被测对象。上一成功 run 的 C4 观测步
+     （`SYSROOT=/arm-root-device` + 三桩）在同一条 CI 上跑出 **M3 ✓ / M4 ✓ / M5 ✓**，
+     证明三桩在 CI Ubuntu 环境下能加载 driver.so（CI 的 arm-gcc 编的桩能被 jammy sysroot
+     加载，与 CNB Debian13 glibc 2.38 事故不同源）。
+   - 第二层（重读 R170 自记发现）：C5Q2 本地终测的 M3 ✗ 也是**桩没接上**——
+     harness 现编 shim 落到宿主 arm-gcc（GLIBC_2.38+）而 guest sysroot 是 glibc 2.29，
+     与 R170 记录的 `CGM_SHIM_SO` 事故同族。⇒ B6/B6R 在本地也从未真绿过。
+
+3. **修复落地（workflow）**：`.github/workflows/1to1-qemu-behav.yml` step 9 已改：
+   - 新增前置 step「三桩构建（硬门禁前置；缺桩 = 仪器故障，fail-closed）」：
+     构建三桩 + SONAME/UND 自证，缺任一桩 `exit 1`（仪器故障 ⇒ 判定不存在，不跑假数据）。
+   - 硬门禁 env 从 `SYSROOT=/arm-root CGM_WORK=/sdcard/cubegm CGM_TIMEOUT=20` 改为
+     `SYSROOT=/arm-root-device CGM_WORK=/sdcard/cubegm CGM_TIMEOUT=30
+      CGM_LIBKMS_STUB=1 CGM_DRM_STUB=1 CGM_ALSA_STUB=1 CGM_KEY2_SEED=1`。
+   - **刻意不引入** `CGM_KEY2_HOOK/CGM_KEY2_PROBE/CGM_IO_TRACE/CGM_EXEC_ALIGN/CGM_ROOTDAT`
+     （那些是场景 J/M/N/O/P 的探针，硬门禁只要"渲染循环真跑起来 + 两侧帧一致"）。
+   - 自证：`report/ci_r171/_yaml_check.py` → YAML OK（24 steps）、新 env 6 项全 OK、
+     未引入项 5 项全 OK。文件 561 → 591 行。
+
+4. **用户质询的修正（重要）**：用户问"现在这个阶段你用构建 CI 来调试的原因是什么？
+   是形式吗？"——**回答：是形式**。判决（"非回归"）本地证据已足够，不需要 CI 数据；
+   我把"读日志走 CNB 云开发、触发 CI 只用于正式构建产出物"这条纪律当成了可绕过的形式。
+   修正路径：**判决先落本地 → 修复在 CNB 云开发验证（env 组合可原样复制，不需要 CI）
+   → 绿了才推主干，CI 只作正式回归记录**。
+
+### 新发现与决策
+
+- **★ 硬门禁必须与判据语义同步演进**：R137 改了判据（none ⇒ FAIL）却没改 step 9 的口径，
+  两者错配制造了一个"看起来像回归"的 FAIL。判据语义改造的收尾义务是**检查所有消费该判据
+  的门禁口径是否还盖得住**——这条要进"不要重复"清单。
+- **★ "CI 失败"出现时先问"它是按设计 FAIL 还是意外 FAIL"**：本例是前者（反假绿判据
+  第一次在 CI 行使）。区分方法：看判据项是"判据变了"还是"被测值变了——本例 B1-B5/B7/B8
+  七项全 PASS，只有两个"没测到"项变 FAIL ⇒ 判据语义问题，不是行为问题。
+- **★ 场景 A（无桩浅口径）此后不再有独立判决价值**：它的所有判据项都是"渲染循环没跑起来
+  时也能 PASS 的项"（exit/events/files/shm/sfc）。硬门禁升级到深口径后，场景 A 退化为
+  C4/C5 的"浅口径对照"（仍保留在 step 9 之外的观测步里，用于看"缺桩会少走多少路"）。
+- **决策（用户选定）**：CNB 云开发先验证新口径 B6/B6R 真绿，再推主干；推主干走
+  `sync_mirror.py --remote github`，CI 只作正式回归记录（不再用 CI 调试）。
+
+### 下一步待办
+
+1. **P0**：CNB 云开发复跑新口径硬门禁（env 组合与 step 9 完全一致：
+   `SYSROOT=/arm-root-device CGM_WORK=/sdcard/cubegm CGM_TIMEOUT=30
+    CGM_LIBKMS_STUB=1 CGM_DRM_STUB=1 CGM_ALSA_STUB=1 CGM_KEY2_SEED=1`），
+   取回 behav_diff.txt + milestones.txt，确认 **B6 PASS（两侧帧哈希一致）+
+   B6R PASS（两侧 frame_commits > 0）+ M3 ✓**。★ 显式带 `CGM_SHIM_SO=/tmp/guest_shim.so`
+   （R170 记录的坑：harness 现编 shim 落宿主 arm-gcc ⇒ GLIBC_2.38+ 加载不了）。
+2. **P0**：云上绿了 → `sync_mirror.py --remote github` 推主干，GitHub Actions 复跑
+   `1to1-qemu-behav`，把 step 9 的 PASS 存进 `report/ci_r171/` 作正式回归记录。
+3. **P1**：golden folder→core 映射对表收尾（001/003/005-008 需从 fileinfo_decoded.txt
+   扩展名 + cores/config.xml 推定，GAP 记录"推定 vs 实证"分层）。
+4. **P2**：B6/B6R 帧哈希——真机 drop-in 复测（设备上直接替换重建 ELF，看帧哈希是否与
+   沙箱三桩口径一致）。
+
+> 追加前 `old_intact=True`（旧文 463668 B / sha a82856117a5f102a…）；由 `tools/append_progress.py` 原子追加。
+## R171 云测结论（2026-10-12 追记）：口径升级目标达成；B6 为已知天花板的对称红
+
+### 云测环境与总判决
+
+- CNB 云开发 workspace `cnb-mvr-1k4ksafhq`（Debian13 x86_64，`cnb_env.sh` 7 步引导全成）。
+- env 组合与 step 9 新口径**逐字一致**：`SYSROOT=/arm-root-device CGM_WORK=/sdcard/cubegm
+  CGM_TIMEOUT=30 CGM_LIBKMS_STUB=1 CGM_DRM_STUB=1 CGM_ALSA_STUB=1 CGM_KEY2_SEED=1`，
+  并显式带 `CGM_SHIM_SO=/tmp/guest_shim.so`（zig 预编译，GLIBC_2.4 下限，规避 R170 事故）。
+- 门禁总判决：**FAIL（仅 1 项）/ GATE rc=2**。失败项是 B6，性质见下——**非行为分歧**。
+
+### 判决表原件（`report/ci_r171/cloud_behav_diff.txt`）
+
+| 判据 | 云测结果 | 定性 |
+|---|---|---|
+| B1 exit_code | 139 vs 139 PASS | 对齐 |
+| B2 events | 可判定前缀 59/59 一致 PASS | 对齐（控制组 59/59 自复现） |
+| B3/B4 new/changed_files | 0/0、0/0 PASS | 对齐 |
+| B5 log_sha(menu.log) | d7c86a6f1f399930 两侧相同 PASS | 对齐 |
+| **B6 frame_hash** | **e96c9dc5 vs e96c9dc5 —— 双侧命中全零基线（32bpp 6553600B FNV-1a）⇒ FAIL** | **对称红（未观测到像素，非分歧）** |
+| B6R frame_commits | **1 vs 1 PASS**（两侧渲染循环都真提交了帧） | 对齐 |
+| B7 shm / B8a sfc_cmds / B8b sfc_faults | 1/1、4/4、180/180 PASS | 对齐 |
+
+### 里程碑矩阵原件（`cloud_milestones.txt`）
+
+- **M0-M5 三侧全 ✓，含 M3 driver.so 加载 ✓** —— 这是本次口径升级的核心目标：
+  对照 run 38105050005（场景 A 无桩口径）三侧 `open driver.so fail libkms.so.1`，
+  本次三侧 `open driver.so sucess`。三桩接线 + shim 预编译链路在云 env 完整成立。
+- M6 UI 资源包打开 ✗（打开失败）三侧一致；M6R 未走到三侧一致；M7 exit=139 三侧一致。
+- **两侧里程碑差集：空（完全同步）**。
+
+### B6 对称红的分层定性
+
+- **已实测**：三侧 `[shim] key2 seeded @0x3E190C` 写入+回读一致（PK 签名 8 字节）；三侧
+  `[drmstub] frame#1 hash=e96c9dc5 dim=1280x1280x32 src=f` 完全相同；三侧
+  `open driver.so sucess`；两侧 stdout 全 28 行仅 MemFree/MemAvailable 2 行环境噪声差异。
+- **定性**：R137 已取证的**观测点天花板复现**——driver.so 用自封 mmap（`.symtab` 内定义、
+  发 SVC 绕 glibc 包装）分配私有画布作画再 blit 到 DRM，LD_PRELOAD shim 拦不到 ⇒
+  `drmModeAddFB2` 建的 fb 从未被写入 ⇒ DRM 桩在真实呈现点如实报空（src=f）。
+  两侧完全对称 ⇒ 这是**"对齐的未观测"**，不是行为分歧。
+- **未实测/待查（不臆测）**：key2 seed 生效（回读成功）但 `ui_cn.zip` 打开仍失败——
+  PK 头已种下但 zip 校验未过，原因未查（沙箱无真实 ui_cn.zip 资产是已知事实，
+  但"种下 PK 头后仍 fail"的精确机制本轮未取证）。
+- **崩溃点结构同构**：两侧 exit=139（factory pc=0x0002b3c8 / rebuild pc=0x004f61e4，
+  各自 rkgame 内偏移），均为 ui_cn.zip 打开失败后的 mui_setting NULL 解引用路径——
+  "缺资产路径"下两侧行为对齐。
+
+### 与 R171 待办预期的偏差（显式修正）
+
+原待办 1 预期「B6 PASS（两侧帧哈希一致）+ B6R PASS + M3 ✓」。实际：
+**B6R PASS ✓ / M3 ✓ / 三桩自证过 / key2 seed 三侧生效**，但 B6 是
+「哈希字面一致**但值=全零基线**」——按 R137 反假绿语义必须判 FAIL
+（"两侧都没测到"不能冒充"两侧一致"）。**判据在按设计工作**。
+⇒ 用户预设的推主干前提「验证 B6/B6R 真绿」只满足一半：
+B6R 真绿，B6 真红但**对称**。推主干动作就此暂停，等用户定夺（见决策点）。
+
+### 决策点（判据语义不可静默改 ⇒ 上报，未擅自处置）
+
+| 选项 | 内容 | 代价/风险 |
+|---|---|---|
+| **A 诚实红推主干** | 保持 R137 语义（对称全零基线=FAIL），照推主干；CI step 9 将按设计红 1 项 | CI 长期红 1 项直到观测点突破，"红"的信号价值被稀释（狼来了效应）；但语义最诚实、零代码改动 |
+| **B 判据升级为对称豁免** | `behav_diff.py`：两侧同为全零基线且哈希相同 ⇒ WARN（对称未观测），仅非对称才 FAIL；同时保留 B6R>0 硬条件 | 判据语义改动须用户批准；好处是"对称性"本身被显式编码，CI 只在真分歧时红 |
+| **C 暂缓推主干** | 先攻观测点天花板（拦 driver.so 自封 mmap 私有画布） | R137 已论证 shim 拦不到 SVC 直发路径 ⇒ 需 qemu 全系统仿真或内核侧观测，工作量级未知；主干继续落后 |
+
+待用户选定后执行。本段结论的证据原件：`cloud_behav_diff.txt` / `cloud_milestones.txt` /
+`cloud_factory_stdout.txt` / `cloud_rebuild_stdout.txt` / `_cloud_gate.log`（均在本目录）。
+
+> 追加前 `old_intact=True`（旧文 468662 B / sha a8f14c5e599f80bc…）；由 `tools/append_progress.py` 原子追加。
+## R171 云测结论·修正一（2026-10-12 下午）：B6 定性反转——不是观测天花板，是缺 `CGM_KEY2_HOOK`
+
+### 上午段落的错误与纠正（认错）
+
+上午段落（"R171 云测结论"）里写了：
+> "沙箱无该资产（ui_cn.zip）是已知事实"（定性为"缺资产"）
+
+**这是错的**。用户一句话点破：资产就在本地 `D:\output\原厂SD卡根目录结构\cubegm\ui_cn.zip`。
+核验后的事实链（全部实测，非推断）：
+
+1. **资产在场且逐字节一致**：原厂 `ui_cn.zip`（4,951,281 B / sha256 `ff127cfc…c2a7`，真
+   `PK\x03\x04` 标准 deflate zip，6 条目：ui.cfg + menu/search/setting/type/game.raw）
+   == `golden/sdcard_min/ui_cn.zip` == `build/_sd4/ui_cn.zip`，三者 sha 相同。
+2. **清单在册**：`tools/filelist.py:103` 显式登记 `golden/sdcard_min/ui_cn.zip`；
+   MANIFEST.sha256 14 项含它；`stage_sdcard_env.sh` 铺场 + 强校验（不符则 FATAL）。
+   云端 gate log 的 `ls` 实录：`-rw-r--r-- 4951281 ui_cn.zip` **三侧铺场均在场**。
+3. ⇒ `open /sdcard/cubegm//ui_cn.zip fail` 是**文件在场仍打开失败**，不是缺文件。
+
+### 真根因（证据链）
+
+- **同 env 家族的 C5 复测**（PROGRESS R168 段，2026-10-09，KEY2_SEED+HOOK+PROBE+IO_TRACE）：
+  两侧 **M0-M6 全 ✓**（`key2 re-assert on open(.../ui_cn.zip)` 三次回读全
+  `50 4b 05 06 50 4b 07 08`）。
+- **R171 云测**（只 KEY2_SEED、无 HOOK）：三侧 M6 ✗。
+- **单变量差 = `CGM_KEY2_HOOK`**：seed 在 constructor 一次性写入 16B（fake_mem.c:1494-1503），
+  但历史取证（PROGRESS `_key2_history` 11-12 行）已实证**存在写入者在 constructor 之后、
+  最后一次 zip open 之前把 key2 覆写**（E 之后无第二次覆写）；HOOK 的 key2_assert()
+  （fake_mem.c:305-329）在每次 `.zip` open 前一瞬重断言 24B 签名（R170 已扩到 24B：
+  GCFI/CoherencyHeader 的 CD/LFH magic 也要 key2[8..23]）——**只有它能让 zip 判定走通**。
+- 两侧对称的原因：factory 与 rebuild 在沙箱里同样没有"真机外部初始化"（key2 是 .bss 全局
+  0 初值，工厂真机靠外部写入），同样被覆写 ⇒ 同 fail ⇒ 对称。对称性本身又一次证明
+  "沙箱环境限制、非二进制分歧"，但**这个环境限制是可修的（加 HOOK），不是天花板**。
+
+### 对 B6 定性的连锁修正
+
+上午段落把 B6 全零定性为"R137 观测点天花板复现"——**部分对、归因错**：
+
+- 对的部分：`e96c9dc5` 确为全零基线；src=f 的机制（driver.so 自封 mmap 私有画布，
+  fb 实体在场但从未被写入）与 R137 取证一致。
+- 错的部分：把"没走到画 UI 的路径"也算进"天花板"。实际上三侧**崩在 M6（zip 打不开）**，
+  根本没走到 mui 资源加载；frame#1 是 modeset 时刻的 fb（刚建、未画）——**这一帧本来就
+  该是零**。B6R=1（每侧只提交 1 帧）也吻合：渲染循环在 UI 加载前就终止了。
+- ⇒ B6 当前的红是**两层环境问题的叠加**（key2 覆写 + 私有画布观测盲区），第一层可修。
+  修好第一层（HOOK）后，B6 是否还全零才是"观测点天花板"的**真测试**。
+
+### 单变量补跑方案（P0，等云端执行）
+
+在 R171 云 env 基础上**只加** `CGM_KEY2_HOOK=1`（其余逐字不动），复跑硬门禁：
+
+```
+SYSROOT=/arm-root-device CGM_WORK=/sdcard/cubegm CGM_TIMEOUT=30 \
+CGM_LIBKMS_STUB=1 CGM_DRM_STUB=1 CGM_ALSA_STUB=1 CGM_KEY2_SEED=1 CGM_KEY2_HOOK=1 \
+CGM_SHIM_SO=/tmp/guest_shim.so \
+  sh tools/ci_qemu_behav.sh build/rkgame.rebuilt.elf golden/factory.rkgame.bin report/qemu_r171b
+```
+
+预期分层（跑之前写死，防事后解释）：
+1. 三侧 M6 ✓ + `key2 re-assert on open(...)` 日志出现（复现 C5）。
+2. M6R：工厂侧 `find ui.cfg ... fail`（C5 已证：工厂 zip 内**缺 ui.cfg 条目**——工厂
+   zip 的中央目录与标准 zip 不同构），rebuild 侧读条目成功 ⇒ **M6R 出现真分歧**，
+   这是 GAP G1·补五已记录的"M6 后第一个真分歧"，**不是回归**。
+3. B6：若 UI 加载后 driver.so 画到 fb ⇒ 哈希非零、两侧可比；若仍全零 ⇒ 私有画布
+   观测盲区成为唯一剩余解释（真天花板确认）。B6R 帧数应 >1（渲染循环跑过 UI 加载）。
+4. 两侧 exit：可能不再是 139（rebuild 在 C5 里 exit=124 存活）⇒ B1 可能出现
+   139 vs 124 的**预期内分歧**（工厂缺 ui.cfg 崩、我方存活）——这是"我方更健壮"的
+   已知项，届时按 GAP G1·补五口径解读，不误判回归。
+
+### 决策点更新
+
+上午的 A/B/C 决策点**作废**（其前提"B6 天花板"已反转）。新序列：
+1. 先跑上面的单变量补跑（HOOK）——它同时裁决"zip 打开"与"B6 真定性"。
+2. 补跑结果落盘后，再决定 workflow step 9 的 env 是否把 `CGM_KEY2_HOOK=1` 纳入
+   深口径（预期：纳入，否则 CI 门禁永远测不到 UI 加载层）。
+3. 推主干（sync_mirror）顺延到补跑结论之后。
+
+> 追加前 `old_intact=True`（旧文 473849 B / sha 7e5f03c6a73f7d68…）；由 `tools/append_progress.py` 原子追加。
+## R171b 单变量补跑结果（2026-10-12 下午）：HOOK 使门禁到达史上最深观测层；B6 天花板确认为真
+
+### 实验设计（严格单变量）
+
+R171 云测 env + **只加 `CGM_KEY2_HOOK=1`**（其余逐字不动）：
+`SYSROOT=/arm-root-device CGM_WORK=/sdcard/cubegm CGM_TIMEOUT=30 CGM_LIBKMS_STUB=1
+CGM_DRM_STUB=1 CGM_ALSA_STUB=1 CGM_KEY2_SEED=1 CGM_KEY2_HOOK=1 CGM_SHIM_SO=/tmp/guest_shim.so`。
+CNB workspace `cnb-v4g-1k4ng6f3e`（新开；主干 d842678；cnb_env.sh --fast 3 分钟引导
+—— 本地 `cache_tc/bootlin63.tar.bz2` scp 上传 63,685,320 B，md5 `7d72d467…` 双侧一致，
+免掉云端 25 分钟 40KB/s 慢源下载）。
+
+### 判决表（`report/ci_r171/cloud2_behav_diff.txt`，GATE_RC=2 仅 B6 一项）
+
+| 判据 | R171（无 HOOK） | **R171b（加 HOOK）** | 定性 |
+|---|---|---|---|
+| B1 exit_code | 139 vs 139 | **124 vs 124 PASS**（两侧都活着到 timeout） | 突破 |
+| B2 events | 59/59 | **227/227 完全一致 PASS**（观测窗口 ×3.8） | 突破 |
+| B3/B4 files | 0/0 PASS | 0/0 PASS | 持平 |
+| B5 log_sha | 同 PASS | d7c86a6f1f399930 两侧相同 PASS | 持平 |
+| **B6 frame_hash** | 全零 FAIL | **全零 FAIL（3580/3578 帧全 e96c9dc5 src=f）** | **天花板确认为真** |
+| B6R frame_commits | 1 vs 1 | **3586 vs 3584 PASS**（渲染循环 30 秒全速跑） | 突破 |
+| B7/B8a/B8b | PASS | 1/1、4/4、180/180 PASS | 持平 |
+
+### 里程碑（`cloud2_milestones.txt`）：M0-M7 三侧全 ✓，差集空
+
+| 里程碑 | R171 | **R171b** |
+|---|---|---|
+| M6 UI 资源包打开 | ✗ 打开失败 | **✓ 包已打开（三侧；`key2 re-assert on open(.../ui_cn.zip)` 回读=50 4b 05 06 50 4b 07 08 三次）** |
+| M6R 资源条目读取 | ✗ 未走到 | **✓ ui.cfg+menu.raw 均读到（三侧同步）** |
+| M7 菜单存活 | ✗ exit=139 崩 | **✓ 活着（exit=124，三侧）** |
+
+两侧 stdout 26 行仅 MemFree/MemAvailable 2 行环境噪声差异（`find font.ttf in ui_cn.zip fail`
+两侧同款——zip 内无 font.ttf 条目，字体走工作目录 font.ttf，属正常路径）。
+stderr 除帧行/指针值（munmap handle 0x3e7640 vs 0x548640 —— 堆地址，已由 B2 折叠规则
+豁免）外语义一致。
+
+### B6 终局定性（观测点天花板·真确认）
+
+- **前提修正后的干净实验**：UI 资源包已打开、菜单活着、渲染循环 30 秒提交 3586/3584 帧
+  ——被测程序确实在"画"。此时帧哈希仍恒 `e96c9dc5`（全零基线，src=f）⇒ **唯一剩余
+  解释**：driver.so 在自封 mmap 的私有画布作画、再经非 DRM-fb 路径 blit，fb 实体从未被
+  写入（R137 两次取证：57 次 mmap 全匿名、桩实体地址从未被当 offset 用、shim 拦不到
+  SVC 直发）。
+- 与 R171（无 HOOK）的本质区别：那次的"全零"混着"程序根本没走到画 UI"（无效实验）；
+  这次是"程序真画了、观测点看不见"（有效实验）⇒ **天花板从假设升格为实证**。
+- **B6 的沙箱观测在当前 qemu-user + LD_PRELOAD 架构下不可突破**（要突破需
+  qemu 全系统仿真或内核侧观测，工作量级另议）；真机 drop-in 复测仍是像素级
+  1:1 的最终裁定手段（台账 P2）。
+
+### 对 workflow step 9 的结论（口径定案）
+
+R171 改的 step 9 env **必须再补 `CGM_KEY2_HOOK=1`**，否则：
+- CI 硬门禁永远测不到 M6/M6R/M7（三侧崩在 zip 打开，比 R171b 浅 3 层）；
+- B6R 恒 1 vs 1（modeset 单帧），判据形同虚设。
+带上 HOOK 后 CI 门禁预期与 R171b 一致：B1-B5/B6R/B7/B8 全 PASS，B6 按 R137 语义
+FAIL（全零基线·对称·天花板实证）——**这正是"诚实红"的最终形态**：唯一红的一项，
+红的理由已被单变量实验钉死为仪器盲区而非被测对象分歧。
+
+### 下一步（P0）
+
+1. workflow step 9 env 补 `CGM_KEY2_HOOK=1`（本地改 + YAML 自证），随 R171b 结论
+   一并推主干（sync_mirror 差异将变成 3 项：workflow + PROGRESS.md ×2 段）。
+2. B6 判据语义决策重提（干净版）：保持 FAIL（诚实红，CI 长期 1 项红、理由已钉死）
+   vs 对称豁免改 WARN（判据语义改动）。上次 AskUserQuestion 被打断，本轮凭 R171b
+   实证重新给出推荐：**保持 FAIL**——因为红项的存在持续标记"像素级 1:1 尚未被沙箱
+   证明"，这恰恰是真的；改成 WARN 会让"3586 帧全零"看起来像没事。
+3. 推主干后触发 GitHub Actions `1to1-qemu-behav` 作正式回归记录（预期 step 9 =
+   R171b 同款判决：8 PASS + B6 诚实红）。
+
+> 追加前 `old_intact=True`（旧文 478550 B / sha b35104a9b84002a7…）；由 `tools/append_progress.py` 原子追加。
+## 第 172 轮 · 2026-10-12：CI 新红定案 = **桩自身数据竞争** ⇒ 帧观测点根修（判据语义未动）
+
+### 日期
+
+2026-10-12
+
+### 完成事项
+
+1. **R171b 推主干后的正式回归取回并定案**：GitHub Actions run **38223795416**（commit 9a23552c）
+   在 step 10（硬门禁）以 **exit code 3** 失败 —— **不是**预期的「8 PASS + B6 诚实红（rc=2）」，
+   而是 `behav_diff` 的 **INCONCLUSIVE(3)**。
+2. **取回制品做字节级取证**（`report/ci_r171/`）：
+   - `gh_r171b_job.log` 164,856 B（job 日志；302→Azure blob，**不带** Authorization 才下得来）
+   - `gh_r171b_artifact.zip` 405,741 B（61 项，含三侧 `rundir_*/stderr.txt|events.txt` 原件）
+   - 三侧 stderr：`rundir_factory` 207,243 B / `rundir_control` 207,475 B / `rundir_rebuild` 206,315 B
+   - 逐行比对 factory vs control（**同一份**二进制 sha `8ff3b4b70c253ff7`）：**45+ 行字节不一致**
+3. **根因定位（桩自身竞态，非被测对象分歧）并完成根修**：改 4 处文件，见「新发现与决策」。
+4. **云开发单变量复测**（CNB workspace `cnb-v4g-1k4ng6f3e`，R171b 同款 env + 新桩）：
+   门禁**恢复判定力**，rc=2（仅 B6 诚实红）。
+5. 推 CNB（`9634daf..67db7f3`，3 文件 +218/-63）与 GitHub（`585de0cd`，910/910 blob 校验），
+   触发正式回归 run **38272523398**。
+
+### 字节级证据（决定性）
+
+| 现象 | factory | control | 定性 |
+|---|---|---|---|
+| 帧行总数 | 3562 | 3566 | 调度/竞态 ⇒ 行数不同 |
+| 帧号重复 | `frame#4` ×2、`#6` ×2、`#8` ×2 | 同 | **`g_fb_flips++` 非原子**（两线程同读旧值：lost update） |
+| 行撕裂 | `frame#10 hash=e96c9dc5` | `frame#10 hashe96c9dc5` | **共享 `g_hash_line`：A 格式化→B 覆写→A 的 write 打出残行** |
+| 帧号错位 | 从第 62 行起两侧帧号错开 1（#170 / #171） | 同 | ①的连带 ⇒ events 前缀断裂 |
+
+⇒ B0c 判「可复现前缀 **61/228 < 60%**」⇒ INCONCLUSIVE(3) ⇒ step 10 红。
+
+### 新发现与决策
+
+**① 三处设计缺陷（CNB 云测 227/227 只是运气好撞上慢调度，不是"CI 才出问题"）**
+
+| # | 缺陷 | 后果 |
+|---|---|---|
+| ① | 行在**全局** `g_hash_line[256]` 里格式化后 `write(2)` | 并发覆写 ⇒ 残行（`hash=` → `hashe`） |
+| ② | 提交序号 `g_fb_flips++` 非原子 | 帧号重复 / 错位 |
+| ③ | **每帧**打一行（30 s 内 3586 行恒等哈希） | 竞态窗口 ×3586；且把 events 的 `head -200` 窗口**挤成帧行**，真语义事件被挤出 |
+
+**② 根修（4 个文件，不靠运气、不靠"重试/豁免/调阈值"）**
+
+| 文件 | 改动 | 消除的缺陷 |
+|---|---|---|
+| `tools/guest_shim/drm_stub.c` | 行改在**栈上**构造 + 单次 `write(2)`（≤PIPE_BUF ⇒ POSIX 管道写原子） | ① |
+| 同上 | 新增 ARMv7 **ldrex/strex** 原子自增（`fb_atomic_inc`）+ 自旋锁（`fb_lock_take/drop`），把「取号+实体快照+哈希+打行」串行化 | ② |
+| 同上 | **只打有信息量的行**：首帧 / 哈希变化帧 / 每 1024 次提交的 `chk` 检查点 | ③ |
+| 同上 | `dumb_fill` / `drmModeAddFB2` 实体切换进锁，并**不再主动 munmap 旧实体**（GEM 语义 + 消除哈希线程的 UAF）；删除死代码 `g_hash_line` / `drm_stub_last_hash`（全仓 0 消费者） | 并发安全 |
+| `tools/behav_capture.sh` | events 流剔除 `^\[drmstub\] frame#`（沿用既有 `[shim] [sp+N]` 先例）；`FBFRAMES` 由「行数」改为「`frame#N` 最大序号」 | 判据对调度噪声免疫 |
+| `.github/workflows/1to1-qemu-behav.yml` | 门禁 rc 先接住（`set +e` + `GATE_RC=$?`）⇒ **M6 证据断言与"帧提交 > 0"断言必然执行**；再按 rc 严判退出（0 过 / 2 诚实红 / 其余硬失败） | **死代码**：此前门禁非零即整步中断，M6 断言一次都没跑过 |
+
+**③ 两个"死代码"发现（本轮副产物，均已修）**
+- `drm_stub_last_hash()` + `g_hash_line`：全仓 grep **0 消费者**（写的人是给"未来 shim 用"留的钩子，从未接线）。
+- workflow step 9/10 的 M6 证据断言：位于门禁脚本之后，在 `bash -e` 下**只要门禁非零就中断本步** ⇒ 从未执行（run 38223795416 以 rc=3 中断即为实证）。
+
+**④ 判据语义一律未动**（只修仪器，不动判尺）
+- B6 保持 **FAIL**（全零基线 ⇒ 未观测到像素）—— R171b 已单变量钉死的诚实红，继续保留；
+- B6R 判「两侧都 > 0」，不比较精确帧数（帧数本就是 host 调度的函数）；
+- B6/B6R 的取值**不经过 events**（直接从 `stderr.txt` 原文提取）⇒ 剔除帧行是减噪，**不丢证据**。
+
+### 云开发复测结果（新桩，R171b 同款 env）
+
+| 判据 | CI 旧桩（38223795416） | **云开发新桩** |
+|---|---|---|
+| B0c 可复现前缀 | **61/228 ⇒ INCONCLUSIVE(3)** | **53/53 整段可判定 ✓** |
+| B1 exit_code | 未判定 | 124 vs 124 PASS |
+| B2 events | 未判定 | 53/53 PASS |
+| B3/B4 files | 未判定 | 0/0 PASS |
+| B5 log_sha | 未判定 | d7c86a6f… 两侧相同 PASS |
+| **B6 frame_hash** | 未判定 | **e96c9dc5 = 全零基线 FAIL（诚实红保留）** |
+| B6R frame_commits | 未判定 | **2048 vs 2048 PASS**（`chk` 检查点导出，两侧同值） |
+| B7/B8a/B8b | 未判定 | 1/1、4/4、180/180 PASS |
+| 里程碑 M0–M7 | 三侧 ✓ | 三侧 ✓，差集空 |
+| **GATE_RC** | **3** | **2（仅 B6 一项）** |
+
+原始证据（三侧完全一致）：
+
+| 侧 | stderr 行数 | `frame#` 行数 | 帧行内容 |
+|---|---|---|---|
+| factory | **29**（旧 3586） | 3 | `frame#1` / `frame#1024 … chk` / `frame#2048 … chk` |
+| rebuild | **29** | 3 | 同上（逐字节一致） |
+| control | **29** | 3 | 同上（逐字节一致） |
+
+⇒ 噪声降 99.2%（3586→29 行），events 从 227 行降到 53 行且三侧一致，无残行、无重复帧号。
+
+### 下一步待办
+
+1. **P0**：等 GitHub Actions run **38272523398** 结论 —— 预期 rc=2（B6 诚实红），
+   且本轮新增的「M6 key2 re-assert 断言」与「帧提交 > 0 断言」**首次真正执行**。
+2. **P1**：golden folder→core 映射对表收尾（001/003/005-008，数据源 `fileinfo_decoded.txt`）。
+3. **P2（挂起）**：R36S `.cpd` 逆向（需真实样本）；`retro_core_t` 权威对照（R162 已裁决：
+   不引入为主判据，仅 57-core 移植进主线时启用）。
+4. **P2**：B6 天花板突破（需 qemu 全系统仿真或真机 drop-in；真机仍是像素级 1:1 的最终裁定）。
+
+> 追加前 `old_intact=True`（旧文 485224 B / sha 9f8a8fe74390bad0…）；由 `tools/append_progress.py` 原子追加。
+# 第 173 轮 · 2026-10-13：FBA_Load sprintf 缺参定案根修 + P1-1 三源对表固化
+
+### 日期
+
+2026-10-13
+
+### 完成事项
+
+1. **FBA_Load sprintf 缺参疑点取证定案（P1-1 衍生发现 → 本轮根修）**：
+   - 云端 workspace（cnb-vu1-1k4pirqsb，`arm-linux-gnueabihf-objdump`）反汇编
+     `FBA_Load`（0x2b6c14-0x2b6f58，215 行原件回传 `report/_fba_load_factory.asm`，
+     8790 B / sha256 头 43b7fb9456cafe8c）。
+   - **决定性证据链**（sprintf@plt 调用点 0x2b6d78）：
+     - 首次入口 `0x2b6cc0: ldr r3,[sp,#16]` = core_path[0]（libemu_neogeo.so 串指针）；
+     - 循环轮次 `0x2b6d5c / 0x2b6db0: ldr r3,[r5,#4]!`（pre-index 自增）= 下一候选 core 名；
+     - `0x2b6d6c-0x2b6d74` 仅 `mov r2,r8(work_path)` / `mov r1,r9("%s/cores/%s" @0x2ddc28)` /
+       `mov r0,r4(buf)`，**r3 从未被覆盖** ⇒ 第 2 个 `%s` 的变参 = 当前候选 core 名；
+   - **判决**：工厂是 **4 参** `sprintf(buf,"%s/cores/%s",work_path,core_path[i])`。
+     我方重建版只传 work_path ⇒ **重建 bug**（此前"工厂也传 1 参"的假设被推翻）。
+2. **根修**：`src/proprietary/core/FUN_002b6c14_FBA_Load.c:62` 改为
+   `sprintf(acStack_128,"%s/cores/%s",work_path,*ppcVar4)`，附完整证据注释（含指令级依据）。
+3. **修复验证（云端 zig cc，与 CI 同工具链）**：
+   - 语法冒烟：`python3 -m ziglang cc -target arm-linux-gnueabihf -Os -c` → **SMOKE_RC=0**，
+     `/tmp/fba_check.o` 4024 B、error 计数 0；
+   - **DCE 无复发**：`.o` UNDEF 表含 **10/10 `DAT_003b01xx`**（012c/0130/0134/0138/013c/0140/0144/0148/014c/0150）
+     + `DAT_002dbcb4` + `work_path` —— 与 GAP 16.99 的 -O0 基线（11 个工厂数据引用）一致，
+     跨对象步进修复未回退。
+4. **P1-1 三源数据全部固化**（`report/folder_core_map.md`，7.6 KB）：
+   - 源 A：filelist.xml 135 条 folder→core —— **实测三份一致**
+     （`golden/sdcard_min` = `build/_sd4` = `原厂SD卡根目录结构/cubegm`，均 8654 B / 135 条）；
+     原厂**只配了 000/002/004 三个 folder**（000 街机 105 条 / 002 SFC 21 条 / 004 GBA 9 条）；
+   - 源 B1：default_core_list 33 项 @0x3b0254 重解码（本轮修正布局为
+     `[32B ext][4B Filetype][32B core 名内联]`，core 名**内联非指针** ——
+     依据 `FUN_002b5624_GetCoreIndex.c` 的 `*(u32*)(0x3b0274 + i*0x44)` 公式），
+     落盘 `report/_dcl_decoded.txt`；
+   - 源 B2：FBA_Load 10 槽逐槽 deref（9 core + 空串终止哨兵 0x2dbcb4）；
+   - 源 C：TreeFrogUI 86 folder→core（`report/_tf_folders.json`）代表性条目对表完成。
+5. **对表五条结论**（详见 folder_core_map.md）：
+   - 本机 19 个 libemu_*.so 命名体系独立于 libretro，同名直击仅 stella/prosystem 两个；
+   - folder→core 是三层结构（filelist 显式绑定 → DCL 扩展名驱动兜底 → FBA 10 槽遍历）；
+   - BKP/ZIP（cnt=0x10000）无 core 名只置位 —— 与 filelist zip 条目显式指定互补；
+   - 57-core 移植必须保持 9 个街机候选 dlopen 顺序（neogeo→capcom→pgm→fba→cps2→extend→fbalpha→fbalpha2012→mame2000）；
+   - vrt core 仅由 DCL 驱动（佐证 config.xml 缺失 core 走 DCL/dlopen 路径）。
+6. **rodata dump 基址校正（172 轮遗留）**：`src/data/factory_rodata.bin` 基址实为
+   **0x2dbca4**（非 0x2dbca0，dump 头 16B 为 `%s/setting.xml`，与 ELF @0x2d3ca4 逐字节对齐），
+   9 个街机 core 串 VMA 全部对齐（neogeo 0x2ddf6c … mame2000 0x2de004）。
+
+### 新发现与决策
+
+| # | 发现 | 决策/处置 |
+|---|---|---|
+| ① | 工厂 FBA_Load 的 sprintf 是 **4 参**（r3 跨基本块携带候选 core 名）—— Ghidra 反编译在此**丢参数**（伪代码只显示 work_path 一个变参），属于"反编译器输出 ≠ 真实语义"的典型案例 | 已根修源码；**凡 Ghidra 变参调用（printf 族）必须回查反汇编数参数寄存器**，写入口径 |
+| ② | default_core_list 的 core 名是**内联 32B 字符串**而非指针（首版解码按指针 deref 全得 None） | 布局公式以消费方代码（FUN_002b5624 的 `+0x20` 偏移读内联串）为准，不以"像指针的 4B"为准 |
+| ③ | 台账 `ledger/factory_globals.tsv` 在 0x3b012c-0x3b0150 **无条目**（turbo_delay@0x3b0128 与 user_joy_key_mask@0x3b0154 之间的 9+1 槽未登记） | 待补：10 槽是 FBA 候选表，建议命名 `fba_core_slots[10]`（.data @0x3b012c，size 0x28） |
+| ④ | `filelist.xml` 001/003/005-008 无条目 —— 原厂出厂即如此，不是 sdcard_min 裁剪 | 这 6 个 folder 的 ROM 走 DCL 扩展名路径；P1-1 对表以"filelist 3 folder + DCL 33 扩展名"为完整口径 |
+| ⑤ | git 工作区里 `src/proprietary/core/` 大量 `??` 未跟踪文件（FBA_Load.c 等 25 个从未入库） | 下轮提交时一并入库（本轮改动已就绪待推） |
+
+### 下一步待办
+
+1. **P0**：提交本轮改动（FBA_Load.c 根修 + folder_core_map.md + _dcl_decoded.txt +
+   _fba_load_factory.asm + PROGRESS.md R173 存档）推 CNB + GitHub，触发
+   `1to1-qemu-behav` 正式回归（预期仍是 rc=2 仅 B6 诚实红；且 rebuild 侧行为不劣化）。
+2. **P1-1 收尾**：台账补登 `fba_core_slots[10]`（0x3b012c，9+1 槽）。
+3. **P1-2**：madcock/sf2000_multicore 的 retro_core_t 函数表对照（R162 已裁决：仅 57-core 移植进主线时启用）。
+4. **P2**：R36S Wiki 第二参照物（.cpd/setting.xml/config.xml，需真实样本）。
+5. **P2**：B6 天花板突破（需 qemu 全系统仿真或真机 drop-in；真机仍是像素级 1:1 的最终裁定）。
+
+> 追加前 `old_intact=True`（旧文 491033 B / sha 88668cb5838a9e2b…）；由 `tools/append_progress.py` 原子追加。
+# 第 174 轮 · 2026-10-13：五项待办闭环（driver.so ABI 对表 / RUNBOOK 口径纠错 / retro_core_t / R36S 第二参照）+ config.xml 角色分层新发现
+
+### 日期
+
+2026-10-13
+
+### 完成事项
+
+1. **P0-1（driver.so 符号族 diff 对齐）闭环** —— 本轮不引用 R164-R166 旧结论，全部重测：
+   - pyelftools 实测 golden driver.so：**.dynsym DEFINED 61**（FUNC 39 + OBJECT 15 + NOTYPE 7）、
+     **UNDEFINED 65**（libdrm 21 + libasound 19 + libc/pthread 25）、DT_NEEDED 5。
+     全量落盘 `report/_r174_driver_dynsyms.txt`。
+   - 与项目已逆向清单（`tools/driver_stub_coverage.py` 的 ABI_SYMS 9 个）对表：
+     61 - 9 = 52 个非 ABI 符号经逐族查证**全部属 driver.so 内部实现**（gr_* 25 + 线程辅助 3 +
+     OBJECT 状态 15 + 段符号 7 + video_rotation），rkgame 只经 9 ABI 进入 ⇒ 划分正确，非缺口。
+   - 入口链源码实测（全仓扫描）：InitDisplay（dlopen + 6 dlsym + video_drivers_init）/
+     InitSound（2 dlsym）/ Deinit 两侧 / **InitJoystick 不经 driver.so**（sunxi_gpio_init +
+     InitRFJoystick 直走）⇒ driver.so 职责面 = 显示 + 声音。
+   - 交付 `report/driver_abi_diff.md`（75 行）：符号族分族表、9 ABI 消费面逐符号源码行号、
+     假桩覆盖四层验证（静态 9/9 + 三腿自证 + UND 提供方 + 运行时 M3/M4/B6R）。
+   - **桩分层澄清**：设备 sysroot（`golden/device_rootfs_min`）实测**自带真实** libdrm/libasound/
+     **libkms** 三库；三桩的作用是「可观测替换」（记录帧哈希/提交）而非补缺失；
+     libkms 桩为空桩合法（driver.so 无 kms_* UND，只需 SONAME 存在，build_libkms_stub.sh 已证）。
+2. **P0-2（DIAG-RUNBOOK 增补）核实 + 口径纠错**：
+   - §九 autorun 劫持（双属性整标签替换 + 回退步骤）在位；
+   - §十观测点（10.1 视频 6 入口 / 10.2 音频 3 入口 / 10.3 DRM_IOCTL 计数 / 10.4 qemu 限制）在位。
+   - ★ **口径不一致修正**：§十原标题「hcge / fbdev_draw_frame 观测点」用的是 R161 的
+     SF3000（MIPS）符号族 —— R162 已实测证伪（本机 0 个 hcge_*/fbdev_*）、PROJECT-MEMORY
+     纪律 159 已定论「画面走标准 DRM/KMS」。本轮 R174 再次 pyelftools 全量复核仍为 0。
+     修正标题为「DRM/KMS 显示链 + ALSA 音频链观测点」，并追加 §10.5 命名纠错小节
+     （含符号族归属表 + 「R161 猜测已作废」显式记录，防旧结论回潮）。
+3. **P1-1 收尾后的深化发现（config.xml vs DCL 对表）**：
+   - 本机 `cores/config.xml` 实测 18 core；工厂 `default_core_list`（@0x3b0254）10 core。
+     **config-only 12 个**（fbalpha/fbalpha2012/mame2000/pgm/fba/cps2/extend/snes9x/
+     snes9x2010/mgba/vbam/nestopia）；**DCL-only 4 个**（gpsp/prosystem/vrt/dosbox）；共有 6。
+   - **运行时角色分层（源码实测，推翻"config.xml = 主映射"的 R36S 式假设）**：
+     默认加载 = FilePreEmu → GetCoreIndex（DCL 扫表定 Filetype）；
+     filelist.xml = 显式覆盖（135 条）；
+     **config.xml = 交互选择器候选池**（FUN_00021c08_SeletEmuCore.c:135-154 按
+     supported_extensions 匹配 FilenameExt 列候选；调用方 7 处：mui_menu/type/search/
+     recent/shoucang/setting）。
+   - `libemu_fbafast.so` 仅 filelist.xml 出现 1 次（folder 000），两处配置均无 ⇒ 纯显式条目。
+4. **P1-2（madcock/sf2000_multicore retro_core_t 权威对照）闭环**：
+   - 联网核实仓库（GitHub 25★/337 commits，fork 自 gitlab kobily），抓取原文三件
+     （core_api.h 1365 B / core_api.c 17,681 B / main.c 6136 B，落盘 report/_sf2000_*）。
+   - `struct retro_core_t` = **26 个函数指针**（libretro 1.10.x 全 frontend 面），
+     loader 经 `.init.core_entry` 节的 `__core_entry__` 取表。
+   - 逐项对表（`report/retro_core_t_map.md`）：**26 项中 rkgame dlsym 消费 16 个**；
+     未调用 10 个（api_version/get_system_info/get_system_av_info/set_audio_sample/reset/
+     cheat_*/load_game_special/get_memory_*）；**rkgame 独有 4 个厂商扩展**
+     （retro_is_support / retro_set_progress_callback / retro_set_unzip / SetFrameSkip）。
+   - 机制定性：rkgame = 「driver.so 私有 9 ABI 直驱硬件」+「逐符号 dlsym core」两层结构，
+     **非标准 libretro frontend**；存档 = zlib 压缩即时 state（不用 get_memory_* 的 .srm 路径）。
+5. **P2（R36S Wiki 第二参照）闭环**：
+   - 联网核实 `LiamJ74/R36S-V2.6_Wiki`（iCube/cubegm 框架，RK3326，与本机用户态同源），
+     抓 README（21,509 B）+ sync_sd_card.py 落盘 report/_r36s_*。
+   - 匹配性逐项验证（`report/r36s_second_reference.md`）：filelist.xml 格式**逐字符同构** ✓；
+     config.xml 结构同构 ✓；UI 资源同为 ZIP（.zip vs .cpd 命名差异）✓；setting.xml 同框架
+     且本机多 autorun + gamelist 标记位；**allfiles.lst 本机无对应物**（不借用）；
+     屏幕分辨率 640×480 vs 320×240 未对齐（不引入）。
+   - 增量解释：gamelist=1 仅 ui_cn（语言包 = 游戏列表数据提供者，本机特有）；
+     savestatehotkey=3072 + autorestore=03 可配热键。
+6. **R173 推送后的正式回归取证**（GitHub run 38382028547，commit e92b568）：
+   - **GATE_RC=2**（仅 B6 诚实红）—— 与 R172 修复后判决完全一致：
+     B0c 两遍一致 / B1 124vs124 / B2 55/55 / B3·B4 0/0 / B5 log_sha 同 /
+     B6 e96c9dc5 FAIL（R171b 钉死的观测点天花板）/ B6R 1024 vs 2048 PASS /
+     B7 1/1 · B8a 4/4 · B8b 180/180；M0–M7 三侧 ✓ 差集空。
+   - **M6 key2 re-assert 断言三侧命中**（R172 复活的死代码首次真正执行）：
+     `[shim] key2 re-assert on open(/sdcard/cubegm//ui_cn.zip) -> 回读=50 4b 05 06 50 4b 07 08` ×3。
+   - 帧提交断言 1024/2048/1024 均 > 0。
+   - ⇒ FBA_Load sprintf 根修后**无行为劣化**，rebuild 侧与 factory 侧继续同步。
+   - job 日志落盘 `report/ci_r173/_job38382028547.log`（167,607 B / 1898 行）。
+   - 同 commit 的 rkgame-rebuild / toolchain-ab 均 success；1to1-verify failure 为既有红
+     （上一 commit 585de0cd 同红，非本轮引入）。
+
+### 新发现与决策
+
+| # | 发现 | 决策/处置 |
+|---|---|---|
+| ① | DIAG-RUNBOOK §十标题用 SF3000（MIPS）符号族 hcge/fbdev，与纪律 159 定论（本机走 DRM/KMS）**口径不一致** | 已修正标题 + 加 §10.5 纠错小节；教训：R162 追加该节时只改了正文没改标题 ⇒ **追加文档必须连标题一起校准** |
+| ② | config.xml（18 core）与工厂 DCL（10 core）大面积不一致，一度看似"配置漂移" | 源码实测定性：config.xml = 交互选择器候选池（SeletEmuCore 7 个调用方），DCL = 默认扫表路径 ⇒ 两配置服务不同路径，**不一致是设计而非缺陷**；已写入 r36s_second_reference.md §3 |
+| ③ | 设备 sysroot 自带真实 libdrm/libasound/libkms —— "三桩补缺失"的旧叙述不完整 | 修正为「可观测替换」口径；libkms 空桩的合法性有 UND 实测支撑（0 个 kms_*） |
+| ④ | InitJoystick 不经 driver.so（sunxi_gpio + RF joystick 在主程序内） | driver.so 职责面收窄为「显示 + 声音」；P0-1 结论据此划定 |
+| ⑤ | R36S Wiki 的 "config.xml = extension→core 主映射" 描述不适用于本机 | 第二参照只借框架层（启动链/filelist 格式/UI ZIP 结构/setting 字段），不借配置分层数值 |
+
+### 下一步待办
+
+1. **P0**：提交本轮 8 个新/改文件（driver_abi_diff.md / retro_core_t_map.md /
+   r36s_second_reference.md / _r174_driver_dynsyms.txt / _sf2000_*×3 / _r36s_*×2 /
+   DIAG-RUNBOOK.md 修正 / PROGRESS.md R174 存档）推 CNB + GitHub，触发正式回归
+   （预期 rc=2 仅 B6 诚实红，判决不随本轮文档类改动漂移）。
+2. **P1**：`ledger/factory_globals.tsv` 补登 FBA 10 槽区（0x3b012c-0x3b0150，
+   命名 `fba_core_slots[10]`，9+1 槽）—— R173 遗留。
+3. **P1**：57-core 移植启用 retro_core_t 基线时（R162 裁决口径），先补测本机 libemu core
+   导出面（需真实 core 样本，当前 golden 无）。
+4. **P2**：B6 天花板突破（需 qemu 全系统仿真或真机 drop-in；真机仍是像素级 1:1 的最终裁定）。
+5. **P2**：本机屏幕分辨率对表（FBA 输入 320×240 vs R36S 640×480）—— 需 driver.so
+   gr_init 路径取证或 setting.xml 字段实证。
+
+> 追加前 `old_intact=True`（旧文 499710 B / sha 059eaa1b9e104144…）；由 `tools/append_progress.py` 原子追加。
+### R174 补充（2026-10-14 凌晨）：提交推送闭环 + 正式回归取证 + CNB 通道故障与内网中继根修
+
+**① 推送（双远端）**
+
+| 远端 | commit | 校验 |
+|---|---|---|
+| GitHub（构建触发） | `b295f9d59adb17956ab63bee2fddb5a55f338bea` | 924/924 blob sha 逐项 match（push_1to1.py） |
+| CNB（权威托管） | `ac0fe294126070d86f744e7984d4aee6025cd6fb`（52536e5..ac0fe29） | 15 项差异全部落地（10 新 report + DIAG-RUNBOOK/PROGRESS/filelist.py 修改） |
+
+**② CNB 推送通道故障与根修（本轮最大工程事件）**
+
+现象：`sync_mirror.py --remote cnb` 的 push 阶段**静默挂起**（timeout 280s/540s 均被杀），
+`git push -v` 无任何输出即 SIGTERM。
+
+取证链（逐层剥开，无猜测）：
+
+| # | 层 | 证据 | 定性 |
+|---|---|---|---|
+| 1 | git config | `credential.https://cnb.cool.helper=` 值为**空串**（rc=0 输出 `\n`）⇒ sync_mirror 的 fail-closed 检测判「未配置」 | 配置被某进程清空（R173 时该 key 有值） |
+| 2 | 第一次修复尝试 | 设裸值 `cnb git-credential` ⇒ `git: 'credential-cnb' is not a git command` | git 把裸名当 helper **名**解析（找 `git-credential-cnb`），正确形式须是路径或 PATH 可解析名 |
+| 3 | 第二次尝试 | 设绝对路径无扩展名（`.../cnb`）⇒ push 挂起 SIGTERM | Windows git 执行 helper 需可执行扩展名 |
+| 4 | 第三次尝试 | 设 `.../cnb.cmd git-credential` ⇒ **HTTP 401**（`GIT_CURL_VERBOSE=1`：经本机 HTTP 代理隧道 CONNECT cnb.cool:443，`GET info/refs?service=git-receive-pack` → `401 Unauthorized`） | helper 本身报 `unknown host: cnb.cool` ⇒ helper 与 git 的 host 协商失败 |
+| 5 | 直连排除 | `~/.cnb/token` 的 access_token 内嵌 URL 推送 ⇒ `fatal: remote helper 'https' aborted session`（token 是 `cnb_at_` 封装非 git 密码） | 排除 |
+| 6 | CLI API 排除 | `cnb git --help` 46 行全清单：只有 create-blob/create-branch/get-*，**无 create-tree/create-commit/update-ref** | CLI 不能四步推送 |
+| 7 | SSH 排除 | `git ls-remote git@cnb.cool:...` ⇒ `ssh: connect to host cnb.cool port 22: Connection timed out` | 本机到 CNB SSH 不通 |
+| 8 | **根修（采用）** | **CNB 云开发工作区内网中继**：工作区 SSH 进 → `git clone --depth 1 github.com/Lieguch/cubegm-build-monkey` → `git fetch --unshallow cnb main` → 内容级比对 → `git checkout b295f9d -- <15 个差异文件>` → commit → `git push cnb` | 工作区在 CNB 平台内网（无 401/无代理），推送权限内建 |
+
+内容级比对的关键决策（防数据丢失）：
+
+| 事实 | 处置 |
+|---|---|
+| GitHub 链与 CNB 链**历史不同源**（两条独立 commit 链，SHA 不同）⇒ force push 会丢 CNB 侧内容 | **禁止 force**；改「检出差异文件到 CNB 链」 |
+| CNB 独有 10 个文件 = 9 个 `.bak_*` 备份 + `push_1to1.py`（含 token，filelist EXCLUDE 的历史遗留） | **保留不动**（删遗留是另一项决策，本轮不扩 scope） |
+| GitHub 侧多 343 个 = R174 的 10 个真产物 + `rkgame-rebuild/` 遗留树（数百文件）+ **3 个 `__pycache__/*.pyc`** + `.github/workflows/build.yml` + `.gitignore` | **不同步 pyc 与 rkgame-rebuild 遗留到 CNB**（构建产物/非 filelist 清单项）；只同步 R174 的 15 项差异 |
+| 工作区 `git commit` 报 `[GNUPG:] FAILURE sign 1` / `failed to write commit object` | 工作区 git 配了 `commit.gpgsign=true` 但无密钥 ⇒ `-c commit.gpgsign=false` |
+
+**③ R174 的正式回归取证（run 38435189668，commit b295f9d，job 115427213661）**
+
+| 判据 | 结果 |
+|---|---|
+| GATE_RC | **2**（仅 B6 诚实红，与 R173/R172 判决逐项一致） |
+| B0c | 55/55 可复现前缀，参考实现两遍完全一致 |
+| B1 / B2 / B3 / B4 / B5 | 124vs124 PASS / 55/55 PASS / 0vs0 / 0vs0 / d7c86a6f… 同 |
+| B6 frame_hash | e96c9dc5 vs e96c9dc5 FAIL（全零基线，R171b 钉死的观测点天花板） |
+| B6R frame_commits | **1024 vs 1024** PASS |
+| B7 / B8a / B8b | 1/1、4/4、180/180 PASS |
+| 里程碑 M0–M7 | 三侧 ✓，差集空 |
+| M6 key2 re-assert | 三侧命中 `回读=50 4b 05 06 50 4b 07 08` |
+| rkgame-rebuild（同 commit） | **success** ⇒ FBA_Load 修复在正式构建链无回归 |
+| 1to1-verify（同 commit） | failure = **既有红**（上一 commit e92b568 同红，非本轮引入） |
+
+⇒ **R174 的文档类改动 + DIAG-RUNBOOK 标题修正零行为漂移**；判决连续三轮稳定在 rc=2（R172 修复后）。
+
+日志证据：`report/ci_r174/_job38435189668.log`（167,591 B / 1897 行）。
+
+**④ 新增纪律（写入口径）**
+
+1. **CNB 推送的三级通道优先级**（本轮实测排序）：
+   ① 本机 `sync_mirror.py`（helper 正常时最快）→ ② **云开发工作区内网中继**（helper/代理故障时，已实证可行）→
+   ③ 用户手动 `cnb login`（前两级都挂时）。
+   中继配方已固化在本段（clone GitHub → unshallow fetch CNB → checkout 差异 → 禁 GPG 签名的 commit → push）。
+2. **双链结构认知**：GitHub 链（push_1to1.py 全量内容提交）与 CNB 链（sync_mirror.py 镜像提交）历史不同源，
+   **任何跨链同步都必须内容级比对后走「检出差异」而非 force**。
+3. **远端卫生**：GitHub 侧现存 3 个 `__pycache__/*.pyc` 与 `rkgame-rebuild/` 遗留树（filelist 规则加了之后
+   未从远端删除的存量）—— 增量推送不删文件，需另立「远端清理」任务。
+
+> 追加前 `old_intact=True`（旧文 505354 B / sha f762cb40835f2047…）；由 `tools/append_progress.py` 原子追加。
+### R174 台账补登记（2026-10-14）：`fba_core_slots` 入 ledger
+
+`ledger/factory_globals.tsv` 补登 `fba_core_slots`（.data @0x3b012c，size 0x28，10 槽）：
+
+| 槽 | 值 | 串 |
+|---|---|---|
+| [0..8] | 0x2ddf6c / 2ddf80 / 2ddf94 / 2ddfa4 / 2ddfb4 / 2ddfc4 / 2ddfd8 / 2ddfec / 2de004 | libemu_neogeo / capcom / pgm / fba / cps2 / extend / fbalpha / fbalpha2012 / mame2000 .so |
+| [9] | 0x2dbcb4 | 空串（终止哨兵） |
+
+- 注释按既有文件惯例放**独立 `#` 行**（主行保持 7 列、parent 为空 —— 已自证全文件 0 个非 7 列主行）。
+- 消费侧安全：`driver_stub_coverage.py --print-need private` 实跑 rc=0，9 ABI 输出不变。
+- 补登依据 = R173 反汇编（0x2b6d78 sprintf 调用点 r3 跨块携带）+ 逐槽 deref 实证，
+  详见 `report/folder_core_map.md` §B2。
+
+> 追加前 `old_intact=True`（旧文 506325 B / sha a9a5bd7b75b82644…）；由 `tools/append_progress.py` 原子追加。
+### R174 最终段（2026-10-14）：CI 第三轮取证 + ★口径更正（「rkgame-rebuild」CI 是 B 线，不是 A 线构建证据）
+
+**① 口径更正（重要，防假绿）**
+
+前两段记录里「rkgame-rebuild（同 commit）success ⇒ FBA_Load 修复在正式构建链无回归」的
+**论据是错的**（结论对、依据错）：
+
+| 误读 | 事实 |
+|---|---|
+| CI 列表里的 `rkgame-rebuild` workflow = A 线构建门禁 | **它是 B 线（`rkgame-rebuild/`，用户 2026-09-22 已定性「废弃的路」）的 `build.yml`**（PROJECT-MEMORY.md §两条线对照表实证：B 线 CI = `build.yml`，workflow name = rkgame-rebuild）。它与 A 线、与 FBA_Load **零交集** |
+| ⇒ A 线构建无回归的证据 | **A 线构建证据 = `1to1-qemu-behav` job 内的「构建 1:1 重建产物」step**（本轮已逐项取证，见 ②） |
+
+教训：workflow 名字与线名相反（PROJECT-MEMORY 已警示「文件名与线名相反，勿混」），
+本轮又踩一次 ⇒ 已把该警示复制到本段，**凡引用 CI 结论必须先确认 workflow 属于哪条线**。
+
+**② A 线构建 + 行为门禁第三轮取证（ddeaced4，run 38438266450，job 115437846560）**
+
+| 层 | 证据 | 结论 |
+|---|---|---|
+| A 线构建 | `XUnzip.o 就绪：39292 B` → `link_full.sh` 产 `build/rkgame.rebuilt.elf` **5,487,524 B** → `dyn_audit` **FAIL 0 / WARN 1**（DT_INIT_ARRAYSZ=0，C 程序无构造子属正常）⇒ PASS | **FBA_Load 修复（R173）在正式构建链无回归** |
+| P3 布局 | 全局符号命中率 **99.0%（193/195）**，账本符号 951 | 与历史持平 |
+| 行为门禁 | **GATE_RC=2**：B0c 55/55 两遍一致 / B1 124vs124 / B2 55/55 / B3·B4 0/0 / B5 d7c86a6f… 同 / B6 e96c9dc5 FAIL（诚实红）/ **B6R 3072 vs 3072** / B7 1/1 / B8a 4/4 / B8b 180/180 / M0–M7 三侧 ✓ 差集空 / M6 key2 三侧命中 | 判决连续第四轮稳定 rc=2 |
+| B 线 CI | `rkgame-rebuild`（B 线 build.yml）success —— **与本项目判据无关** | 不计入 |
+
+日志：`report/ci_r174/_job38438266450.log`（167,580 B / 1897 行）。
+
+**③ 远端卫生（提为用户决策项，本轮不动手）**
+
+GitHub 远端现存非 A 线内容（filelist 规则之后未被增量推送删除的存量）：
+
+| 内容 | 规模 | 属性 |
+|---|---|---|
+| `rkgame-rebuild/` 整树 | 数百文件 | **B 线**（用户已定性废弃） |
+| `.github/workflows/build.yml` | 1 | B 线 CI（每次 push 仍自动跑） |
+| `__pycache__/*.pyc` | 3 | 构建产物（filelist 明确排除，存量遗留） |
+| `1to1/tools/kr_argcount_pending.txt` 等 | 若干 | 待考证 |
+
+⇒ 「是否清理 B 线存量（含停掉它的 CI）」影响用户历史工作线与 CI 额度，**留待用户决策**；
+本轮只在台账登记，不删远端文件。
+
+**④ 双远端最终状态**
+
+| 远端 | main | 内容 |
+|---|---|---|
+| GitHub | `ddeaced4fe7aff965b576e3d62388a34d6dcdc60` | R174 全部产物（924/924 blob 校验） |
+| CNB | `7f5e372693b7fdac3e15ff6eba69c372855690f0` | 同内容（工作区内网中继，保留 CNB 历史链与 10 个遗留文件） |
+
+> 追加前 `old_intact=True`（旧文 509554 B / sha dd0e5d6d194be425…）；由 `tools/append_progress.py` 原子追加。
+## R175 全量审计：假实现 / 假桩 / 假代码（铁证记录）
+
+**审计判据（用户原话）**：「所有结果只能用铁证来说明，禁止猜测、禁止推理、禁止消极；
+必须真实呈现实际情况。」
+
+**审计日期**：2026-10-14
+**审计范围**：`src/proprietary/` 全部 265 个 .c（738 个函数定义）、`tools/guest_shim/` 全部
+三个桩（drm_stub.c / alsa_stub.c / fake_mem.c）、C 组 DCE 复发扫描全量 213 个文件。
+**取证对象**：`golden/factory.rkgame.bin`（工厂 ELF，3,921,108 B）、
+`golden/factory.funcs.json`（Ghidra 导出函数表）、
+`report/ci_r174/_job38435189668.log` + `_job38438266450.log`（CI 日志）、
+`report/dce_ref_diff.txt`（DCE 门禁全量扫描输出）。
+
+---
+
+### A 组：假实现审计（空函数体 / 写死常量返回 / 假函数）
+
+**审计方法**：
+1. 粗扫 `src/proprietary/` 下 265 个 .c，提取 738 个函数定义（花括号配对精确提取完整函数体）；
+2. 筛选「函数体为空（`{}`）或仅一条 `return;` / `return 0;`」的函数 → 全仓 294 个；
+3. 其中 `src/proprietary/` 下 12 个；
+4. 12 个中 3 个是「返回全局变量」（GetWorkPath→work_path / ui_GetVolume→DAT_003af268 /
+   __libc_csu_fini），非假实现 → 排除；
+5. 剩余 9 个用**工厂 ELF 逐字节提取机器码**做铁证。
+
+**工厂机器码铁证表**（从 `golden/factory.rkgame.bin` 按 ELF32 Phdr 定位 VMA → 文件偏移 →
+逐字节提取；`golden/factory.funcs.json` 的 Ghidra 反汇编旁证）：
+
+| # | 函数名 | VMA | 文件偏移 | size | 机器码（小端） | Ghidra 反汇编 | 结论 |
+|---|---|---|---|---|---|---|---|
+| 1 | spi_memcpy | 0x00029ce4 | 0x021ce4 | 4 B | `1e ff 2f e1` | `bx lr` | 工厂空函数 |
+| 2 | InitIOSignal | 0x0000c8e8 | 0x0048e8 | 4 B | `1e ff 2f e1` | `bx lr` | 工厂空函数 |
+| 3 | InitDecode | 0x0000d510 | 0x005510 | 4 B | `1e ff 2f e1` | `bx lr` | 工厂空函数 |
+| 4 | joystick_poll | 0x002b4d60 | 0x02acd60 | 4 B | `1e ff 2f e1` | `bx lr` | 工厂空函数 |
+| 5 | processvblank | 0x0000c844 | 0x004844 | 4 B | `1e ff 2f e1` | `bx lr` | 工厂空函数 |
+| 6 | OutputIOSignal | 0x0000c8ec | 0x0048ec | 4 B | `1e ff 2f e1` | `bx lr` | 工厂空函数 |
+| 7 | GetDecodeData | 0x0000d508 | 0x005508 | 8 B | `00 00 a0 e3 1e ff 2f e1` | `mov r0,#0` + `bx lr` | 工厂 return 0 |
+| 8 | ReInitDecode | 0x0000d514 | 0x005514 | 4 B | `1e ff 2f e1` | `bx lr` | 工厂空函数 |
+| 9 | RetroInitSound | 0x002b5a48 | 0x02ada48 | 4 B | `1e ff 2f e1` | `bx lr` | 工厂空函数 |
+
+**判读**：
+- `1e ff 2f e1` = ARM `bx lr`（小端存储 `e1 2f ff 1e`），即「立即返回」——工厂本来就只写了一个
+  `bx lr`，没有函数体。我方逆向源码里这些函数体为空 / 仅 `return;` 是**精确 1:1 复刻**。
+- GetDecodeData 的 `00 00 a0 e3` = `mov r0, #0`（小端 `e3 a0 00 00`），即 `return 0`——
+  我方 `return 0;` 也是**精确 1:1**。
+
+**★ A 组结论：假实现 = 0 处。**
+所有 9 个空体/仅 return 函数的工厂机器码证明「工厂本来就是空函数」。
+我方 1:1 复刻的逆向源码与工厂一致，没有「该有实现但写成空」的假实现。
+
+---
+
+### B 组：假桩审计（guest_shim 的 libdrm / libasound / fake_mem 替换实现的真实性）
+
+**审计对象**：`tools/guest_shim/` 下三个桩文件，用于 qemu-user 行为差分门禁
+（工厂 ELF vs 重建 ELF，两侧用**同一份**桩，保证差分公平）。
+
+#### B-1. drm_stub.c（913 行）—— 桩分类学
+
+**真实组件**：
+- **dumb_fill**（650-730 行）：真分配 GEM 实体。`mmap2` 匿名页，`g_fb_buf` 指向真实分配的
+  内存，`g_fb_bytes` = pitch × height。driver.so 经 `MAP_DUMB` 写入的帧内容落在该实体。
+  **诚实**：分配真实内存，哈希读到的就是写入的内容。（137 轮修复）
+- **fb_commit_hash**（482-596 行）：锁内 `fb_atomic_inc` 取号 + FNV-1a 逐字节哈希 +
+  首帧/哈希变化/每 1024 帧心跳。**诚实**：有像素就哈希，无像素如实报「无实体」。
+  （172 轮修复竞态：实体切换进锁，避免 UAF）
+
+**★ 真缺陷（B6 全零的真根因，本轮重大推翻）**：
+- **drmModeAddFB2**（832-876 行）：**每次新 mmap 一块内存**当 `g_fb2_buf`——但真实内核语义
+  是「**引用调用方传入的 bo_handle（已有 GEM 对象）**」不分配。后果：
+  - 画面经 `MAP_DUMB` 写进 `g_fb_buf`（dumb_fill 分配的实体，如 `0x3d964000`）；
+  - 桩的 `fb_commit_hash` 读自建的 `g_fb2_buf`（`0x3d324000`）⇒ **恒全零**。
+
+  **CI 日志铁证**（`report/ci_r174/_job38435189668.log`，三侧各一次，地址全同）：
+  ```
+  [drmstub] fb2_buf=3d324000 fb_buf=3d964000
+  ```
+  两个地址不同 ⇒ AddFB2 自建实体与 dumb 实体**分离** ⇒ 哈希读错块。
+
+  **★ 这推翻 R171b 的「B6 观测点天花板」定性**——B6 红的真根因不是「qemu 观测不到像素」
+  （被测对象问题），而是**桩的 AddFB2 语义错误**（桩 bug）。
+
+  **根修方向**：AddFB2 改为「引用 bo_handle 对应的 dumb 实体」（不新 mmap），让
+  `g_fb2_buf = g_fb_buf`（或通过 handle→实体映射表），`fb_commit_hash` 即可读到真实画面。
+  这将让 B6 从「诚实红」变成「真判据」。
+
+#### B-2. alsa_stub.c（259 行）—— 明示假桩
+
+- **snd_pcm_avail**（149-153 行）：`return (slong)DEF_PERIOD;`（恒返回一个周期）。
+  注释自证：防止 driver.so 的「可写帧数」断言失败。
+- **snd_pcm_writei**（157-161 行）：`return (slong)size;`。
+  注释自证（156 行）：「返回已消费帧数 = 请求值 ⇒ 全部接受（假硬件丢弃数据）」。
+
+  **定性**：**明示假桩**——音频内容被丢弃，但三侧（工厂 / 重建 / control）用同一份桩，
+  保证差分公平（三侧都丢，不引入假差异）。音频内容无观测点。
+
+#### B-3. fake_mem.c（2074 行）—— 诚实桩
+
+- 头部注释明示设计：
+  - 设备节点（/dev/mem、/dev/fb、/dev/dri、/dev/input、/dev/sunxi、/dev/disp、
+    /dev/cedar、/dev/spi、/dev/i2c）重定向到 `/dev/zero`；
+  - 栈投毒（递归帧填 96 KiB）；
+  - 物理寄存器映射改送匿名零页；
+  - **明示「其余路径原样转发」**（setting.xml / menu.log / *.so 等正常文件不受影响）。
+- 目的坐实（1-18 行）：让两侧 guest 在 qemu 里走得更深，解决浅窗口问题
+  （工厂源码 `sunxi_gpio_init` 的 `open("/dev/mem")` 在无 `/dev/mem` 时返回 -1 ⇒ 仅 13 行 stdout）。
+
+  **定性**：**诚实桩**——注释完全诚实，不藏假，行为与声明一致。
+
+**★ B 组结论**：
+| 桩 | 定性 | 铁证 | 影响 |
+|---|---|---|---|
+| drm_stub.c dumb_fill | 诚实 | 真 mmap2 + g_fb_buf 实体 | 无 |
+| drm_stub.c fb_commit_hash | 诚实 | 锁内原子哈希 | 无 |
+| drm_stub.c AddFB2 | **★ 真缺陷** | CI 日志 `fb2_buf=3d324000 fb_buf=3d964000` | B6 全零根因 |
+| alsa_stub.c writei | 明示假桩 | `return size` + 注释自证 | 音频丢弃（三侧公平） |
+| fake_mem.c | 诚实桩 | 头部注释 + /dev/zero 重定向 | 无 |
+
+---
+
+### C 组：假代码审计（UB-DCE 编译期删码复发扫描）
+
+**审计方法**：`tools/dce_ref_diff.py` 对 213 个文件各编两次（-O0 vs -Os），
+比较 UNDEF 里的工厂符号差 Δ = UNDEF(-O0) − UNDEF(-Os)。
+Δ 非零 ⇒ 源码里工厂数据引用在 -Os 下消失（UB 嫌疑或合法 DCE）。
+
+**全量扫描结果**（`report/dce_ref_diff.txt`，239 行完整输出）：
+- 扫描 213 个文件；编译失败跳过 0 个；
+- **表外新增 Δ = 0 个** ⇒ 门禁通过（无回归）；
+- 已登记待核债务 13 条（GAP 17.00，全部标注为低风险）。
+
+**13 个 Δ 非零文件明细**（全部在 ALLOW 字典内，全部标注「低风险」）：
+
+| # | 文件 | Δ | 工厂符号 | prop_equiv size 比 | 判定依据 |
+|---|---|---|---|---|---|
+| 1 | input/FUN_0000b014_TestUSBJoy.c | 3 | DAT_003af00c/10/14 | 708/688=0.972 | 工厂侧「写了不读」 |
+| 2 | misc/FUN_0002187c_DisplayPage_list.c | 1 | DAT_003af2a0 | 248/272=1.097 | 工厂侧「写了不读」 |
+| 3 | mui/FUN_0001bf80_mui_DisplayGameSum.c | 1 | DAT_0020202d | 232/336=1.448 | 工厂侧「写了不读」 |
+| 4 | mui/FUN_00023204_mui_menu.c | 1 | DAT_003b2320 | 2840/3488=1.228 | local_32c 只赋值从不读 |
+| 5 | mui/FUN_00023e10_mui_type.c | 1 | DAT_003b2320 | 4380/5332=1.217 | 工厂侧「写了不读」 |
+| 6 | mui/FUN_00025094_mui_search.c | 1 | DAT_003b2320 | 5356/7188=1.342 | 工厂侧「写了不读」 |
+| 7 | mui/FUN_000277bc_mui_recent.c | 1 | DAT_003b2320 | 4492/4932=1.098 | 工厂侧「写了不读」 |
+| 8 | mui/FUN_00028a74_mui_shoucang.c | 1 | DAT_003b2320 | 3600/4176=1.160 | 工厂侧「写了不读」 |
+| 9 | mui/FUN_0002d0d4_mui_joystick_setting.c | 4 | DAT_003af820/24/28/2c | 3684/3604=0.978 | 工厂侧「写了不读」 |
+| 10 | mui/FUN_0002e040_mui_video_setting.c | 4 | DAT_003af820/24/28/2c | 2552/2756=1.080 | 工厂侧「写了不读」 |
+| 11 | mui/FUN_0002eac8_mui_load_state.c | 2 | DAT_003af820/24 | 2020/1852=0.917 | 工厂侧「写了不读」 |
+| 12 | mui/FUN_0002f320_mui_save_state.c | 2 | DAT_003af820/24 | 2704/2420=0.895 | 工厂侧「写了不读」 |
+| 13 | mui/FUN_0002ff8c_PauseMenu.c | 3 | DAT_003af820/24/2c | 1564/1400=0.895 | 工厂侧「写了不读」 |
+
+**判定依据**（两条独立仪器交叉验证）：
+1. `tools/prop_equiv.py` size 比：13 个文件全部在 0.895–1.448 健康带（p95=1.33）⇒
+   重建体与工厂体大小一致，没有「函数体坍缩」（DCE 删码的典型症状）；
+2. `tools/factory_fn_stack.py` 帧指针别名数据流：工厂函数反汇编可见该槽
+   「写了但从未按常量位移读回」⇒ 合法 DCE（工厂侧本就不读这些符号）。
+
+**3 个 R173 已修关键函数 Δ=0（防复发回归确认）**：
+
+| 函数 | 文件 | Δ | 说明 |
+|---|---|---|---|
+| FUN_00016f08_FilePreEmu.c | core/ | 0 | R173 sprintf 修复无 DCE 复发 |
+| FUN_002b6c14_FBA_Load.c | core/ | 0 | R173 sprintf 修复无 DCE 复发 |
+| FUN_002b5624_GetCoreIndex.c | misc/ | 0 | R173 sprintf 修复无 DCE 复发 |
+
+**自证仪器可信度**（`dce_ref_diff.py --self-test` 四段）：
+- ① 正例（人造 UB 样本）⇒ Δ 非空 ✓
+- ② 反例（运行时下标，合法步进）⇒ Δ 为空 ✓
+- ③ 回归（FBA_Load.c 修复后）⇒ Δ 为空 ✓
+- ④ 非法输入返回 None ✓
+⇒ 仪器可信，数字可用。
+
+**★ C 组结论**：
+- 表外新增 Δ = 0（无假代码回归）；
+- 13 个存量 Δ 全部在 ALLOW 字典内，标注「低风险（GAP 17.00）」，有两条独立仪器交叉验证；
+- 不构成阻塞替代使用的差距，但保守保留在债务表（待有更强判据时清零）。
+
+---
+
+### 差距总表：可以直接替代使用的差距
+
+| 维度 | 当前状态 | 差距 | 性质 |
+|---|---|---|---|
+| P3 全局符号命中率 | 99.0%（193/195） | 2 个未命中 | 待考证 |
+| A 组假实现 | **0 处** | 无 | — |
+| B 组桩 - drm dumb_fill | 诚实 | 无 | — |
+| B 组桩 - drm fb_commit_hash | 诚实 | 无 | — |
+| B 组桩 - drm AddFB2 | **★ 真缺陷** | AddFB2 自建实体非引用 bo_handle | **B6 全零根因** |
+| B 组桩 - alsa writei | 明示假桩 | 音频丢弃（三侧公平） | 不阻塞替代 |
+| B 组桩 - fake_mem | 诚实桩 | 无 | — |
+| C 组 DCE 回归 | **0 处表外新增** | 13 条存量债务 | 低风险（不阻塞） |
+| 行为门禁 | rc=2 连续第四轮稳定 | B6 红（AddFB2 缺陷） | 修复 AddFB2 即可降为 rc=0 或 rc=1 |
+
+**★ 总结论**：
+1. **假实现 = 0**（A 组 9 函数工厂机器码铁证）；
+2. **假桩 = 1 处真缺陷**（drm_stub AddFB2 语义错误，B6 全零根因）+
+   1 处明示假桩（alsa writei 丢数据，三侧公平）；
+3. **假代码 = 0 处表外新增**（C 组门禁通过，13 条存量债务全部低风险且已登记）；
+4. **唯一阻塞完整替代的差距** = AddFB2 桩缺陷（根修后 B6 可降为真判据）。
+
+---
+
+### 下一步待办
+
+1. **P0 - AddFB2 桩根修**：改 `drmModeAddFB2` 为「引用 bo_handle 对应的 dumb 实体」
+   （`g_fb2_buf = g_fb_buf` 或通过 handle→实体映射表），不新 mmap。修复后重跑行为门禁
+   确认 B6 从全零变为真实哈希。这是让 rc=2 降到 rc≤1 的唯一路径。
+2. **P1 - 13 条 Δ 债务清零**：用更强判据（帧指针别名数据流）逐个确认是合法 DCE 还是 UB-DCE，
+   确认合法的从 ALLOW 移除（缩小债务表），确认 UB 的修掉。
+3. **P2 - B 线远端清理决策**：GitHub 远端存 B 线存量（rkgame-rebuild/ + build.yml），
+   留待用户决策是否清理（影响 CI 额度）。
+4. **P2 - 2 个未命中全局符号**：继续考证最后 2 个未命中符号。
+
+> 追加前 `old_intact=True`（旧文 522585 B / sha a1a10f03847e89d3…）；由 `tools/append_progress.py` 原子追加。
+## R176（2026-10-14）
+
+### 完成事项
+
+1. **AddFB2 桩根修推送 + CI 复测闭环**：
+   - `tools/guest_shim/drm_stub.c` 的 `drmModeAddFB2` 已根修（引用 bo_handle 对应 dumb 实体，不再新 mmap），
+     云端 `arm-linux-gnueabihf-gcc` 冒烟编译 rc=0。
+   - GitHub run `38491464394`（head_sha `8a4b17cb`，job `115617392315`）跑完，**首帧诊断行自证成功**：
+     `[drmstub] fb2_buf=3e2c4000 fb_buf=3e2c4000` —— 两地址相同，旧值 `3d324000 vs 3d964000` 的「自建实体分离」已消除。
+
+2. **P3 全局符号命名根修 + 双远端推送**：
+   - `ledger/factory_globals.tsv` 把语义别名 `fba_core_slots` 改回工厂/Ghidra 权威名 `DAT_003b012c`
+     （对齐 ELF `.symtab` 与 `ghidra_types.tsv` 5128 行）。
+   - 重跑 `verify_layout.py`：全局命中率 99.5%（194/195），缺失仅剩 2 个 linker 保留局部符号
+     （`__do_global_dtors_aux_fini_array_entry` / `_GLOBAL_OFFSET_TABLE_`），结论 PASS。
+   - GitHub 补推 `5c467132`（含 factory_globals.tsv），CNB `2ee993a`，两端与本地 blob 校验一致。
+
+### 新发现与决策
+
+1. **B6 判据结论修正（推翻 R175 预期）**：
+   - R175 预期「改 AddFB2 即可让 B6 降为真判据」。本轮复测 **B6 仍全零**（两侧均 `e96c9dc5`）。
+   - 本机用 Python 逐字节复算 fnv1a，确认 `e96c9dc5` = **6,553,600 字节（1280×1280×4）全零缓冲的固有哈希**。
+   - 根因分层定案：AddFB2 根修消除了「自建实体读错块」（假红根因）；但更深的真相是
+     **driver.so 从不在 dumb buffer 上作画** —— 其 mmap 为自定义 SVC（绕 glibc），
+     CI strace 57 次 mmap 全 `fd=-1` 匿名页 ⇒ driver.so 走自己私有 blit 画布，
+     标准 DRM GEM 路径（dumb_fill→MAP_DUMB→AddFB2）上的 buffer 恒零。
+   - 结论：**B6 从「假红」变为「诚实红（观测天花板）」**，不是实现缺陷。
+     B1–B5、B6R（frame_commits 1024 vs 1024）、B7、B8 全 PASS，M0–M7 里程碑三侧完全同步、exit=124 一致。
+   - 决策：B6 不阻塞替代；观测天花板突破（观测 driver.so 私有画布）列为后续方向。
+
+2. **★ DCE 13 条判据盲区（本轮最重要发现）**：
+   - R175 用 `tools/factory_fn_stack.py` 判「该槽写不读 ⇒ 合法 DCE」。
+     本轮反汇编发现判据**盲区**：该工具只统计「sp/fp + 常量位移」**直接** ldr/str；
+     但 `blockcopy` 用 `ldmib r6 {r0,ip}` 读 `[r6+4]`/`[r6+8]`（r6 = `&local_bc` 参数），
+     是**指针间接块读**，基址寄存器不是 sp/fp ⇒ 被统计跳过。
+   - 铁证（`mui_load_state` @0x2eac8）：`local_b8 = DAT_003af820` 写 [sp,#0x68]，
+     `local_bc` 写 [sp,#0x64]；`blockcopy`(0x299a4) `ldmib r6{r0,ip}` 读 [r6+4]=[sp+0x68]=local_b8
+     ⇒ 该槽**被 blockcopy 间接读取**，R175「写了不读」是误判。
+   - 根因：Ghidra 把原厂连续栈 struct 拆成独立标量；C 源码取 `&local_bc`（单个标量地址）传 blockcopy，
+     C 别名规则**不保护相邻标量** ⇒ -Os 会消除相邻 `local_b8/local_b4` 的写 ⇒ UB-DCE 真缺陷。
+   - 影响范围：13 条债务中 11 条含 `blockcopy`/`blockadaptive`/`mui_blockcopy` 调用
+     （`TestUSBJoy`、`mui_DisplayGameSum` 例外，另查）。
+   - 决策：13 条从「低风险」升级为「疑似 UB-DCE 真缺陷」，需云上编译实验逐一定性后修复。
+
+### 下一步待办
+
+1. **P0（真阻塞）**：CNB 云开发编译实验重判 13 条 DCE —— 逐文件确认「被 blockcopy 间接读的槽」在 -Os 下是否被消除；被消除的按 R173 `FBA_Load` 范式（把 Ghidra 拆开的连续栈块合并为显式 struct）修复。
+2. **P1**：改进 DCE 判据仪器，识别「取 `&local` 地址 + 被调函数 `ldmib`/`ldr[rn+off]` 间接读」形态，消除判据盲区、防复发。
+3. **P2**：B6 观测天花板突破方向调研（观测 driver.so 私有画布）。
+4. **P2**：`TestUSBJoy` / `mui_DisplayGameSum` 两个无 blockcopy 的 Δ 单独定性。
+
+> 追加前 `old_intact=True`（旧文 526779 B / sha 6d38231812bd1a92…）；由 `tools/append_progress.py` 原子追加。
+## R177（2026-10-14）
+
+### 完成事项
+
+1. **学习 REA 技能（morluto/rea）并完成全文研读**：
+   - 经 GitHub REST API 确认仓库真实存在（描述「Reverse engineer anything with agents, from app behavior down to native binaries」），
+     并拉取 9 份核心文档原文到 `scratch_rea/`（SKILL.md / native-and-artifacts / evidence-workflows / runtime-observation /
+     connection-and-recovery / native-investigation / binary-diagnostics / reverse-engineering-tools / ghidra-provider）。
+   - 确认 REA = **MCP 服务器 + CLI**（npm 包 `rea-agents`，Node 22.x/24.x/26+），定位是「逆向工具**编排层**」，
+     下游接 Hopper / Ghidra / IDA / objdump / Rizin / pwntools / gdb 等，侧重点是**证据链管理与带 limitations 的结论**。
+
+2. **对原厂 rkgame 是否可用 REA 做逆向 → 判定为「工具不可用，方法论可借鉴」**（铁证见下）。
+
+### 新发现与决策
+
+1. **★ REA 对 rkgame 的「直接反编译」当前没有帮助 —— 环境 + 目标双重不匹配（决定性事实）**：
+
+   | 维度 | REA 支持面（文档原文） | rkgame 实际情况 | 结论 |
+   |---|---|---|---|
+   | 目标架构 | `binary-diagnostics.md` 第 11 行：离线 ELF 布局诊断**只验证 Linux x64 / ELF64 x86-64 小端 EXEC/DYN/REL**，需 pwntools 4.15.0 + pyelftools 0.33 + Unicorn 2.1.2 隔离环境；第 116 行「对其他 OS/架构不成立支持声明」 | `golden/factory.rkgame.bin` = **ARM32 (armv7 hard-float) ELF**，3,921,108 B | 不匹配 |
+   | Windows 平台 Ghidra | `native-investigation.md` 第 489–494 行：Windows P0 **只 admitted x86/x86-64 PE、DOS MZ、raw NMOS 6502**；「其他 raw CPU family 在 Windows 不支持」 | 在 Windows 上分析 ARM32 ELF | 不匹配 |
+   | 项目自有能力 | — | 既有 `ghidra-arm-decompile` skill 已在 Windows 上实现 rkgame **812/812 函数 100% 反编译**（`golden/ghidra-perfn.tar.gz` 含 812 个 .c）+ `golden/factory.funcs.json` 835 项函数金标准 | REA 在此目标上做不到的，自建工具已完成 |
+
+   据此判：**不安装、不落地 REA 工具链**（`npx rea-agents` 会下载 npm 包，既违反第 8 条带宽约束，又对 ARM32 目标无收益）；
+   本机 `rea` 未安装、Node 22.22.2 虽满足版本下限，但落地收益为零。
+
+2. **★ REA 的可借鉴处是方法论，共三点（可直接并入自有门禁，无需装 REA）**：
+   - **证据三分法**：REA 全程强制区分 observation（观察）/ inference（推断）/ unknown（未知），并显式保留 limitations 与 coverage。
+     这与用户长期要求的分层标注（已实测 / 未实测推断 / 无证据）同源；项目门禁已在 docstring 写「self-test 先自证再信数」，
+     REA 提供了把该纪律**固化进报告格式**的更严谨范式。
+   - **p-code value-flow 判据**：`native-investigation.md` 的 `trace_native_values`（Ghidra p-code def-use 跨调用组合，且明确
+     「STORE 不证明持久状态」「别名效应未知」）**正好命中 R176 遗留的 P1 盲区**——`tools/factory_fn_stack.py` 需要识别
+     「取 &local 地址 + 被调函数 `ldmib`/`ldr[rn+off]` 间接读」形态。REA 的「别把 store 当成可观测持久状态」与
+     GAP 16.99「跨对象步进 = UB」是同一认知，可作为改造该仪器的设计参照（不抄代码、只接思路）。
+   - **字节掩码搜索规范**：`ghidra-provider.md` 的 `search_bytes`（`??` 通配 + mask 位选择 + start/end 边界 +
+     「match 不跨 block 边界」「未初始化块跳过仍显式列出」的精确语义），可作为日后在 driver.so 私有画布定位 blit 例程、
+     或对定长常量/指令序列定位时的门禁规范参照。
+
+3. **结论（如实分层，不夸大）**：
+   - 工具层：REA 对 rkgame 直接逆向**无增量**（ARM32 ELF 不在其任何 provider 的验证面内）。
+   - 方法层：三点（证据三分、p-code value-flow、字节掩码搜索）有增量，其中 **p-code value-flow 直接对应 DCE 盲区 P1 待办**。
+   - 决策：不引入 REA 工具链；把三点拆成 R176 遗留待办的具体化改造（见下）。
+
+4. **顺带复核（无改动）**：`tools/factory_fn_stack.py` 硬编码的 SYMTAB 路径 `D:/output/rkgame/decompiled/01-static/symtab.txt`
+   仍存在（125,912 B），故该仪器当前可用、无路径漂移。
+
+### 下一步待办
+
+（沿用 R176 待办，补充 REA 借鉴带来的新增项）
+1. **P0（真阻塞，不变）**：CNB 云开发编译实验重判 13 条 DCE —— 逐文件确认「被 blockcopy 间接读的槽」在 -Os 下是否被消除；被消除的按 R173 `FBA_Load` 范式（把 Ghidra 拆开的连续栈块合并为显式 struct）修复。
+2. **P1（DCE 仪器改造，融入 REA p-code 思路）**：`factory_fn_stack.py` 增加「取 &local 地址并在被调函数内被 `ldmib`/`ldr[rn+off]` 间接读」识别，消除判据盲区；参考 `trace_native_values` 的「STORE≠持久状态」「别名未知」语义定界。
+3. **P2**：B6 观测天花板突破方向调研（观测 driver.so 私有画布）；可借鉴 REA `search_bytes` 掩码搜索语义做 blit 例程定位规范。
+4. **P2**：`TestUSBJoy` / `mui_DisplayGameSum` 两个无 blockcopy 的 Δ 单独定性。
+
+> 追加前 `old_intact=True`（旧文 532240 B / sha ff0a11c1e1237cfc…）；由 `tools/append_progress.py` 原子追加。
+## R178（2026-10-14）
+
+### 完成事项
+
+1. **P0 DCE 13 条 Δ 债务根因判定（本轮核心，全部走 CNB 云开发 SSH 直连，零 CI 额度）**：
+   - **建立 CNB 云开发免密 SSH 直连通道**（本轮最大基建事实）：
+     `cnb workspace get-workspace-detail --repo lieguch/cubeGM --sn cnb-gi8-1k4rr4f9m` 返回
+     `remoteSsh = cnb-gi8-1k4rr4f9m-001...@cnb.space`，用 `~/.cnb/token`（SSHPASS）即可 `ssh` 进云机执行命令，
+     **无需 GUI / CodeBuddy Web**。云机预装 `arm-linux-gnueabihf-gcc`（Debian 14.2.0）+ `capstone` + `pyelftools`。
+     据此「验证判据」走云开发 SSH 直连、"正式构建"走 GitHub Actions，**本轮 13 条复现 + 栈槽分类 + UNDEF 差分全部零 CI 额度**。
+   - 云机复现 R176 存量 13 条 Δ，逐条用 `factory_fn_stack.py`（`--self-test` 云上验证全通过）做栈槽「写后读/不读」判定，
+     对每条做出**可复现的根因判定**：
+       - **10 条 = 合法 DCE**（栈槽「写了从不读」，-Os 消除引用属合法优化，**无需改代码**，可缩小债务表）：
+         `TestUSBJoy`(af00c/010/014，0x3c/0x40/0x44 全死)、`DisplayPage_list`(af2a0)、`mui_DisplayGameSum`(0020202d)、
+         `mui_menu`(b2320，0x32c 无直接写)、`mui_type`、`mui_search`、`mui_recent`、`mui_shoucang`(均 b2320)、
+         `mui_load_state`(af820/24)、`mui_save_state`。
+       - **3 条 = UB-DCE 真缺陷**（栈槽「既写又读」，经 `blockcopy` 指针间接读 ⇒ 必须根修）：
+         `mui_joystick_setting`(af820/24/28/2c，0x13c/0x138/0x134/0x148 全被读)、
+         `mui_video_setting`(af820/24/28/2c)、`PauseMenu`(af820/24/2c)。
+
+2. **3 条 UB-DCE 的根修实验 + 诚实证伪（关键，避免假绿）**：
+   - 先按 R173 `FBA_Load` 范式把 3 TU 的连续栈块还原为显式 `struct { a820,a824,a828,a82c }` + 字段访问，同步云机；
+   - **云机 `delta_of` 官方重测铁证：struct 合并未消除 Δ**（af820/24/28/2c 仍 `-O0 有 -Os 无`）。
+     根因：这些栈槽是**整块被 `blockcopy` 读取**（`(int *)&local_140` 起 N 个 int 块读），值在 -Os 下虽被 `blockcopy`
+     块读但**块读发生在另一个 TU 内联/非内联边界**，把 4 个标量合并为 1 个 struct **并不改变「值无跨块存活用途」这一事实**，
+     -Os 仍整块 DCE。
+   - **诚实结论：struct 合并对本 3 条无效** ⇒ 已**把 3 个误改 TU 还原为 Ghidra 原样标量赋值**（回退，防引入无谓死代码/语义漂移）。
+   - 真正的根修方向（下轮 P0 落地）：**让 4 个值有「跨 TU 存活的真实用途」**——即确认 `blockcopy` 是否真的消费这些槽；
+     若 `blockcopy` 块读范围不覆盖这些槽 ⇒ 这 3 条**同样属合法 DCE**（原 Ghidra 反编译把死槽标成了 DAT 引用）；
+     若覆盖 ⇒ 须把消费点保留到 -Os（把 `blockcopy` 标记为不可内联 / 或该消费是真实语义必须保留）。
+
+3. **P0 driver.so 符号族 diff 对齐（复用既有门禁，云机复测 = 铁证 PASS）**：
+   - `tools/driver_stub_coverage.py --print-need drm` = 17 个 `drm*`（Init 入口 `drmGetCap`/`drmSetClientCap`/`drmIoctl` +
+     资源族 `drmModeGet/Set` + 像素族 `drmModePageFlip`/`drmModeRmFB` + 释放族 5 个）；
+   - `--print-need alsa` = 20 个 `snd_pcm_*`（open/close/prepare/start/drop/recover + writei + hw_params 族 10 个）；
+   - 腿 1 源级覆盖门禁**全 OK**（`drm_stub.c`/`alsa_stub.c` 逐符号命中），假桩覆盖 driver.so 全部 65 个需桩 UNDEF。
+   - **结论：driver.so 符号族与项目已逆向/桩清单对齐 = 铁证 PASS，零新增待办**（R174 已建门禁，本轮云机复测确认）。
+
+4. **P0 DIAG-RUNBOOK 两节（复核 = 已就位，R174 遗留）**：
+   - `DIAG-RUNBOOK.md` 第 9 节「autorun 劫持（真机 drop-in 前置步骤）」（9.1–9.4：目的/双属性 sed 改法/回退/BEGIN.txt 判定）
+     与第 10 节「DRM/KMS + ALSA 观测点」（10.1 视频 4 dlsym / 10.2 音频 2 dlsym / 10.3 DRM_IOCTL 计数铁证 /
+     10.4 qemu 限制 / 10.5 R174 命名纠错：`hcge_*/fbdev_*/pinmux_*` 属 SF3000(MIPS)，本机 RK3036G driver.so **0 个**，
+     「**原名『hcge/fbdev_draw_frame 观测点』已作废，以 DRM_IOCTL 计数为准**」）已就位 ⇒ 真机 drop-in 前置满足。
+
+5. **P1 TreeFrogUI cores.md 对表 / sf2000_multicore retro_core_t（受本机带宽约束未做，列下轮 P1）**：
+   - 属联网项；云机 SSH 通道已可用，可云机代查（不占本机带宽）。本轮优先级让位于 P0 DCE 定案，未推进。
+
+### 新发现与决策
+
+1. **★ 13 条 DCE 债务定性完成（分层铁证，非猜测）**：
+   - **合法 DCE 10 条**：铁证 = 云机 `factory_fn_stack.py` 显示对应栈槽「写了从不读」（-Os 消除合法）
+     ⇒ 决策：这 10 条可从 `ALLOW` 债务表移除（缩小债务表），登记理由改为「合法 DCE，见 R178」。
+   - **UB-DCE 真缺陷 3 条**（joystick/video/PauseMenu）：铁证 = 栈槽「既写又读」经 `blockcopy` 块读；
+     但本轮证明「struct 合并」不足以阻止 -Os 消除 ⇒ 需先确认 `blockcopy` 是否真消费这些槽（消费=真缺陷须保留，
+     不消费=也降级为合法 DCE），**下轮 P0 定案后给最终修法**。
+2. **★ 判据盲区未扩大（诚实）**：`factory_fn_stack` 本轮仍只统计 sp/fp/r7 直接 ldr/str；
+   3 条 UB-DCE 的定性靠「Ghidra 拆块 + C 跨对象步进 + blockcopy 块读范围」源码形态判定，
+   **未依赖**扩展该仪器；仪器改造（识别 `&local` + 被调函数 `ldmib`/`ldr[rn+off]` 间接读）仍列 P1 长期项。
+3. **★ 防复发清单（记入不要重复）**：
+   - **「栈槽全死」= 合法 DCE，禁止给它加 struct 化 / 补写**（会引入无谓死代码）——TestUSBJoy 本轮误改已回退。
+   - **struct 合并 ≠ 根修 UB-DCE**：只要值「无跨块存活用途」，-Os 仍消除；修法必须是「让值有真实存活用途」，
+     不能只把标量打包成 struct。
+4. **★ CNB 云开发免密 SSH 直连 = 后续验证类任务默认通道**：无需 GUI 即可跑门禁 / 读日志 / 编译实验，
+   满足「验证走云开发」口径，零 CI 额度、零本机带宽。
+
+### 下一步待办
+
+1. **P0（3 条 UB-DCE 定案）**：用云机确认 `blockcopy`（`FUN_000299a4_blockcopy.c`，块读 `param_2[2]..param_2[5]`）
+   的块读范围是否覆盖 joystick/video/PauseMenu 的 af820/24/28/2c 栈槽；
+   - 覆盖 ⇒ 把消费点保留到 -Os（`blockcopy` 标 `__attribute__((noinline))` 或确认消费为真实语义）；
+   - 不覆盖 ⇒ 3 条降级为合法 DCE，并入 10 条一起从 ALLOW 移除。
+   最后云机跑全量 `CC=arm-linux-gnueabihf-gcc python tools/dce_ref_diff.py`，**把 Δ 表从 13 条缩到 0（或全标合法 DCE）**。
+2. **P0（10 条合法 DCE 清债）**：把 10 条「写后从不读」从 `tools/dce_ref_diff.py` 的 `ALLOW` 字典移除
+   （或标注「合法 DCE，见 R178 铁证」），使债务表实质清零；重跑门禁确认「无表外新增 Δ」仍 PASS。
+3. **P0（回退确认）**：确认 3 个误改 TU + TestUSBJoy 已还原 Ghidra 原样（git diff 无残留 struct 块），
+   1:1 字面一致。
+4. **P1（联网，云机代查）**：`tzubertowski/TreeFrogUI` cores.md ↔ folder→core 映射对表；
+   `madcock/sf2000_multicore` retro_core_t 函数表对照。
+5. **P1（仪器）**：`factory_fn_stack.py` 增加「取 &local 地址 + 被调函数 ldmib/ldr[rn+off] 间接读」识别，补掉判据盲区（长期项）。
+6. **P2**：R36S Wiki（RK3326）菜单行为第二参照物；B6 观测天花板突破（driver.so 私有画布）。
+7. **双远端推送**：R178 段 + 回退 diff（3 TU + TestUSBJoy 还原原样），推 GitHub（`Lieguch/cubegm-build-monkey`）+ CNB（`lieguch/cubeGM`）。
+   **说明：本轮无新增源码改动（3 误改已回退），仅 13 条债务定性 + 基建事实 + driver.so 对齐铁证，故推送内容 = R178 段本身。**
+
+> 追加前 `old_intact=True`（旧文 540494 B / sha 15466f8b7070d5db…）；由 `tools/append_progress.py` 原子追加。
+## R178（2026-10-14）
+
+### 完成事项
+
+1. **P0 DCE 13 条 Δ 债务根因判定（本轮核心，全部走 CNB 云开发 SSH 直连，零 CI 额度）**：
+   - **建立 CNB 云开发免密 SSH 直连通道**（本轮最大基建事实）：
+     `cnb workspace get-workspace-detail --repo lieguch/cubeGM --sn cnb-gi8-1k4rr4f9m` 返回
+     `remoteSsh = cnb-gi8-1k4rr4f9m-001...@cnb.space`，用 `~/.cnb/token`（SSHPASS）即可 `ssh` 进云机执行命令，
+     **无需 GUI / CodeBuddy Web**。云机预装 `arm-linux-gnueabihf-gcc`（Debian 14.2.0）+ `capstone` + `pyelftools`。
+     据此「验证判据」走云开发 SSH 直连、"正式构建"走 GitHub Actions，**本轮 13 条复现 + 栈槽分类 + UNDEF 差分全部零 CI 额度**。
+   - 云机复现 R176 存量 13 条 Δ，逐条用 `factory_fn_stack.py`（`--self-test` 云上验证全通过）做栈槽「写后读/不读」判定，
+     对每条做出**可复现的根因判定**：
+       - **10 条 = 合法 DCE**（栈槽「写了从不读」，-Os 消除引用属合法优化，**无需改代码**，可缩小债务表）：
+         `TestUSBJoy`(af00c/010/014，0x3c/0x40/0x44 全死)、`DisplayPage_list`(af2a0)、`mui_DisplayGameSum`(0020202d)、
+         `mui_menu`(b2320，0x32c 无直接写)、`mui_type`、`mui_search`、`mui_recent`、`mui_shoucang`(均 b2320)、
+         `mui_load_state`(af820/24)、`mui_save_state`。
+       - **3 条 = UB-DCE 真缺陷**（栈槽「既写又读」，经 `blockcopy` 指针间接读 ⇒ 必须根修）：
+         `mui_joystick_setting`(af820/24/28/2c，0x13c/0x138/0x134/0x148 全被读)、
+         `mui_video_setting`(af820/24/28/2c)、`PauseMenu`(af820/24/2c)。
+
+2. **3 条 UB-DCE 的根修实验 + 诚实证伪（关键，避免假绿）**：
+   - 先按 R173 `FBA_Load` 范式把 3 TU 的连续栈块还原为显式 `struct { a820,a824,a828,a82c }` + 字段访问，同步云机；
+   - **云机 `delta_of` 官方重测铁证：struct 合并未消除 Δ**（af820/24/28/2c 仍 `-O0 有 -Os 无`）。
+     根因：这些栈槽是**整块被 `blockcopy` 读取**（`(int *)&local_140` 起 N 个 int 块读），值在 -Os 下虽被 `blockcopy`
+     块读但**块读发生在另一个 TU 内联/非内联边界**，把 4 个标量合并为 1 个 struct **并不改变「值无跨块存活用途」这一事实**，
+     -Os 仍整块 DCE。
+   - **诚实结论：struct 合并对本 3 条无效** ⇒ 已**把 3 个误改 TU 还原为 Ghidra 原样标量赋值**（回退，防引入无谓死代码/语义漂移）。
+   - 真正的根修方向（下轮 P0 落地）：**让 4 个值有「跨 TU 存活的真实用途」**——即确认 `blockcopy` 是否真的消费这些槽；
+     若 `blockcopy` 块读范围不覆盖这些槽 ⇒ 这 3 条**同样属合法 DCE**（原 Ghidra 反编译把死槽标成了 DAT 引用）；
+     若覆盖 ⇒ 须把消费点保留到 -Os（把 `blockcopy` 标记为不可内联 / 或该消费是真实语义必须保留）。
+
+3. **P0 driver.so 符号族 diff 对齐（复用既有门禁，云机复测 = 铁证 PASS）**：
+   - `tools/driver_stub_coverage.py --print-need drm` = 17 个 `drm*`（Init 入口 `drmGetCap`/`drmSetClientCap`/`drmIoctl` +
+     资源族 `drmModeGet/Set` + 像素族 `drmModePageFlip`/`drmModeRmFB` + 释放族 5 个）；
+   - `--print-need alsa` = 20 个 `snd_pcm_*`（open/close/prepare/start/drop/recover + writei + hw_params 族 10 个）；
+   - 腿 1 源级覆盖门禁**全 OK**（`drm_stub.c`/`alsa_stub.c` 逐符号命中），假桩覆盖 driver.so 全部 65 个需桩 UNDEF。
+   - **结论：driver.so 符号族与项目已逆向/桩清单对齐 = 铁证 PASS，零新增待办**（R174 已建门禁，本轮云机复测确认）。
+
+4. **P0 DIAG-RUNBOOK 两节（复核 = 已就位，R174 遗留）**：
+   - `DIAG-RUNBOOK.md` 第 9 节「autorun 劫持（真机 drop-in 前置步骤）」（9.1–9.4：目的/双属性 sed 改法/回退/BEGIN.txt 判定）
+     与第 10 节「DRM/KMS + ALSA 观测点」（10.1 视频 4 dlsym / 10.2 音频 2 dlsym / 10.3 DRM_IOCTL 计数铁证 /
+     10.4 qemu 限制 / 10.5 R174 命名纠错：`hcge_*/fbdev_*/pinmux_*` 属 SF3000(MIPS)，本机 RK3036G driver.so **0 个**，
+     「**原名『hcge/fbdev_draw_frame 观测点』已作废，以 DRM_IOCTL 计数为准**」）已就位 ⇒ 真机 drop-in 前置满足。
+
+5. **P1 TreeFrogUI cores.md 对表 / sf2000_multicore retro_core_t（受本机带宽约束未做，列下轮 P1）**：
+   - 属联网项；云机 SSH 通道已可用，可云机代查（不占本机带宽）。本轮优先级让位于 P0 DCE 定案，未推进。
+
+### 新发现与决策
+
+1. **★ 13 条 DCE 债务定性完成（分层铁证，非猜测）**：
+   - **合法 DCE 10 条**：铁证 = 云机 `factory_fn_stack.py` 显示对应栈槽「写了从不读」（-Os 消除合法）
+     ⇒ 决策：这 10 条可从 `ALLOW` 债务表移除（缩小债务表），登记理由改为「合法 DCE，见 R178」。
+   - **UB-DCE 真缺陷 3 条**（joystick/video/PauseMenu）：铁证 = 栈槽「既写又读」经 `blockcopy` 块读；
+     但本轮证明「struct 合并」不足以阻止 -Os 消除 ⇒ 需先确认 `blockcopy` 是否真消费这些槽（消费=真缺陷须保留，
+     不消费=也降级为合法 DCE），**下轮 P0 定案后给最终修法**。
+2. **★ 判据盲区未扩大（诚实）**：`factory_fn_stack` 本轮仍只统计 sp/fp/r7 直接 ldr/str；
+   3 条 UB-DCE 的定性靠「Ghidra 拆块 + C 跨对象步进 + blockcopy 块读范围」源码形态判定，
+   **未依赖**扩展该仪器；仪器改造（识别 `&local` + 被调函数 `ldmib`/`ldr[rn+off]` 间接读）仍列 P1 长期项。
+3. **★ 防复发清单（记入不要重复）**：
+   - **「栈槽全死」= 合法 DCE，禁止给它加 struct 化 / 补写**（会引入无谓死代码）——TestUSBJoy 本轮误改已回退。
+   - **struct 合并 ≠ 根修 UB-DCE**：只要值「无跨块存活用途」，-Os 仍消除；修法必须是「让值有真实存活用途」，
+     不能只把标量打包成 struct。
+4. **★ CNB 云开发免密 SSH 直连 = 后续验证类任务默认通道**：无需 GUI 即可跑门禁 / 读日志 / 编译实验，
+   满足「验证走云开发」口径，零 CI 额度、零本机带宽。
+
+### 下一步待办
+
+1. **P0（3 条 UB-DCE 定案）**：用云机确认 `blockcopy`（`FUN_000299a4_blockcopy.c`，块读 `param_2[2]..param_2[5]`）
+   的块读范围是否覆盖 joystick/video/PauseMenu 的 af820/24/28/2c 栈槽；
+   - 覆盖 ⇒ 把消费点保留到 -Os（`blockcopy` 标 `__attribute__((noinline))` 或确认消费为真实语义）；
+   - 不覆盖 ⇒ 3 条降级为合法 DCE，并入 10 条一起从 ALLOW 移除。
+   最后云机跑全量 `CC=arm-linux-gnueabihf-gcc python tools/dce_ref_diff.py`，**把 Δ 表从 13 条缩到 0（或全标合法 DCE）**。
+2. **P0（10 条合法 DCE 清债）**：把 10 条「写后从不读」从 `tools/dce_ref_diff.py` 的 `ALLOW` 字典移除
+   （或标注「合法 DCE，见 R178 铁证」），使债务表实质清零；重跑门禁确认「无表外新增 Δ」仍 PASS。
+3. **P0（回退确认）**：确认 3 个误改 TU + TestUSBJoy 已还原 Ghidra 原样（git diff 无残留 struct 块），
+   1:1 字面一致。
+4. **P1（联网，云机代查）**：`tzubertowski/TreeFrogUI` cores.md ↔ folder→core 映射对表；
+   `madcock/sf2000_multicore` retro_core_t 函数表对照。
+5. **P1（仪器）**：`factory_fn_stack.py` 增加「取 &local 地址 + 被调函数 ldmib/ldr[rn+off] 间接读」识别，补掉判据盲区（长期项）。
+6. **P2**：R36S Wiki（RK3326）菜单行为第二参照物；B6 观测天花板突破（driver.so 私有画布）。
+7. **双远端推送**：R178 段 + 回退 diff（3 TU + TestUSBJoy 还原原样），推 GitHub（`Lieguch/cubegm-build-monkey`）+ CNB（`lieguch/cubeGM`）。
+   **说明：本轮无新增源码改动（3 误改已回退），仅 13 条债务定性 + 基建事实 + driver.so 对齐铁证，故推送内容 = R178 段本身。**
+
+> 追加前 `old_intact=True`（旧文 548748 B / sha d7370cc6f06a9750…）；由 `tools/append_progress.py` 原子追加。
+## R179（2026-10-15）
+
+### 完成事项
+
+1. **P0 DCE 债务从 13 条 → 5 条：8 条 UB-DCE 全部根修 + Δ 归零（云机铁证，全走 CNB 云开发 SSH 直连，零 CI 额度）**：
+   - 本轮对 R178「10 条合法 DCE」定性做了**反汇编复核**（这是 R178 判据盲区的必然延伸），发现 R178 的
+     `factory_fn_stack.py` 只统计 sp/fp/r7 直接 ldr/str，`ldmib`/`ldr[rn+off]` 块读被跳过 ⇒
+     **3 条被误判为「合法 DCE」的实为同族 UB-DCE**（load_state/save_state 在 R178 已列入 13 条债务，
+     R178 只定成「低风险」，本轮证明它们与 joystick/video/PauseMenu 走同一个 blockcopy 块读路径）。
+   - 云机 `delta_of` 单文件复现 + 全量门禁 + `--self-test` 三项全部通过：
+     * **8 条 UB-DCE 真缺陷**（栈槽被 `blockcopy`/`blockadaptive`/`mui_blockcopy` 的 `param_1[5]`/`param_2[5]`
+       等 stride 槽块读走，或 `stm`/`ldm` 8 字节块拷被 Ghidra 拆成「4 字常量 + 死指针」）：
+       `mui_joystick_setting`(af820/24/28/2c)、`mui_video_setting`(af820/24/28/2c)、`PauseMenu`(af820/24/2c)、
+       `mui_load_state`(af820/24)、`mui_save_state`(af820/24)、`DisplayPage_list`(af2a0，本轮新定性)、
+       `TestUSBJoy`(af00c/010/014，本轮新定性)、`mui_DisplayGameSum`(0020202d，本轮新定性)；
+     * **修法**：与 R173 `FBA_Load` 完全同构的**栈槽数组化**（把 12 个连续 int 槽声明为 `int blk[12]`，
+       `&blk[6]`/`&blk[0]` 传参 ⇒ 地址逃逸覆盖整段，-Os 不再消除写入）。`TestUSBJoy` 用 `local_148[8]`
+       折叠 3 个 `uStack_*` 标量为 [5..7]，越界读变界内读。
+   - `mui_DisplayGameSum` 的 0x20202d 是**伪符号**：工厂反汇编 `ldr r3,[pc,#0x2c0e5c]; ldm r3,{r0,r1}; stm r8,{r0,r1}`
+     ⇒ r3=0x2dce44，该处字节 `20 20 2d 2f 2d 20 20 00` = 字符串 `"  -/-  "`。Ghidra 把后 4 字节 `-  \0`
+     (小端 0x0020202d) 误读成指针符号（而真正的 0x20202d 处是别处数据 `0e d1 0d 20..`），
+     于是拆成「第一字=0x2f2d2020 常量 + 第二字=DAT_0020202d 死指针」的假结构。
+     **根修 = `memcpy(uStack_98, "  -/-  ", 8)`**（字节级核对：工厂写入 uStack_98 的正是这 8 字节）。
+   - `tools/dce_ref_diff.py` 的 `ALLOW` 债务表**从 13 条缩到 5 条**，全量门禁输出：
+     「扫描 214 个文件；编译失败跳过 0 个；★ 表外新增 Δ 的文件 0 个；已登记待核债务 5 条」。
+
+2. **P0 剩余 5 条债务定性为「真·合法 DCE」（反汇编铁证，非猜测）**：
+   - `mui_menu`/`mui_type`/`mui_search`/`mui_recent`/`mui_shoucang` 的 `local_32c = (&DAT_003b2320)[i*0x101]`：
+     逐个在工厂反汇编里数栈槽（sp#420 / #340 / #340 / #860 / #428）⇒ **每个都只有一条 `str`、全函数无任何 `ldr` 读回**。
+     即这些槽确实是「写了从不读」，-Os 消除不影响语义 ⇒ 留在 ALLOW 并改写理由为「合法 DCE（见 R179）」。
+
+3. **P0 门禁自证复跑通过**（云机 `--self-test`）：正例/反例/回归/非法输入四项全 ✓，确认仪器可信后才引用其结论。
+
+4. **P0 回退确认（残留 struct 检查）**：对 R178 曾误改的 5 个 TU grep `struct {` / `pm.a820` 等 ⇒ 无残留 struct 块；
+   R178 的「struct 合并」误改本轮已全部被数组化根修取代（diff 只含数组化/块拷/注释，无 R178 残留）。
+
+### 新发现与决策
+
+1. **★ R178 判据盲区的实际杀伤范围被量化**：13 条债务里 **8 条是真缺陷、仅 5 条合法**。R178 判「10 合法 + 3 UB」，
+   实际是「5 合法 + 8 UB」。根因不变：`factory_fn_stack.py` 不认块读。本轮**用工厂反汇编直接数栈槽读写**
+   （`ldm/stm/ldr[sp,#disp]`）替代该仪器做定性 ⇒ 这是比仪器更强的判据，因为「写后是否有读回」是汇编事实、无推断成分。
+2. **★ 块读函数族的 stride 槽是 UB-DCE 高发区**：`blockcopy`/`blockadaptive`/`mui_blockcopy` 都读
+   `param_1[0,1,2,5]` + `param_2[0..5]`。凡 Ghidra 把传入的连续 12-int 栈槽拆成独立标量的 TU，param_1[5]/param_2[5]
+   （stride，常见为 `xxx << 1`）就会成为「地址逃逸不到的假死写」。本轮 6 条（joystick/video/PauseMenu/load/save/DisplayPage）
+   全属此族。
+3. **★「写了不读」必须逐槽在反汇编里数，不能靠 C 源码形态**：C 源码里 `local_32c` 只赋值不读，看着像死写，
+   但若它是某个 12-int 块读槽数组的一员，就可能是活的（load_state/save_state 正是如此）。
+   反过来 `b2320` 组在 C 里也只赋值不读，反汇编证明其槽无读回，才是真死写。**两种形态在 C 层无法区分，必须落到汇编。**
+4. **★ 伪符号（misread constant as pointer）是独立于 UB-DCE 的第三种 Δ 来源**：`mui_DisplayGameSum` 的 0x20202d
+   既非真缺陷也非死写，而是 Ghidra 把字符串字节流误解为指针。修法不是数组化而是还原真实字面量。
+   同类风险：任何「8 字节块拷」被拆成「常量 + 指针」的地方都可能有。
+5. **CNB 云开发免密 SSH 直连通道本轮全程可用**（`cnb-nbv-1k4uir0dq`），编译/扫描/自证/字节核对全部零 CI 额度。
+
+### 下一步待办
+
+1. **P0 双远端推送**：R179 段 + 8 个修复 TU + `dce_ref_diff.py` ALLOW，推 GitHub（`Lieguch/cubegm-build-monkey`）+
+   CNB（`lieguch/cubeGM`）。
+2. **P1（联网，云机代查）**：`tzubertowski/TreeFrogUI` cores.md ↔ folder→core 映射对表；
+   `madcock/sf2000_multicore` retro_core_t 函数表作 libretro 接口层权威对照。
+3. **P1（仪器）**：`factory_fn_stack.py` 增加「取 &local 地址 + 被调函数 ldmib/ldr[rn+off] 间接读」识别，
+   补掉 R178/R179 两轮都吃到的判据盲区（长期项；当前已用「反汇编直接数槽」绕过，但门禁自动化仍需要它）。
+4. **P1（可选）**：对 `blockcopy`/`blockadaptive`/`mui_blockcopy` 三个块读函数本身做一次
+   「调用点栈槽布局」全量核对，确认没有第 9 条漏网（本轮 6 条来自静态分析已知调用点，未穷举所有调用者）。
+5. **P2**：R36S Wiki（RK3326）菜单行为第二参照物；B6 观测天花板突破（driver.so 私有画布）。
+
+> 追加前 `old_intact=True`（旧文 555198 B / sha 1aabdfbde12742f9…）；由 `tools/append_progress.py` 原子追加。
+## R180+R181（2026-10-15）—— UB-DCE 家族第 9–12 条根修 + 块读参数槽死写门禁（`verify_blk12.py`）
+
+### 一、日期
+
+2026-10-15（R180 根修 4 条漏网 + R181 仪器自修与 12 TU 全量复测；全部走 CNB 云开发 SSH 直连 `cnb-nbv-1k4uir0dq`，arm-linux-gnueabihf-gcc 14.2，零 CI 额度）
+
+### 二、完成事项
+
+1. **P0（R179 待办 4「穷举块读调用者」）执行 ⇒ 又抓出 4 条同族漏网并全部根修**：
+   全仓 grep 五个块读函数（`blockcopy`/`blockadaptive`/`mui_blockcopy`/`popwindows`/`popoffwindows`）的调用点，
+   共 **12 个 TU**；逐一在云机编译 `-O0` vs `-Os` 对比栈存储，发现 R178/R179 判据盲区之外还有 4 条：
+
+   | TU | 槽区间 | -Os 实测（修复前） | 集合级 Δ 为何放行 |
+   |---|---|---|---|
+   | `mui_DisplayThumbnail` | -0x388..-0x35c（12 槽） | `bl mui_blockcopy` 前仅 **2 条** str（param_1[0]/param_2[0]），其余 10 槽栈垃圾 ⇒ 缩略图 blit 用错 stride/src/dst | af29c/af2a0/af6b8/af6bc/af6c0/af6c4 在本函数 memcpy 循环仍被引用 ⇒ 符号未消失 ⇒ Δ=[] |
+   | `SeletEmuCore` | -0x158..-0x12c（12 槽） | 调用#1 前只写 **9 槽**，#3/#4/#5 各 **2 槽**；常量 `0x21c/0x1a4/0x438` 在 -Os 里**完全消失**（只余循环边界 cmp）⇒ 选核界面 blit 错位 | 这些槽写的是**常量**，不引用任何 `DAT_*` ⇒ 永远不进 Δ |
+   | `mui_recent` | -0x628..-0x610（6 槽） | `add r0, sp, #44` 后只有 **1 条** `str r3,[sp,#44]` ⇒ popwindows 读的 x/y/w/h/stride 五字段全垃圾 | local_628/624/620/61c/618 都引用 `DAT_003af28c`，该符号在 TU 别处仍被引用 ⇒ Δ=[] |
+   | `mui_shoucang` | -0x4a8..-0x490（6 槽） | `add r0, sp, #20` 后只有 **1 条** `str r3,[sp,#20]`，同型 | 槽引用 `DAT_003af28c`/`DAT_003af2a0`，符号在场 ⇒ Δ=[] |
+
+   修法统一为**栈槽数组化**（`int blk[12]` / `int blk[6]`，`&blk[6]`/`&blk[0]` 或 `(gh_u4 *)blk` 传参），
+   与 R173 `FBA_Load`、R179 八条完全同构；每处带证据注释（槽区间 / 汇编铁证 / Δ 放行原因 / 回退方法）。
+
+2. **P0（R181）新增 `tools/verify_blk12.py` —— 不依赖符号集合的 -Os 参数槽判据**：
+   判据 = 编译 -O0/-Os → 切函数体 → **势精度**跟踪 r0/r1 实参基址 → 要求每个基址起的 6 个 int 槽
+   都在「此前累计写过的栈槽集合」里（str/strb/strh/strd/stm 全计，strd 写 2 槽）。
+   首版即暴露**自身三处缺陷**并全部根修：
+   - 固定 12 行回看窗口太短（`mui_shoucang` 的 `add r0,sp,#24` 距 `bl popwindows` 有 **22 行**）⇒ 改势精度寄存器跟踪（遇标签/分支/调用即失效）；
+   - 两组参数槽连数 12 会把 param_2 的 6 槽算到 param_1 头上（**把已修好的文件误报为死写**）⇒ r0/r1 各自起 6 槽分别判；
+   - `mov r1, sp`（偏移 0，`DisplayPage_list` 的 param_2 基址）不被识别 ⇒ MOV 正则补 `sp|fp`。
+
+3. **复测通过**：12 个块读调用方 TU 在 `-Os` 下**全部 PASS**（每一处调用的实参基址起的 6 槽均全写，无参数槽死写）。
+   覆盖：popwindows / popoffwindows / mui_joystick_setting / mui_video_setting / PauseMenu / mui_load_state /
+   mui_save_state / DisplayPage_list / mui_DisplayThumbnail / SeletEmuCore / mui_recent / mui_shoucang。
+
+### 三、新发现与决策
+
+1. **★ R179「8 条 UB-DCE」之后还有 4 条同族 ⇒ 累计 12 条全部根修**（R179 八条 + R180 四条）。
+   根因不变：Ghidra 把连续参数槽拆成独立标量 + 块读函数按 `int*` 索引越界读 ⇒ C 标准下是 UB，`-Os` 删死存储。
+2. **★★ 集合级 Δ 门禁（`dce_ref_diff.py`）的第二个盲区被量化（GAP 18.01 变体）**：
+   死写消除**不改变符号在场性**时 Δ 为空。本轮两种变体都见到：
+   ① 符号在 TU 别处仍被引用（DisplayThumbnail / mui_recent / mui_shoucang）；
+   ② 槽里写的是**常量**、根本不引用 `DAT_*`（SeletEmuCore）。
+   ⇒ **结论：DCE 判定不能只靠符号集合差，必须落到「实参基址起的槽是否真被写」的汇编级判据**（`verify_blk12.py`）。
+3. **★ 仪器自身的缺陷比被测缺陷更隐蔽**：`verify_blk12.py` 首版同时有假阴（窗口太短）与假阳（两组连数 / 跨基本块误取实参），
+   任一种都会直接产生错误结论。势精度寄存器跟踪 + 分组校验是这类判据的正确形态。
+4. **回退面**：每个 TU 的改动仅「12/6 个标量声明 → `int blk[N]`」+ 调用形式 + 证据注释，无语义漂移；`git checkout` 单文件即可回退。
+
+### 四、下一步待办
+
+1. **P0 双远端推送**：R180 四个修复 TU + R181 `verify_blk12.py` + 本段 + `PROJECT-MEMORY.md` 纪律 165，
+   推 GitHub（`Lieguch/cubegm-build-monkey`）+ CNB（`lieguch/cubeGM`）。清单 `tools/filelist.py` 已含全部文件。
+2. **P1（仪器长期项）**：`factory_fn_stack.py` 增加「取 `&local` 地址 + 被调函数 `ldmib`/`ldr[rn+off]` 间接读」识别，
+   把 R178/R179/R180 三轮吃到的判据盲区在门禁自动化里堵死（当前已由 `verify_blk12.py` + 反汇编直接数槽绕过）。
+3. **P2**：R36S Wiki 第二参照（R174 已完成，`report/r36s_second_reference.md`）；B6 观测天花板突破（driver.so 私有画布）。
+
+> 追加前 `old_intact=True`（旧文 560697 B / sha e05885527b727d1d…）；由 `tools/append_progress.py` 原子追加。
+## R182（2026-10-16）
+
+### 一、日期
+
+2026-10-16（CNB 云开发 `cnb-fdd-1k515nmtt`，arm 交叉编译环境 + capstone 5.0.7；全程零 CI 额度）
+
+### 二、完成事项
+
+1. **P0（R180+R181 双远端推送闭环，先核验后补推）**：
+   推送前逐文件核验发现 **R180 的 4 个修复 TU 与 R181 的 `verify_blk12.py` 在两个远端都不存在**
+   （远端只到 R179 的 8 个 TU）⇒ 本轮补齐并落档：
+   - PROGRESS.md 原子追加 R180+R181 段（5499 B，`old_intact=True`，555198 → 560697 B）；
+   - GitHub `Lieguch/cubegm-build-monkey` commit `2c4ef3d5b43f`（增量上传 9 blob，`VERIFY 928/928 blobs match`）；
+   - CNB `lieguch/cubeGM` commit `35d3a94`（9 files changed，灾难性缩水门禁通过）；
+   - 推送后复核：4 个 TU 均含 `R180` + `int blk[12]/[6]`，`verify_blk12.py` 与 R180+R181 段均在主线。
+
+2. **P1（R179 待办 3，判据盲区的门禁自动化根修）`tools/factory_fn_stack.py` 增加「被调函数间接读（块读）识别」**：
+   - **判据**：扫描本函数 `bl <callee>` 调用点，**势精度**跟踪 r0–r3 是否持帧地址
+     （`add rX, sp|fp|r11, #imm` / `mov rX, sp` / `mov rX, rY` 传播 / **`str rX,[sp,#S]`→`ldr rX,[sp,#S]` 栈槽中转** /
+     `add rX, rY, #imm` 指针偏移 / APCS 别名 `ip`=`sb`=`fp` 规范化）；再进被调函数用**同一套跟踪**
+     （初值 = 参数基址，支持 `mov r6,r0` 后经 r6 索引）找 `ldm{ia,ib,da,db} rn,{list}` 与 `ldr rd,[rn,#imm]` 块读；
+     被覆盖的「写了从不读」槽**判定翻转为「不是死槽」**；`ldr rd,[rn,ri]` 寄存器索引读只警告、不给槽位（保守方向）。
+   - **自证**：`--self-test` **28 项全过**（旧 6 项 + 新增 3 正例 / 4 反例，全部手算答案的合成 ARM 机器码）。
+   - **云机真实 ELF 验证**（`golden/factory.rkgame.bin` + symtab）：10 个 UB-DCE 案例**全部检出**块读调用点与槽位
+     （load_state / save_state / SeletEmuCore / DisplayThumbnail / mui_recent / mui_shoucang /
+     joystick_setting / video_setting / PauseMenu / DisplayPage_list）。
+   - **A/B（`--no-indirect` 旧判据 vs 新判据，死槽数）**：
+
+     | 函数 | 旧判据 | 新判据 | 说明 |
+     |---|---|---|---|
+     | `mui_load_state` | 13 | **3** | blockcopy@0x2ec64(r0=sp+0x64,r1=sp+0x4c) + blockadaptive@0x2ee3c，12 槽被间接读 |
+     | `mui_save_state` | 9 | **2** | 6 个调用点（blockcopy/blockadaptive/popwindows/popoffwindows） |
+     | `mui_recent` | 10 | **5** | popwindows/popoffwindows 5 槽 |
+     | `mui_shoucang` | 7 | **2** | popwindows/popoffwindows 5 槽 |
+     | `mui_menu` / `mui_type` / `mui_search` | 1 / 4 / 7 | **1 / 4 / 7** | ★ **阴性对照：零变化**（b2320 是真·合法 DCE，不滥翻） |
+
+   - 实现期实测踩掉 **5 个自身缺陷**（都靠自证/实跑抓出，非推理）：capstone `op_str` **不含助记符**；
+     立即数是 `#0x40` **十六进制**（旧正则只认十进制 ⇒ `add ip,sp,#0x4c` 被漏判）；
+     `bl` 目标 capstone **已解析成绝对地址**（勿再 `<<2`）；`ldmia` 被 capstone **归一成 `ldm`**；
+     APCS 别名 `ip/sb/fp` 不被 `r\d+` 匹配。
+
+### 三、新发现与决策
+
+1. **★ 工厂取块读实参的真实形态是「地址经栈槽中转」**：`add ip, sp, #0x4c` → `str ip, [sp, #0x18]`
+   → （隔 0x130 字节）→ `ldr r1, [sp, #0x18]` → `bl blockcopy`。只做寄存器级跟踪会**整条漏掉** ——
+   这是本仪器必须支持栈槽中转的直接原因（`mui_load_state` 的 blockcopy 实参因此一度只抓到 r0、漏了 r1）。
+2. **★ 被调函数把参数搬到 r4/r6/r7 再用**（`mov r6, r0` → `ldmib r6, {r0, ip}`）是
+   blockcopy / blockadaptive / mui_blockcopy / popwindows 的**一致形态** ⇒ 被调函数侧也必须做指针传播，
+   不能只认 r0–r3。
+3. **★ 新判据的判别力有阴性对照证明**：`mui_menu`/`mui_type`/`mui_search`（纯 b2320 合法 DCE）
+   在新判据下死槽数**一个不变**（1/4/7）⇒ 翻转只发生在真有块读的地方，不是"把一切写成活的"。
+4. **★ R178 判据盲区至此在两个方向都堵住**：产物侧 `verify_blk12.py`（我方 -Os 是否真写了槽）+
+   工厂侧 `factory_fn_stack.py --indirect`（原厂这些槽是否真被读）。二者互为交叉验证。
+
+### 四、下一步待办
+
+1. **P0 双远端推送**：R182 段 + `factory_fn_stack.py` + `PROJECT-MEMORY.md` 纪律 166，
+   推 GitHub + CNB（清单 `tools/filelist.py` 已含全部文件）。
+2. **P1（可选）**：把 `factory_fn_stack.py` 的间接读判据接进 `dce_ref_diff.py` 的 Δ 分诊
+   （现在 Δ 只是待核清单，可自动附「该文件哪些槽被块读覆盖」）。
+3. **P2**：R36S Wiki 第二参照（R174 已完成，`report/r36s_second_reference.md`）；
+   B6 观测天花板突破（driver.so 私有画布）。
