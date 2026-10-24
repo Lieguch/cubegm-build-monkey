@@ -72,6 +72,16 @@ ls -la build/rkgame.rebuilt.elf
 sha256sum build/rkgame.rebuilt.elf
 ```
 
+### 替代方案：GitHub Codespaces（推荐，与 GitHub 仓库直接集成）
+
+如不想使用 ModelScope mynotebook，也可直接在 GitHub 仓库中使用 Codespaces：
+
+1. 访问 https://github.com/Lieguch/cubegm-build-monkey/codespaces/new
+2. 点击 "Create codespace on master"，容器将自动安装工具链（见 `.devcontainer/post-create.sh`）
+3. 在 Codespaces 终端中执行相同的构建命令（含 stb_truetype v1.22 替换）
+
+Codespaces 免费额度：每月 120 核心小时，足够多次构建。
+
 ### 4. 推送触发 GitHub CI
 
 构建完成后，将代码推送到 GitHub 触发 CI 验证：
