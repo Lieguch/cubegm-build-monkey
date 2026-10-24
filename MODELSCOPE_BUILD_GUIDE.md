@@ -41,6 +41,13 @@ cd /mnt/workspace
 git clone https://github.com/Lieguch/cubegm-build-monkey.git
 cd cubegm-build-monkey
 
+# ★ R277：获取 stb_truetype v1.22 头文件（与原厂 ≤1.22 对齐，修复 B6A）
+#   v1.26 (2021-08-28) "fix broken rasterizer" 改变字体 rasterization 输出，
+#   导致 frame_hash_abi 与原厂分歧（Factory=dfdaf563 vs Rebuild=ae825958）。
+git clone --depth 1 --branch v1.22 https://github.com/nothings/stb.git /tmp/stb_v122
+cp /tmp/stb_v122/stb_truetype.h src/upstream/stb/stb_truetype.h
+head -1 src/upstream/stb/stb_truetype.h   # 应输出：// stb_truetype.h - v1.22 - public domain
+
 # 安装 zig（与 CI 同一工具链）
 pip install ziglang==0.16.0
 ZIG="$(python3 -c 'import ziglang,os;print(os.path.join(os.path.dirname(ziglang.__file__),"zig"))')"
