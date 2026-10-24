@@ -46,6 +46,35 @@ ALSA_SRC = os.path.join(HERE, 'guest_shim', 'alsa_stub.c')
 STB_GLOBAL, STB_WEAK = 1, 2
 VIS_HIDDEN = 2
 
+# ============================================================================
+# 私有 ABI 覆盖清单 —— rkgame 通过 dlsym 从 driver.so 绑定的"驱动面"符号。
+# ★ 权威来源（不是 hardcode 猜测）：
+#   ① golden/sdcard_min/driver.so 的 .dynsym **实测 DEFINED**（第 162 轮，61 项里这 9 项
+#      属于 rkgame 的驱动契约面；R165 取证脚本逐项核完）；
+#   ② Ghidra 源码调用点：`FUN_0000d678_InitDisplay.c`（video_driver_setting /
+#      video_driver_disp_frame / video_driver_setmode / video_driver_get_size、
+#      经 run_process_constprop_0("video_drivers_init")）、
+#      `FUN_0000db08_InitSound.c`（sound_driver_init / sound_driver_playframe）、
+#      `FUN_0000dae0_DeinitDisplay.c`（run_process_constprop_0("video_driver_deinit")）、
+#      `FUN_0000dbcc_DeinitSound.c`（run_process_constprop_0("sound_driver_deinit")）。
+# ★ 为什么"看 DEFINED 而不是 UNDEF"：这 9 个是 driver.so **自导出**、
+#   重建方通过 dlsym 消费 —— 重建 ELF 的 UNDEF 里不会出现它们（变量是重建方的已定义全局）。
+#   要盯的是「任何代替/桩化 driver.so 的产物必须把这 9 个符号全数导出」。
+#   （R164 结论的记法修正：不等于此前记录的 6 个，那是只抓了 dlsym 字面量、
+#    漏了 run_process 携带的 video_drivers_init / video_driver_deinit / sound_driver_deinit。）
+# ============================================================================
+ABI_SYMS = (
+    'video_driver_setting',
+    'video_drivers_init',
+    'video_driver_disp_frame',
+    'video_driver_setmode',
+    'video_driver_get_size',
+    'video_driver_deinit',
+    'sound_driver_init',
+    'sound_driver_playframe',
+    'sound_driver_deinit',
+)
+
 
 def _sections(d):
     shoff = struct.unpack_from('<I', d, 0x20)[0]
@@ -158,9 +187,10 @@ def main():
     # ---- 导出需桩清单（构建脚本的单一权威）----
     for i, a in enumerate(argv):
         if a == '--print-need':
-            sub = argv[i + 1] if i + 1 < len(argv) and argv[i + 1] in ('drm', 'alsa') else ''
+            sub = argv[i + 1] if i + 1 < len(argv) and argv[i + 1] in ('drm', 'alsa', 'private') else ''
             drm, alsa, _ = need_stubs(driver)
-            pick = {'drm': drm, 'alsa': alsa, '': drm + alsa}[sub]
+            pick = {'drm': drm, 'alsa': alsa, 'private': list(ABI_SYMS),
+                    '': drm + alsa}[sub]
             print(' '.join(pick))
             return 0
 

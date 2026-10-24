@@ -1,0 +1,43 @@
+# 调用点实参寄存器差异 · 已知项台账（棘轮）
+# 格式: <caller> <callee> <HIGH|LOW>
+# 含义：工厂"恒定设置"而我们从不在该对调用上设置的实参寄存器。
+#   HIGH = 该寄存器确在被调者 live-in 中 ⇒ **待人工裁决**：
+#          可能是「我们漏了参数」，也可能是「两侧共有的脆弱性（都靠残值）」
+#          —— 裁决必须回到机器码：看被调者序言是否真读该寄存器、
+#          以及**工厂自己的调用点是否也漏设**（工厂也漏 ⇒ 共有脆弱性，
+#          此时我们的 3 参写法是**忠实**的，行动是"显式化"而非"补参数"）。
+#   LOW  = 缺失寄存器不在两侧 live-in 中（保真度差异，暂无行为后果）。
+# ★ 逐项人工核对后修正源码，改好一项**删一行**；新增不在本台账内 ⇒ 门禁失败。
+PauseMenu mui_DispBlock HIGH
+mui_setting mui_DispBlock HIGH
+mui_LoadUIResource CloseZipU LOW
+main GetConfig LOW
+mui_run_game GetFileCore LOW
+ReadUSBJoy GetInputInfo LOW
+mui_type_file_list IsShoucang LOW
+Load_Proc2 RetroInitSound LOW
+InitRFJoystick SPI_Write_BUF LOW
+mui_search SaveMenuLog LOW
+mui_menu SeletEmuCore LOW
+mui_recent SeletEmuCore LOW
+mui_search SeletEmuCore LOW
+mui_shoucang SeletEmuCore LOW
+mui_type SeletEmuCore LOW
+filelist_run_game SoundPlay LOW
+mui_SoundplayThread SoundPlay LOW
+mui_run_game SoundPlay LOW
+main UpdateROM LOW
+main get_executable_path LOW
+run_game get_items_from_file LOW
+mui_menu mui_WaitNMI LOW
+mui_type mui_WaitNMI LOW
+filelist_run_game mui_extract_basename LOW
+mui_do_file_list mui_extract_basepath LOW
+mui_search mui_run_game LOW
+mui_type mui_run_game LOW
+main_Menu myStrrstr LOW
+stbtt_GetNumberOfFonts stbtt__isfont LOW
+SPI_Read sunxi_gpio_output LOW
+SPI_Write sunxi_gpio_output LOW
+xmp3_Subband xmp3_PolyphaseStereo LOW
+  mui_do_file_list IsShoucang LOW

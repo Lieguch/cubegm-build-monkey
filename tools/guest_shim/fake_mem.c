@@ -160,7 +160,11 @@ static int raw_openat(const char *path, int flags, mode_t mode)
  *   · `access()` 一并接管（guest 确实导入了它）—— 否则"真实文件系统里
  *     `/dev/input/jsN` 是否存在"会成为流程走不走到 open 的隐藏变量。 */
 static int g_inject_on;
-static unsigned char g_ev[512];
+/* ★ 2026-10-21（R229）：512 → 8192。原 512 B 只够 64 个 js_event，实测在 `mui_menu`
+ *   初始化（LoadSetting/LoadConfig/InitFont/LoadMenuLog + 第 100 行预热 ReadJoystick）
+ *   阶段就被消费殆尽 ⇒ 主循环读到 EOF ⇒ `joy_key_tmp` 恒 0、按键"注入成功但无效果"。
+ *   8192 B = 1024 个事件，足以覆盖初始化 + 主循环窗口。 */
+static unsigned char g_ev[8192];
 static int g_ev_len;
 /* `CGM_INPUT_FILL=<字节数>`：把事件流**循环填充**到该长度后再交给 guest。
  *   0（默认）= 原样给出（读尽即 EOF ⇒ `ReadUSBJoy` 返回旧值 ⇒ 等价"保持最后状态"）。
@@ -578,6 +582,64 @@ static FILE *(*g_real_fopen64)(const char *, const char *);
 static int g_fopen_chain = 1;      /* 1=dlsym(RTLD_NEXT) 真 fopen；2=强制 open+fdopen */
 static int g_in_fopen;             /* 重入保护：绝不在链式调用里递归进自己 */
 
+/* ---- ②f `/proc/bus/input/devices` 合成（CGM_USB_VID/PID/VER）----------------------
+ * 动机（R247）：`GetInputInfo` 用 fopen 读 /proc/bus/input/devices，取 `I:` 行的
+ *   Vendor/Product/Version 与 `H:` 行里的 jsN，再拿这三个值去 joystick.zip 里找
+ *   `<vid>_<pid>_<ver>` / `<vid>_<pid>` 表。
+ *   qemu 的 js0 是 virtio 设备（0002:0013），原厂 joystick.zip 里没有该条目，
+ *   而我们**不愿重写原厂 zip**（实测重写后解析会卡死/失效）。
+ *   ⇒ 由 shim 直接让 guest 看到"原厂手柄"（默认 20bc:5500:0111，正是
+ *     `cubegm/20bc_5500_0111` 那份真表），zip 一个字节都不改。
+ * 解析格式（get_from_line @0xbf9c 逐行核对）：
+ *   `I: Bus=<dec> Vendor=%x Product=%x Version=%x`
+ *   `H: Handlers=...` 且该行含 "js0"
+ * ★ 只在 CGM_USB_VID 设定时生效（默认关，行为一字不变）。 */
+static char g_devs_file[64];
+static int  g_devs_on;
+
+static int path_eq(const char *a, const char *b)
+{
+    while (*a && *a == *b) { a++; b++; }
+    return *a == 0 && *b == 0;
+}
+
+static void build_input_devs(void)
+{
+    const char *vid = getenv("CGM_USB_VID");
+    const char *pid = getenv("CGM_USB_PID");
+    const char *ver = getenv("CGM_USB_VER");
+    char buf[256];
+    int n, fd, i, len;
+    if (vid == NULL || pid == NULL) return;
+    if (ver == NULL || *ver == 0) ver = "0111";
+    n = snprintf(buf, sizeof buf,
+        "I: Bus=0003 Vendor=%s Product=%s Version=%s\n"
+        "N: Name=\"Gamepad\"\n"
+        "P: Phys=\nS: Sysfs=/devices/virtual/input/input0\n"
+        "U: Uniq=\n"
+        "H: Handlers=js0 event0\n"
+        "B: PROP=0\nB: EV=1b\nB: KEY=7cdb000000000000 0 0 0 0\n",
+        vid, pid, ver);
+    if (n <= 0 || n >= (int)sizeof buf) return;
+    strcpy(g_devs_file, "/tmp/_cgm_input_devices");
+    fd = (int)syscall(SYS_openat, AT_FDCWD, g_devs_file,
+                      O_WRONLY | O_CREAT | O_TRUNC, 0644);
+    if (fd < 0) { g_devs_file[0] = 0; return; }
+    len = n;
+    i = 0;
+    while (i < len) {
+        long w = syscall(SYS_write, fd, buf + i, (size_t)(len - i));
+        if (w <= 0) break;
+        i += (int)w;
+    }
+    syscall(SYS_close, fd);
+    if (i == len) {
+        g_devs_on = 1;
+        note("[shim] 合成 /proc/bus/input/devices：%s:%s:%s（joystick.zip 不改）\n", vid, pid, ver);
+    }
+}
+
+
 /* constructor 阶段**预解析**真 fopen：决不在 fopen 内部第一次调 dlsym
  * （dlsym 自身可能 malloc/触发符号解析，从 fopen 内部首次进入风险不可控）。 */
 static void shim_resolve_fopen(void)
@@ -603,6 +665,7 @@ static FILE *shim_fopen_impl(const char *path, const char *mode, int is64)
         return (fd < 0) ? NULL : fdopen(fd, mode);
     }
     g_in_fopen = 1;
+    if (g_devs_on && path_eq(path, "/proc/bus/input/devices")) path = g_devs_file;
     key2_hook_try(path);
     real_fn = is64 ? g_real_fopen64 : g_real_fopen;
     if (g_fopen_chain == 1 && real_fn != NULL) {
@@ -1450,6 +1513,7 @@ __attribute__((constructor)) static void shim_poison_stack(void)
     shim_resolve_fread();
     shim_resolve_strcmp();
     /* ★ 场景 F：解析输入事件注入脚本（默认关） */
+    build_input_devs();
     parse_input_hex(getenv("CGM_INPUT_HEX"));
     g_ev_fill = parse_int(getenv("CGM_INPUT_FILL"));
     if (g_inject_on && g_ev_fill > g_ev_len) {
@@ -1586,12 +1650,16 @@ static void *sys_mmap2(void *addr, size_t len, int prot, int flags,
  */
 typedef void       *(*cgm_fb_addr_fn)(void);
 typedef unsigned int (*cgm_fb_size_fn)(void);
+typedef void       *(*cgm_fb_lookup_by_addr_fn)(unsigned long);
+typedef unsigned int (*cgm_fb_size_by_addr_fn)(unsigned long);
 
 static int shim_drm_probe_done;
 static cgm_fb_addr_fn shim_fb_addr_fn;
 static cgm_fb_size_fn shim_fb_size_fn;
+static cgm_fb_lookup_by_addr_fn shim_fb_lookup_fn;
+static cgm_fb_size_by_addr_fn shim_fb_size_by_addr_fn;
 
-/* 一次性探测桩的三个导出符号（取不到就全部为 0 ⇒ 桩不在）。
+/* 一次性探测桩的导出符号（取不到就全部为 0 ⇒ 桩不在）。
  * 抽成独立函数是因为「接管 dumb 映射」与「画布登记」两处都要用到 size。 */
 static void shim_drm_probe(void)
 {
@@ -1603,8 +1671,10 @@ static void shim_drm_probe(void)
         dlsym_fn = dlsym;
     }
     if (dlsym_fn == 0) return;
-    shim_fb_addr_fn = (cgm_fb_addr_fn)(unsigned long)dlsym_fn((void *)0, "drm_stub_fb_address");
-    shim_fb_size_fn = (cgm_fb_size_fn)(unsigned long)dlsym_fn((void *)0, "drm_stub_fb_size");
+    shim_fb_addr_fn  = (cgm_fb_addr_fn)(unsigned long)dlsym_fn((void *)0, "drm_stub_fb_address");
+    shim_fb_size_fn  = (cgm_fb_size_fn)(unsigned long)dlsym_fn((void *)0, "drm_stub_fb_size");
+    shim_fb_lookup_fn = (cgm_fb_lookup_by_addr_fn)(unsigned long)dlsym_fn((void *)0, "drm_stub_fb_lookup_by_addr");
+    shim_fb_size_by_addr_fn = (cgm_fb_size_by_addr_fn)(unsigned long)dlsym_fn((void *)0, "drm_stub_fb_size_by_addr");
 }
 
 /* 桩回填的帧缓冲字节数（= pitch × height）；桩不在或尚未 CREATE_DUMB ⇒ 0。 */
@@ -1629,6 +1699,35 @@ static void *shim_drm_fb_lookup(unsigned long off, size_t len)
     (void)len;
 
     if (fb_addr == 0 || fb_size == 0) return 0;      /* 未启用桩：原样退回 */
+
+    /* ★★★ R189 第三层根修：优先按 off 反查「handle→实体表」。
+     *   旧实现只认 `fb_addr()` == g_fb_buf（最后一次 AR24 实体），前 3 块 RG16 实体的
+     *   offset 在此被拒 ⇒ driver 的 MAP_SHARED mmap 退回匿名页 ⇒ 桩实体恒零。
+     *   新实现：桩导出 `drm_stub_fb_lookup_by_addr`/`drm_stub_fb_size_by_addr`，
+     *   线性扫 g_dumb[] 表，off 命中**任意一块**实体（不只最后一块）就直接返回，
+     *   并按其各自 bytes 做长度检查（内核语义：mmap 映射回同一块 GEM）。 */
+    if (off != 0ul && shim_fb_lookup_fn != 0) {
+        void *ent = shim_fb_lookup_fn(off);
+        if (ent != 0) {
+            unsigned int ebytes = (shim_fb_size_by_addr_fn != 0)
+                                  ? shim_fb_size_by_addr_fn(off) : 0u;
+            if (ebytes == 0u || len <= (size_t)ebytes) {
+                /* ★ R189 诊断埋点：证明 shim 按地址命中了**多实体中的一块**。
+                 *   与 drm_stub 的 dumb#/MAP_DUMB 地址序列对照，确认哪个 handle 被接住。
+                 *   注意：note() 只支持 %s/%p/%d/%u/%x/%c（**无 %zu**），len 必须转 unsigned int。 */
+                {
+                    static int hit2_logged;
+                    if (hit2_logged < 8) {
+                        hit2_logged++;
+                        note("[shim] fb_lookup HIT2 off=%p len=%u ent=%p bytes=%u\n",
+                             (void *)off, (unsigned int)len, ent, ebytes);
+                    }
+                }
+                return ent;
+            }
+            /* 长度不一致 ⇒ fail-closed，落到下面的单实体旧逻辑（同样会因 con 而退回）*/
+        }
+    }
 
     base = fb_addr();
     if ((unsigned long)base == 0) return 0;          /* 桩在，但还没 CREATE_DUMB */
@@ -1843,6 +1942,26 @@ void *mmap(void *addr, size_t len, int prot, int flags, int fd, off_t off)
     if (fd < 0 && (flags & MAP_ANONYMOUS) && (prot & PROT_WRITE)) {
         void *p = sys_mmap2(addr, len, prot, flags, -1, uoff);
         if (p != MAP_FAILED) {
+            /* ★★★ R189 决定性诊断埋点（2026-10-18）：
+             *   R189 strace 铁证：driver 在每次 MAP_DUMB 后紧跟一次
+             *   `mmap(NULL, 同size, PROT_RW, MAP_PRIVATE|MAP_ANONYMOUS, fd=-1, 0)`，
+             *   且**全程零 MAP_SHARED**。同时 `nm` 证明 driver.so 的 mmap 是
+             *   `U mmap@@GLIBC_2.4`（**libc 导入，非自封定义**）⇒ 必然经过 glibc 包装
+             *   ⇒ **必然被本 shim 拦截**。
+             *   但 R188 实测 `fb_lookup HIT` 零行、且 canvas 登记也零行
+             *   ⇒ 必须确认「这些匿名映射到底进没进本分支」。
+             *   本埋点打**每一次**进入（前 24 次，避免刷屏）：
+             *     · 有行 ⇒ 走 shim，canvas 机制可用，缺的只是「尺寸判据/入口条件」；
+             *     · 零行 ⇒ driver 的画布 mmap 不经本 shim（另有路径），
+             *       则 R137 的"自封定义"结论以另一种形式成立，必须换观测点。 */
+            {
+                static int anon_logged;
+                if (anon_logged < 24) {
+                    anon_logged++;
+                    note("[shim] ANON_WR mmap#%u len=%u -> %p\n",
+                         (unsigned int)anon_logged, (unsigned int)len, p);
+                }
+            }
             shim_canvas_note(p, len);
             return p;
         }

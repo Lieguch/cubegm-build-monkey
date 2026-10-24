@@ -1,0 +1,34 @@
+# 上游库公有 API「我们多出」· 已知待修台账（棘轮）
+# 格式: <符号名>   —— 修好（重新钉版本）后删行；新增不在台账内 ⇒ 门禁失败
+#
+# ---- 2026-09-27 已修（删行留档）：mini-XML 3.x -> 2.9 ----------------------------
+#   根因：工厂 mxml **不是 3.x**。硬证据（手工反汇编 + tools/mxml_version_fingerprint.py）：
+#     · 工厂 mxmlDelete 内含 `bl <自身入口>`（真递归）⇒ < 2.10（2.10 为 CVE-2016-4570 改迭代）
+#     · 工厂无 `mxml_free` 静态函数（2.10 引入）⇒ 再次 ⇒ < 2.10
+#     · 工厂无 mxmlElementGetAttrCount/ByIndex、mxmlNewOpaquef/SetOpaquef（2.11 引入）⇒ < 2.11
+#     · 工厂有 mxmlFindPath、mxmlGet* 访问器（2.7 引入）⇒ >= 2.7
+#   换成 release-2.9 后**实测删掉 6 行**，且 diff_exec DIVERGE 75 -> 57（-18）；
+#   同时**新增 3 个共有符号**（mxml_file_putc / mxml_string_putc / mxml_write_string）——
+#   正是版本 pin 正确才会出现的旁证。
+#   已删：mxmlElementGetAttrByIndex / mxmlElementGetAttrCount /
+#         mxmlNewOpaquef / mxmlSetOpaquef / mxml_free / mxml_parse_element
+# ---------------------------------------------------------------------------------
+MP3ClearBadFrame
+mp3_unused_GetNextFrameInfo
+# ---- 2026-10-19 已修（删行留档）：scan_symbol_delta isra 配对 bug ----
+#   根因：public_api() 先过滤 isra/part 再取 base ⇒ 工厂 `mxml_fd_read.part.1`
+#   被整行丢弃，重建侧同名 base 被报成「我们多出」——假阳。
+#   修复：先 split('.') 取 base，再做 isra 过滤（此时已无后缀可匹配）。
+#   修复后 mxml_fd_read 两边配对成功，此条不再被报。
+#   已删：mxml_fd_read
+# ----------------------------------------------------------------
+stbtt_FindSVGDoc
+stbtt_GetCodepointSVG
+stbtt_GetGlyphSVG
+stbtt_GetKerningTable
+stbtt_GetKerningTableLength
+stbtt__GetGlyphInfoT2
+#   （新增 2026-10-19）工厂 ELF 确无此符号（无 isra/part 变体），重建侧有。
+#   推测：工厂 GCC 6.2 把它内联进 GetGlyphInfoT 的调用方；或工厂 stb 版本
+#   更旧（此函数在 v1.06+ RASTERIZER_VERSION==2 引入）。需在 CNB 云开发
+#   用正式产物复测后定性。
