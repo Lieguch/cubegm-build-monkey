@@ -3,3 +3,16 @@
 # ★ 2026-09-21（GAP 16.56）：上游预编译对象**不入库** —— 它会静默陈旧。
 #   `tools/link_audit.sh` 每次构建都重编（0.96 秒），失败即中止。
 src/upstream/xunzip/*.o
+
+# ★★★ 2026-10-20（R219）：工厂同期工具链 **不入库**（解压后 241 MB）。
+#   它是**可再生的构建输入**：`tools/fetch_bootlin63.sh` 幂等抓取（BOOTLIN63_LOCAL 可指本地 tar）。
+#   CI 侧由 actions/cache 缓存（key=bootlin63-2017.05-armv7-eabihf-glibc-v1）。
+#   入库的后果：push_1to1.py / sync_mirror.py 每轮把 241 MB 推上去 ⇒ 违反带宽约束，
+#   且 GitHub 单文件/blobs 上限下必然失败。
+cache_tc/
+
+# ★ 2026-10-18（R203）：闭源真机 core .so 不入库（仅作 qemu 验证期运行时资产）。
+#   真机闭源资产（libemu_*.so / bios / mame2000）由 golden/sdcard_min/cores 引用，不进 git。
+golden/sdcard_min/cores/*.so
+golden/sdcard_min/cores/bios/
+golden/sdcard_min/cores/mame2000/
