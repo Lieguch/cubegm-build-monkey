@@ -1772,7 +1772,7 @@ typedef void *__restrict __timezone_ptr_t;
 正是换前"工厂有我方无"的名字 ⇒ **pin 对了才会有**。台账已按棘轮删 6 行。
 
 **其余库**：libiconv 工厂 = **1.16**（`.data` @0x3b1cf8 = 0x0110；我方 1.17，本轮实测中）；
-stb_truetype 工厂 **≤1.22**（缺 1.23 才有的 SVG/整表 kerning API；我方 1.26）；Helix MP3 待夹逼。
+stb_truetype 工厂 **≤1.22**（缺 1.23 才有的 SVG/整表 kerning API；我方 **已对齐 v1.22**，R277 修复 B6A）；Helix MP3 待夹逼。
 
 ### D. 新纪律 26–29
 
