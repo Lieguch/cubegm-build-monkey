@@ -1,0 +1,878 @@
+name: 1to1-verify
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - '1to1/**'
+      - 'tools/**'
+      - 'src/**'
+      - 'build/**'
+      - '*.md'
+      # ★★ 2026-09-20：排除纯文档（理由同 1to1-qemu-behav.yml 的同一处理）。
+      - '!1to1/*.md'
+      - '.github/workflows/1to1-verify.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  p2a-stb:
+    name: P2-A stb_truetype 版本锁定
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+        id: s01
+
+      - name: 安装 ARM 交叉工具链（armv7 hard-float）
+        id: s02
+        continue-on-error: true
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq gcc-arm-linux-gnueabihf binutils-arm-linux-gnueabihf
+          arm-linux-gnueabihf-gcc --version | head -1
+          arm-linux-gnueabihf-objdump --version | head -1
+
+      - name: 安装 zig（与本地同一工具链 ⇒ GLIBC 下限可控、避免 GCC/lld 差异）
+        id: s03
+        continue-on-error: true
+        run: |
+          python3 -m pip install --quiet --disable-pip-version-check ziglang==0.16.0
+          # ★ 差分执行器（tools/diff_exec.py）的依赖：Unicorn（CPU 模拟）/ capstone（反汇编）
+          #   / pyelftools（ELF 解析）。版本与本地一致，避免"本地能跑 CI 跑不了"。
+          python3 -m pip install --quiet --disable-pip-version-check unicorn==2.1.4 capstone==5.0.7 pyelftools
+          ZIG="$(python3 -c 'import ziglang,os;print(os.path.join(os.path.dirname(ziglang.__file__),"zig"))')"
+          chmod +x "$ZIG"
+          echo "ZIG=$ZIG" >> "$GITHUB_ENV"
+          # ★ CC 必须用 zig：只有 `-target arm-linux-gnueabihf.<glibc版本>` 才能把产物的
+          #   GLIBC 下限钉到设备可用区间 —— 实测工厂 rkgame 只要 GLIBC_2.7，而 Ubuntu 22.04
+          #   的 GCC 会产出 GLIBC_2.29/2.33/2.34 ⇒ 拿到真机上 `version GLIBC_2.34 not found`
+          #   直接起不来。dyn_audit 的 A7 门禁专门拦这一条。
+          echo "CC=$ZIG cc" >> "$GITHUB_ENV"
+          # ★ 并发 zig 共用同一 global cache 会 CacheCheckFailed ⇒ 每 job 独立 cache
+          echo "ZIG_GLOBAL_CACHE_DIR=$RUNNER_TEMP/zigcache" >> "$GITHUB_ENV"
+          "$ZIG" version
+
+      - name: shim 日志格式化器自检（零-stdio 硬门禁）★ 硬门禁
+        id: s04
+        continue-on-error: true
+        run: |
+          cd 1to1
+          # 背景（2026-09-17 实测）：shim 的 `note()` 曾用 `vsnprintf`，在被拦截的 `fopen`
+          #   内部调用 ⇒ 在 stdio 内部再入 stdio，把 guest 的 FILE 结构污染成
+          #   `blx sl, sl=0x3a`（ASCII ':'）的垃圾跳转，导致重建产物解析 setting.xml 即崩。
+          # 本门禁做两件事：① 抽取的格式化器块里**不得出现任何 stdio 调用**（剥注释后检查）；
+          #   ② 12 条用例与 snprintf 逐一对拍（%p 用显式期望）——全部通过才算过。
+          # ★ `zig` 由 pip 安装在 site-packages 内、**不在 PATH**（实测踩坑：`command -v zig` 为空
+          #   ⇒ 门禁直接失败）。这里复用「安装 zig」步骤里同一套解析方式。
+          ZIG="$(python3 -c 'import ziglang,os;print(os.path.join(os.path.dirname(ziglang.__file__),"zig"))')"
+          [ -x "$ZIG" ] || { echo "::error::无法定位 zig（$ZIG）"; exit 1; }
+          python tools/shim_fmt_selftest.py --zig "$ZIG"
+
+      - name: 调用点实参对拍（逐调用点，权威=工厂反编译 C）★ 硬门禁
+        id: s05
+        continue-on-error: true
+        run: |
+          cd 1to1
+          # 背景（2026-09-17 实测）：`src/compat/proto.h` 里的 K&R 空参声明让调用点**漏参编译通过**，
+          #   而 ARM 上被漏掉的参数就是寄存器垃圾 ⇒ 幽灵故障（本轮 `mxmlLoadFile` 漏第 3 参 `cb`
+          #   ⇒ `mxml_load_data` 内 `blx r10`，pc = 0x3a/0x00 随场景漂移；修后重建侧覆盖率 4→58）。
+          # 口径选择（走过四次弯路，见 tools/scan_call_args.py 的 docstring）：
+          #   以**工厂 per-function 反编译 C 的调用表达式**为准，逐 (调用者,被调者) 比较实参个数；
+          #   只可能"少算不多算" ⇒ **保守、无假阳性**。内置三个已人工核对的锚点做自证。
+          python tools/scan_call_args.py --root .
+
+      - name: 窄指针转型 + 解引用扫描 ★ 硬门禁
+        id: s06
+        continue-on-error: true
+        run: |
+          cd 1to1
+          # 背景（2026-09-17 实测，真实缺陷已定案）：`mui_setting` 里曾写成
+          #   `(gh_byte *)*(gh_byte *)puVar15` —— 多一层窄转型使编译器发射**字节读**，
+          #   拿到的是**指针低字节**（0..255）再当指针用。工厂机器码为证：
+          #   `2b490: ldr r2,[r6,#4]!`（按 +4 取**字**）而我们是 `ldrb r1,[r1,#4]`（取**字节**）。
+          #   实测后果：该槽指针低字节 = 0x80 ⇒ 第 6 实参 = 0x80 ⇒
+          #   `mui_outputxy_t` 内 `ldrb sl,[r2]` ⇒ SIGSEGV @0x80（崩溃点 +0x84 逐位吻合）。
+          # 判据刻意收窄到「内外都是窄指针转型」这一确诊形态（宁可漏报不可乱报）：
+          #   合法的 `(char *)*m_search` / `(unsigned char*)*outbuf` / `(gh_byte *)*(gh_u4 *)(p+4)`
+          #   都必须放行。构造性自证 3 危险 + 6 安全；台账棘轮（当前 0 项）。
+          python tools/scan_narrow_deref.py --root . \
+            --ledger tools/narrow_deref_pending.txt
+
+      - name: 工作流续行链 lint（注释不得插进 `\` 续行链）★ 硬门禁
+        id: s07
+        continue-on-error: true
+        run: |
+          cd 1to1
+          # 背景（第 44 轮实测事故，代价一整轮 CI）：场景 E 步骤曾在 `\` 续行链中间插了一行
+          #   注释 ⇒ shell 把它与上一行合成一条命令、注释吃掉其后内容、且该行不以 `\` 结尾
+          #   ⇒ **续行链断裂**，后面变成独立命令 ⇒ `CGM_KEY2_SEED`/`CGM_KEY2_HOOK`/`CGM_IO_TRACE`
+          #   /`CGM_DBGUI2` **全部静默丢失**。观测现象：重建侧退回 `open … ui_cn.zip fail`
+          #   （key2 未注入的原症状）、探针证据行消失，而**行为门禁反而报 PASS（假绿）**。
+          # 本门禁把这类"实验条件被静默篡改"变成硬失败。构造性自证：1 坏样本 + 4 好样本。
+          python tools/lint_workflow_continuation.py --root .
+
+      - name: CI 可达性 / 宿主绝对路径门禁（防"判据的输入在 CI 里不存在"）★ 硬门禁
+        id: s08
+        continue-on-error: true
+        run: |
+          cd 1to1
+          # 背景（**同一根因第三次复发**，每次都烧掉一整轮 CI）：
+          #   ① prop_equiv 只找 golden/factory.funcs.json，CI 里只有 .gz；
+          #   ② mmio_width_audit 又犯一次（1to1-qemu-behav 红）；
+          #   ③ 2026-09-24 src_transcript_parity 硬编本机 D:/… 路径 ⇒ CI FileNotFoundError ⇒
+          #      整个 job 红，且**紧随其后的那道门禁被 skipped**。
+          #   更要命的一类是同源但更隐蔽的：scan_call_args.py / scan_call_counts.py /
+          #   check_types.py / lint_workflow_continuation.py 都是「**拿不到输入就 [SKIP] 并返回 0**」
+          #   ⇒ 号称 ★ 硬门禁，**在 CI 里从未跑过却一直显示 PASS**（假绿）。
+          # 本门禁把这条纪律机械化：
+          #   · 先从 workflow 解出 CI 可达工具集（含 .sh/.py 传递闭包；裸 import 也算边）；
+          #   · 每个可达工具里的**驱动盘绝对路径**必须可被 env 覆盖 / 在注释里 / 有台账理由
+          #     （台账 tools/ci_local_paths_allow.txt，含棘轮：过期条目也 FAIL）；
+          #   · 台账里写 `devonly:` 的条目会被**反向自证** —— 若该文件其实可达 CI 就 FAIL。
+          # 它自身只读仓内文件 ⇒ 没有"CI 里不存在的输入"（这正是要推广的性质）。
+          python tools/lint_ci_reach.py --self-test
+          python tools/lint_ci_reach.py
+
+      - name: 调用点缺原型扫描（编译器真值）★ 硬门禁
+        id: s09
+        continue-on-error: true
+        run: |
+          cd 1to1
+          # 背景（2026-09-18 第 47 轮，真实缺陷，机器码级已定案）：
+          #   `mui_outputxy_t`/`mui_outputxy_length` 调用 `stbtt_GetCodepointBitmapBoxSubpixel`
+          #   等函数时 **proto.h 里没有原型** ⇒ C 的**隐式声明** ⇒ 实参按默认提升传：
+          #     · `float` 变 **double**（机器码可见 `vcvt.f64.f32`）⇒ 进 d0/d1/d2；
+          #     · 真函数按 `s0..s3` 读 ⇒ 整组错位；指针 `font` 排到第 5 位 ⇒ **r0 未设**；
+          #     · 崩点 = `stbtt_FindGlyphIndex+0x8` 的 `ldr r4,[r0,#4]`，**故障地址 0x4**，
+          #       lr = `stbtt_GetCodepointBitmapBoxSubpixel+0x2C` —— 与现场逐位吻合。
+          # 口径：**用编译器真值**（逐文件 `-fsyntax-only`，缺原型以 error 形式出现），
+          #   不用源码启发式（白名单维护不动、假阳性多）。
+          # 自证：正向样本（未声明调用必须被检出）+ 负向样本（已声明调用必须不被检出）。
+          # 台账棘轮：tools/implicit_decl_pending.txt（当前 0 项）—— 新增即失败。
+          ZIG="$(python3 -c 'import ziglang,os;print(os.path.join(os.path.dirname(ziglang.__file__),"zig"))')"
+          [ -x "$ZIG" ] || { echo "::error::无法定位 zig"; exit 1; }
+          python tools/scan_implicit_decl.py --root . --zig "$ZIG" \
+            --ledger tools/implicit_decl_pending.txt
+
+      - name: proto.h 声明 vs 上游真签名对拍★ 硬门禁
+        id: s10
+        continue-on-error: true
+        run: |
+          cd 1to1
+          # 背景（2026-09-18 第 47 轮，与「缺原型」同族）：`src/compat/proto.h` 是我们**手写**的声明表，
+          #   上游真签名在 `src/upstream/**` 头文件里。两者不一致时**编译器不报错**，但 ABI 会错位。
+          #   实测：`extern float stbtt_ScaleForPixelHeight(float param_1, void *param_2);` —— 真签名是
+          #   `(const stbtt_fontinfo *info, float height)`，顺序与类型都是反的。
+          # 判据（对类型别名鲁棒）：**元数 + 每个参数的 float 位 + 返回值 float 性**（AAPCS 的浮点/整数
+          #   分类才是 ABI 关键；`gh_u1` vs `unsigned char` 这种别名差异不参与比较）。
+          # K&R 空参声明（`extern void f();`）不参与元数比较（C 里 = 参数不可知），由「调用点实参对拍」覆盖。
+          # 自证：构造性样本（float 掩码互换必须被判定不一致）+ 状态感知（已修的 4 个 stbtt 必须不被报出）。
+          # 台账棘轮：tools/proto_vs_upstream_pending.txt（当前 1 项 = UnzipItem，厂商扩展 API，见台账注释）。
+          python tools/scan_proto_vs_upstream.py --root . \
+            --ledger tools/proto_vs_upstream_pending.txt
+
+      - name: shim 文案可 JSON 化检查 ★ 硬门禁
+        id: s11
+        continue-on-error: true
+        run: |
+          cd 1to1
+          # 背景（2026-09-19 实测事故，代价：三个场景静默失效）：
+          #   `behav_capture.sh` 把 guest 的 stdout/stderr 逐行收进 `behav_*.json`，
+          #   而 JSON **不允许**裸控制字符（U+0000..U+001F，除 \t \n \r）。
+          #   我写的 key2 探针文案里放了 `PK\x05\x06`（**真转义**）⇒ 输出带 ENQ/ACK
+          #   ⇒ `behav_rebuild.json` 非法 ⇒ `behav_diff.py` 抛
+          #   `JSONDecodeError: Invalid control character`，而 CI 仍报 success
+          #   ⇒ **场景 B / E / F 三个全部静默失去判定**。
+          # 判据：字符串字面量里「奇数个反斜杠 + xHH」才是真转义；
+          #   `PK\\x05\\x06`（偶数）是字面文本，必须放行。构造性自证 1 坏 + 1 好。
+          python tools/check_shim_charset.py --root .
+
+      - name: 校验金标准完整性
+        id: s12
+        continue-on-error: true
+        run: |
+          python3 - <<'PY'
+          import gzip, json
+          d = json.load(gzip.open('1to1/golden/factory.funcs.json.gz', 'rt', encoding='utf-8'))
+          f = d['functions']
+          n = sum(x['n'] for x in f.values())
+          print('golden functions=%d instructions=%d' % (len(f), n))
+          assert len(f) == 835, 'golden 函数数异常（应 835）'
+          assert n == 715473, 'golden 指令数异常（应 715473）'
+          print('golden integrity OK')
+          PY
+
+      - name: 解压金标准
+        id: s13
+        continue-on-error: true
+        run: gunzip -k -f 1to1/golden/factory.funcs.json.gz
+
+      - name: 结构语义指纹门禁自检（期望 100% S1）
+        id: s14
+        continue-on-error: true
+        run: |
+          cd 1to1
+          python3 tools/structsig.py golden/factory.funcs.json golden/factory.funcs.json
+
+      - name: N3 ABI 门禁（验证可用工具链能产出工厂 ABI 的 ELF）
+        id: s15
+        continue-on-error: true
+        run: |
+          cd 1to1
+          printf 'int main(void){return 0;}\n' > /tmp/tu.c
+          arm-linux-gnueabihf-gcc -O2 -march=armv7-a -mfloat-abi=hard -mfpu=neon \
+            -no-pie /tmp/tu.c -o /tmp/tu
+          echo '--- 产出 ELF 规格 ---'
+          readelf -h /tmp/tu | grep -E 'Type|Machine|Flags'
+          echo '--- 对比原厂规格 ---'
+          python3 tools/abi_check.py /tmp/tu
+
+      - name: P2-A stb_truetype 版本指纹锁定
+        id: s16
+        continue-on-error: true
+        run: |
+          cd 1to1
+          mkdir -p report
+          CC=arm-linux-gnueabihf-gcc OBJDUMP=arm-linux-gnueabihf-objdump \
+            python3 tools/ci_p2a_stb.py golden/factory.funcs.json.gz report/p2a_stb.txt
+          echo '--- report ---'
+          cat report/p2a_stb.txt
+
+      - name: 类型可解析性自检（生成物健全性）
+        id: s17
+        continue-on-error: true
+        run: |
+          cd 1to1
+          python3 tools/check_types.py
+
+      - name: 数组名转型扫描（Ghidra 把 `arr[0]` 误渲染成 `(窄类型)arr`）★ 硬门禁
+        id: s18
+        continue-on-error: true
+        run: |
+          cd 1to1
+          # ★ 血泪：工厂 `spi_driver_init` 的判断原指令是 `ldrb r3,[r6]`（r6=&spi_id），
+          #   Ghidra 渲染成 `(gh_byte)spi_id` —— 在「spi_id 是数组」的声明下它变成
+          #   **指针→字节转换**（取地址最低字节 0xc8，而真值是 0x0b）⇒ 判断走错分支
+          #   ⇒ main() 不去 main_Menu()。编译/链接/ABI/布局全部是绿的，只有行为差分能发现。
+          #   本步骤把该类误渲染变成**静态可拦**。
+          python3 tools/scan_array_casts.py
+
+      - name: .rodata 字符串当整数门禁（Ghidra 类型陷阱 ⇒ 多解引用一次）★ 硬门禁
+        id: s19
+        continue-on-error: true
+        run: |
+          cd 1to1
+          # 血泪：工厂 0x002dcea4 处是字符串 "font.ttf"，Ghidra 渲染成 `undefined4`。
+          #   若声明为 `unsigned int`，则 `(char *)DAT_002dcea4` 会多解引用一次
+          #   （反汇编两条连续 ldr），把 "font" 的内容 0x746e6f66 当指针传出去
+          #   ⇒ TUnzip::Find 里 strcpy 立刻 SIGSEGV。
+          #   判据：整数声明 + 工厂该地址实为可打印字符串 + 被当 char* 用 ⇒ FAIL。
+          python3 tools/scan_rodata_int_as_ptr.py
+
+      - name: 重建编译门禁（双轨：宽松语法 + 严格类型，硬门禁假绿=0）
+        id: s20
+        continue-on-error: true
+        run: |
+          cd 1to1
+          mkdir -p report
+          sh tools/recon_build.sh report/recon_build.txt
+
+      - name: P3 链接就绪审计（符号层：重复定义 / 未解析引用分类）★ 硬门禁
+        id: s21
+        continue-on-error: true
+        run: |
+          cd 1to1
+          mkdir -p report
+          rc=0
+          PY=python3 sh tools/link_audit.sh report/link_audit.txt || rc=$?
+          echo "link_audit 退出码 = $rc"
+          echo '--- 审计要点 ---'
+          grep -aE '重复定义|未解析引用|MISSING|upstream|结论' report/link_audit.txt | head -8
+          # ★ 硬断言：重复定义 与 MISSING 必须为 0
+          #   背景：本步骤曾带 continue-on-error: true ⇒ 失败被静默掩盖 = 假绿，故当时**故意取消**它。
+          #   现按 GAP 17.11 重新加上 —— 但语义已不同：末尾的「门禁总账」步骤读 `toJSON(steps)`
+          #   会把**所有** outcome=failure 的步骤一次列全并硬失败 ⇒ 既不再掩盖，又能一轮看全。
+          python3 - <<'PY'
+          import re, sys
+          t = open('report/link_audit.txt', encoding='utf-8', errors='replace').read()
+          m = re.search(r'重复定义[^:：]*[:：]\s*(\d+)', t)
+          assert m, '无法解析「重复定义」计数'
+          dup = int(m.group(1))
+          miss = len([l for l in open('report/_link_missing.txt', encoding='utf-8', errors='replace')
+                      if l.startswith('MISSING')])
+          print('硬断言：重复定义=%d  MISSING=%d' % (dup, miss))
+          if dup != 0:
+              print('::error::重复定义 != 0')
+              sys.exit(1)
+          if miss != 0:
+              print('::error::MISSING != 0（未供应符号）')
+              sys.exit(1)
+          PY
+          [ "$rc" = "0" ] || exit "$rc"
+
+      # ★★★ 2026-10-20（R219）：把**工厂同期真 GCC** 搬进 CI，让正式产物也产 Thumb。
+      #   流程缺口（R216/R217/R218 连续三轮登记）：CI 的 P3 一直用默认 `ICONV_CC=$CC=zig`，
+      #   而 zig 对 `arm-linux-gnueabihf` target **静默忽略 `-mthumb`**（R107 实测：
+      #   `-O2` 与 `-O2 -mthumb` 产物逐字节相同；`-Xclang -mthumb` 报 unknown argument）
+      #   ⇒ CI 产出的 libiconv 是 ARM，而 `ledger/isa_mode_baseline.txt` 的
+      #   `max_mismatch=0` 是 R115 在云开发用 bootlin63 真 GCC 验证的
+      #   ⇒ **CI 的「正式产物」与「已证明对齐工厂的那个产物」不是同一个**。
+      #   本步把工具链搬进 CI，消除这条口径分裂。
+      #
+      #   兼容性硬证据（本机 pyelftools 实测 `cache_tc/bootlin63/bin/toolchain-wrapper`）：
+      #     `.gnu.version_r` 只要求 GLIBC_2.2.5 / GLIBC_2.3，`.dynstr` 里无更高版本符号
+      #     ⇒ ubuntu-22.04（glibc 2.35）**向后兼容**，可直接运行（非猜测）。
+      #   ★ 缓存 500 MB 解压目录而非 63 MB tar：`fetch_bootlin63.sh` 见 `.ok` 即
+      #     `exit 0`（零网络、零解压）⇒ 后续每轮省掉一次跨洲下载。
+      - name: 工厂同期工具链 Bootlin 2017.05（GCC 6.3）缓存
+        id: cache-bootlin63
+        uses: actions/cache@v4
+        with:
+          path: 1to1/cache_tc/bootlin63
+          key: bootlin63-2017.05-armv7-eabihf-glibc-v1
+
+      - name: 抓取 bootlin63（cache miss 时才下载 63 MB）
+        id: s52
+        continue-on-error: true
+        run: |
+          cd 1to1
+          sh tools/fetch_bootlin63.sh
+          # ★ 硬断言：工具链必须**真的能跑**。缺了它 build_upstream.sh 会静默退回 zig（ARM），
+          #   而 ARM 下 isa_mode_gate 只是"看着绿"（基线与产物同模式），口径分裂会无声复活。
+          cache_tc/bootlin63/bin/arm-buildroot-linux-gnueabihf-gcc --version | head -1 \
+            || { echo '::error::bootlin63 gcc 不可执行 ⇒ libiconv 会退化为 zig-ARM'; exit 1; }
+
+      - name: P3 上游组件编译（stb / mini-XML / Helix MP3 / GNU libiconv）
+        id: s22
+        continue-on-error: true
+        run: |
+          cd 1to1
+          mkdir -p build/upstream
+          # ★ R219 **严格单变量**：只有 libiconv/libcharset 换编译器（真 GCC 6.3 产 Thumb），
+          #   stb/mxml/mp3 仍走 `$CC`（zig ARM）—— 与 R115 云上验证的配置逐字一致。
+          #   ★ 不再在此写 `ICONV_CC=…`：选择逻辑已收敛进 tools/build_upstream.sh（单一真源），
+          #     否则 qemu-behav / gcc-vs-clang 三个 workflow 会各测一份不同二进制。
+          #   注意：**不得**设 `ICONV_ONLY=1`（那是云上只编 libiconv 的实验开关，
+          #   在 CI 会跳过 stb/mxml/mp3 ⇒ 后续链接缺 .o）。
+          PY=python3 sh tools/build_upstream.sh build/upstream
+          echo '--- libiconv 对象 Thumb 属性留痕（缺 Tag_THUMB_ISA_use 即「没真产 Thumb」）---'
+          arm-linux-gnueabihf-readelf -A build/upstream/libiconv_iconv.o 2>/dev/null \
+            | grep -iE 'THUMB' || echo '★★ 无 THUMB 属性（ICONV_CC 未生效）'
+
+      - name: P3 完整链接 + ABI/布局门禁 ★ 硬门禁
+        id: s23
+        continue-on-error: true
+        run: |
+          cd 1to1
+          # 注：数据镜像/链接脚本的「重新生成」需工厂 ELF，只在本地执行（tools/regen_data.sh）；
+          #     CI 使用仓库内已提交的 src/data/factory_*.bin + factory_image.S + linker/factory.ld
+          PY=python3 sh tools/link_full.sh build/rkgame.rebuilt.elf
+          echo '--- 链接错误（应为空）---'
+          wc -c report/link_full_err.txt
+          echo '--- 布局门禁 ---'
+          python3 tools/verify_layout.py build/rkgame.rebuilt.elf ledger/factory_globals.tsv
+          echo '--- 数据符号覆盖 / 重名绑定门禁（GAP 17.13）---'
+          # ★ 血泪：`ArchivePath` 在工厂里同名两份（LOCAL 0x3AE610 / GLOBAL 0x3E18D4），
+          #   账本只收录了 GLOBAL ⇒ 生成器绑到 GLOBAL 而**工厂代码引用 LOCAL** ⇒
+          #   真机读错内存（差分实测：工厂读 0x3AE650、我们读 0x3E1914）。
+          #   而 verify_layout 的 ALIAS 表**早就写了**正确映射，却因**账本缺行**而静默不执行。
+          #   本步骤把「账本必须覆盖被镜像节区的每个工厂对象」变成机械判据（覆盖来源 =
+          #   gen_data_module.SEC_DEF，唯一真源），并校验重名的主/从绑定。
+          python3 tools/dup_sym_gate.py --self-test
+          python3 tools/dup_sym_gate.py
+          echo '--- 镜像重复副本门禁（第 135 轮）---'
+          # ★ 为什么必须钉进 CI：这是一类**会静默复发**的缺陷。
+          #   机制：`src/data/factory_image.S` 已为每个工厂数据对象生成镜像别名
+          #   （`.globl NAME` + `.set NAME, __f_*_base + off`，地址 = 工厂地址），
+          #   但若有人新增一个 `static const T NAME[] = {...}`，它会编进自有 .rodata/.data
+          #   并产生 **LOCAL** 符号，**在汇编层遮蔽**镜像别名
+          #   ⇒ 产物里同名两份（内容逐字节相同的纯重复副本），
+          #     **代码读的是非工厂地址那份** ⇒ 真机行为与工厂不同。
+          #   真实案例：`default_core_list`（第 131 轮）、`dcttab`/`preTab`/`pow14`/
+          #   `pow43`/`pow2exp`/`pow2frac`/`c18`/`fastWin36`（第 134 轮，共 8 张表）。
+          #   ★ `dup_sym_gate` 检查 3 只能**报**「地址不对」，报不出「为什么会不对」；
+          #     本工具进一步指出**是哪个 .c 的 static 定义遮蔽了别名**，并给出修法。
+          #   ★ 用 `--check`（只读）而不是 `--apply`：CI 只判不修（fail-closed，rc≠0 即红）。
+          #   ★ 工具自身有 20 条自证（含「内容不一致必须跳过」等缺陷态反例），
+          #     先跑自证再跑本体 —— 与本文件其它门禁同一哲学。
+          python3 tools/migrate_dup_image_tables.py --selftest
+          python3 tools/migrate_dup_image_tables.py --check
+          echo '--- compat 头 × glibc 的声明一致性（双向自证）★ 硬门禁 ---'
+          # ★ 为什么单列一步：`__timezone_ptr_t` 那次冲突在 CI 上**每轮只暴露一个**
+          #   （推一次、等 8 分钟）。本步把「我们的声明 vs glibc 2.24 原文」的对拍
+          #   变成本地可跑 + CI 每轮都跑：正例（逐字复刻⇒兼容）+ **两个缺陷态反例**
+          #   （缺 __restrict / 用 void* ⇒ 必须冲突），并带**编译器活性控制**
+          #   （编译器不存在时三个缺陷态锚点会**假通过** ⇒ 本步会判不可判而非绿）。
+          ZIG="$(python3 -c 'import ziglang,os;print(os.path.join(os.path.dirname(ziglang.__file__),"zig"))' 2>/dev/null || true)"
+          CC=cc ZIG="${ZIG:+$ZIG cc}" sh tools/glibc_compat_probe.sh --selftest
+          echo '--- 动态段 / 初始化链自洽门禁 ---'
+          # ★ 静态即可拦住「DT_INIT=0 → glibc call_init 调到地址 0 → SIGILL」这类致命 bug
+          python3 tools/dyn_audit.py build/rkgame.rebuilt.elf
+          echo '--- ABI 门禁 ---'
+          python3 tools/abi_check.py build/rkgame.rebuilt.elf
+
+      # ★★★ 2026-10-20（R219）：指令集模式棘轮门禁**进 CI**。
+      #   为什么此前从未进 CI：`isa_mode_gate.py` 的基线 `max_mismatch=0` 只在
+      #   云开发用 bootlin63 真 GCC 验证过（R115），而 CI 一直用 zig（不产 Thumb）
+      #   ⇒ 若把本门禁直接加进 CI，会立刻 308 > 0 判红 —— 不是门禁错，是**产物错**。
+      #   R219 先把「产物换成真 GCC」（见上面的 cache/fetch + ICONV_CC），再上本门禁，
+      #   顺序不能反：先修因，再立判据。
+      #   判据方向（保守，见工具 docstring）：只看**两侧同名共有函数**的
+      #   `st_value` bit0（Thumb 位）是否一致；我方独占函数不由本门禁负责。
+      #   期望值：工厂 Thumb 308/804 ｜ 我方 Thumb 308/xxx ｜ 模式不同 **0**。
+      #   =308 ⇒ 无效（ICONV_CC 没吃到，对照 R115 判据 P3 的"=308 即无效"）；
+      #   >0 且 <308 ⇒ 部分生效（可疑，需查是哪批 charset）；>308 ⇒ 劣化。
+      - name: 指令集模式（ARM/Thumb）棘轮门禁 ★ 硬门禁
+        id: s53
+        continue-on-error: true
+        run: |
+          cd 1to1
+          # 先自证（6 条锚点：正例/反例/分桶/基线读取），再判本体 —— 同其它门禁哲学
+          python3 tools/isa_mode_gate.py --self-test
+          python3 tools/isa_mode_gate.py \
+            --ours build/rkgame.rebuilt.elf \
+            --factory golden/factory.rkgame.bin
+
+      - name: 上游符号指纹门禁（技能铁律 90：库名对 ≠ 版本对）
+        id: s24
+        continue-on-error: true
+        run: |
+          cd 1to1
+          # 血泪：项目长期记录「XUnzip = Wischik zip_utils」——**名字对、版本错**。
+          #   工厂 TUnzip::Unzip 仅 28 B(+.part.7 488 B)、我们 1608 B；unzOpenCurrentFile
+          #   工厂单参数、我们双参数；工厂 TUnzip::Open 84 B 且无 GetCurrentDirectory。
+          #   ⇒ 行为分歧：工厂优雅打印 `open %s fail`，我们继续走到 unzOpenCurrentFile 崩溃。
+          #   判据：同源码不同编译器的 size 差通常 < 2×；≥8× 基本是版本/实现不符。
+          #   已知未对齐项登记在 tools/upstream_fingerprint_baseline.txt（修好一项须删一行）。
+          python3 tools/scan_upstream_fingerprint.py
+
+      - name: C++ mangled 签名对拍（Itanium ABI）★ 硬门禁
+        id: s25
+        continue-on-error: true
+        run: |
+          cd 1to1
+          # 背景（第 45 轮实测）：`TUnzip::Find` / `unzOpenCurrentFile` 这类 **C++ 包装层**
+          #   此前只有"函数尺寸比"这一弱指标，而尺寸差多数来自"内联 vs 外调"（铁律 112）
+          #   ⇒ 真实签名差异只能靠人肉 diff 发现。实测抓到两处：
+          #     · 工厂 `_Z18unzOpenCurrentFileP5unz_s`（单参） vs 我们 `..._sPKc`（双参）
+          #     · 我们 `TUnzip::Find` 多一个 264 B 栈缓冲 + `strcpy`（工厂直接透传 tname）
+          #   而**参数的个数与类型全部编码在 mangled 名里** ⇒ 可机械对拍，且与编译器无关。
+          # 判据：按名字部分配对，比较参数编码集合；后缀 `.isra/.part/.constprop/.llvm` 先归一。
+          # 自证：3 条正向锚点（状态感知打印）+ 1 条归一化锚点（`.part.N` 必须被剥离）。
+          # 台账棘轮：签名不一致 + 「我们独有」两类，均只许缩小。
+          python tools/scan_cxx_abi.py             --factory golden/factory.rkgame.bin --ours build/rkgame.rebuilt.elf             --ledger tools/cxx_abi_pending.txt
+
+      - name: 上游库公有 API 集合对拍（版本钉错检出）★ 硬门禁
+        id: s26
+        continue-on-error: true
+        run: |
+          cd 1to1
+          # 背景（2026-09-18 实测）：上游库**版本钉错**不会让任何编译/链接门禁报错，只会静默改行为。
+          #   机械证据：我们的 stb_truetype 里存在 `stbtt_FindSVGDoc`/`stbtt_GetCodepointSVG`/
+          #   `stbtt_GetGlyphSVG`（**SVG 支持自 v1.22 才引入**）与 `stbtt_GetKerningTable*`，
+          #   而工厂二进制**没有**这些符号；同类还有 mini-XML 6 个、Helix MP3 2 个 ⇒ 共 14 项。
+          #   判别"是版本旧还是被 --gc-sections 裁剪"的依据：工厂**保留了同样没被游戏使用的**
+          #   `stbtt_PackFontRanges*` 等公有 API ⇒ 没做裁剪 ⇒ 确系版本更旧。
+          # 判据：只看上游库公有 API（过滤 isra/part 内联重命名）；"我们多出"入台账棘轮，**新增即失败**。
+          python tools/scan_symbol_delta.py --ours build/rkgame.rebuilt.elf \
+            --pending tools/upstream_api_pending.txt
+
+      - name: 调用点实参寄存器对拍（工厂=对照组）★ 硬门禁
+        id: s27
+        continue-on-error: true
+        run: |
+          cd 1to1
+          # 背景（2026-09-17 实测）：ARM 上"调用点少设一个实参寄存器"= 传寄存器垃圾。
+          #   已实证：`stbtt_GetFontVMetrics(font,&fontascent,0)` —— 原厂源码同为 3 参，
+          #   但 GCC 6.2.0 构造 r2=0 时顺带 `mov r3,#0`（**恰好安全**），
+          #   我们用 clang 直接 `mov r2,#0` ⇒ r3 任意 ⇒ 函数体 `if (lineGap) *lineGap=...`
+          #   变成**野写**。这类"依赖寄存器副产物的脆弱性"是 1:1 替代必须显式化的东西。
+          # 判据：逐 (调用者,被调者) 对拍两侧的"实参寄存器设置集合"，取交集后比差。
+          # 自证三级：① 同 ELF 对拍必须 0；② 人工核对过的锚点必须被量到；
+          #          ③ 锚点必须出现在**最终违例表**中（端到端）。
+          # 台账棘轮：已知项入 tools/livein_args_pending.txt；**新增即失败**。
+          python tools/scan_livein_args.py \
+            --factory golden/factory.rkgame.bin --ours build/rkgame.rebuilt.elf \
+            --ledger tools/livein_args_pending.txt
+
+      - name: 逐函数「调用点个数」对拍（源码级，与 codegen 无关）★ 硬门禁
+        id: s28
+        continue-on-error: true
+        run: |
+          cd 1to1
+          # 背景（2026-09-17 实测）：场景 E 的执行集合差集里发现
+          #   `mui_setting -> mui_outputxy_t` 的**二进制 bl 数 工厂 13 / 我们 8**，
+          #   一度以为"漏了 5 次字符串绘制调用"。核查结论：
+          #     · 源码级（Ghidra per-function C vs src/proprietary）：**13 / 13 一致**
+          #     · 二进制层差异来自 clang 的 **cross-jumping**（把工厂两处调用
+          #       `sub r2,#10` / `sub r2,#6` 用 `mvn r7,#9` + `mvneq r7,#5` 合并成一处）
+          #   ⇒ **二进制层的调用点计数不是保真度指标**；本门禁改用**源码级调用表达式计数**，
+          #     这是目前**唯一**能抓到"我们漏了一次调用"这类缺陷的机械检查。
+          # 自证：正向锚点 2 条（人工逐行核对）+ 负向锚点 4 条（证明 mangled 名归一化生效）。
+          # 台账棘轮：tools/call_counts_pending.txt（当前 0 项）—— 新增即失败。
+          python tools/scan_call_counts.py --root . \
+            --ledger tools/call_counts_pending.txt
+
+      - name: 变参函数保真度门禁（Ghidra 会把 `f(char*, ...)` 渲染成单参数）
+        id: s29
+        continue-on-error: true
+        run: |
+          cd 1to1
+          # 血泪：RARCH_LOG 丢了 `...` ⇒ RARCH_LOG_V 的 va_list 取到调用者的 r1 残留
+          #   ⇒ vfprintf 把字符串自己的内存当参数列表 ⇒ 崩在 libc strlen（观测窗口停在 18/32）。
+          #   工厂侧特征：`push {r0,r1,r2,r3}`（全 .text 仅 4 处）；重建侧 LLVM 用 `stm rX,{r1,r2,r3}`。
+          FACTORY_ELF=golden/factory.rkgame.bin python3 tools/scan_varargs_fns.py
+
+      - name: 刻度 A（源码级工厂依赖）普查 ★ 硬门禁
+        id: s30
+        continue-on-error: true
+        run: |
+          cd 1to1
+          # 背景（2026-09-23）：`fidelity_audit.py` 的**二进制口径**（扫 .text 里落在
+          #   `.fimg_*` 区间的 4 字节值）已被证明不可用：它报 10007，而真值是**源码里
+          #   对工厂符号的引用数**。改用本工具：符号清单以**链接产物 ELF 的 .fimg_* 段符号**
+          #   为准（权威，自带段归属），引用点从 src/ 源码统计，并显式排除
+          #   globals.h（声明表）与 factory_image.S（定义）。
+          # 本步骤同时跑正反双向自证（注释/字符串/假名/排除规则四个反例态）。
+          python3 tools/fidelity_source_deps.py --self-test
+
+      - name: DCE 引用差门禁（工厂数据引用被 -Os 消除）★ 硬门禁
+        id: s31
+        continue-on-error: true
+        run: |
+          cd 1to1
+          # 背景（2026-09-23，GAP 16.99）：Ghidra 会把工厂栈上**一个连续缓冲**按类型拆成
+          #   若干独立局部量，原指令却用 `p = &local_150; p = p + 1` **跨对象步进** ——
+          #   这在 C 里是**未定义行为**，GCC/clang 据此把后续槽的写入**整体删除**。
+          #   实测 `core/FUN_002b6c14_FBA_Load.c`：-O0 有 11 个工厂数据引用、-Os 只剩 2 个
+          #   ⇒ 原厂「10 条候选 core 路径」的链退化成 1 条。产物照样能链接、能启动，
+          #   **任何静态门禁都不报**（符号只是"少了一个"，不是"未定义"）。
+          # 判据：对同一 .c 只改优化级别编译两次，Δ = UNDEF(-O0) 减去 UNDEF(-Os) 的 DAT_/UNK_。
+          #   台账棘轮：存量登记在工具内 ALLOW（必须缩小），**表外新增即失败**。
+          ZIG="$(python3 -c 'import ziglang,os;print(os.path.join(os.path.dirname(ziglang.__file__),"zig"))')"
+          CC="$ZIG cc" python3 tools/dce_ref_diff.py --out report/dce_ref_diff.txt
+
+      - name: 数据模块「重生成契约」门禁 ★ 硬门禁
+        id: s32
+        continue-on-error: true
+        run: |
+          cd 1to1
+          # 背景（2026-09-23）：`tools/regen_data.sh` 会**重写**已提交的 linker/factory.ld
+          #   与 src/data/factory_image.S，而这两份文件含**多次手工修复**；生成器一旦没跟上，
+          #   每跑一次 regen 就**静默回退一次**（实测：regen 后 .ld 少了 GAP 16.69/16.71 的修复，
+          #   把 .data/.bss/.text 又钉回 0x01000000/0x02000000/0x05000000 ⇒ 真机 exec 零日志）。
+          # 本步骤断言不变量：① 无钉死运行时地址；② RELRO 族独立且排在 .data 之前、.data 页对齐；
+          #   ③ 别名数棘轮（防「用 MISSING 而不是全量 UNDEF 重生成」导致 934→17 塌缩）；
+          #   ④ 文本产物纯 LF；⑤ 关键小段存在。
+          python3 tools/check_regen_contract.py --self-test
+
+      - name: 转写完整性门禁（我们的源码 vs Ghidra 逐函数原始 C）★ 硬门禁
+        id: s33
+        continue-on-error: true
+        run: |
+          cd 1to1
+          # 背景（2026-09-24，第 58 轮）：`prop_equiv` 用**体量比**判等价，但它分不清两件事：
+          #   (a) **codegen 差异**（同一份 C，clang/zig -Os 与工厂 GCC 6.2 -Os 本就不同；
+          #       而且我们的 C 是 Ghidra **抽象后**的渲染，常更"干净" ⇒ 编出来更短）；
+          #   (b) **转写缺失**（把 Ghidra 的 C 抄进 src/proprietary 时漏了语句）。
+          #   ⇒ 体量偏小时两者都会触发，不能只凭它下结论。
+          # 本门禁用**权威对照**（02-ghidra-c/03-per-function）在**源码级**判：
+          #   重建契约 = 「我们的文件 = Ghidra 的文件 + 注入的 include/头注释」，
+          #   所以**调用总数不得少于 Ghidra**（少了 = 调用消失 = 真漏语句 ⇒ FAIL）。
+          # ★ 判据收紧过一次：首版拿"调用**名集合**不同"当 FAIL，全量跑出 5 个假阳性
+          #   （OpenZipU G5/O5、GetZipItemA G2/O2…—— **总数完全相同**，只是 C++ 成员函数
+          #   / `new`/`delete` 的写法改名）⇒ 收紧为「**总数变少**才 FAIL」，名不同归 INFO。
+          #   语句数（`;` 计数）偏少只进"待核"清单（宏/多语句行/声明合并会干扰）。
+          # ★ 仪器自证先行（含「语料解析三态」）：先把工具本身验一遍，再让它给结论。
+          #   三态 = ① 正常态采用语料 ② CI 近似态（只有仓内 tar.gz）能解包并用
+          #          ③ 缺陷态（三者皆无 / tar 半包）必须 fail-closed，**绝不静默跳过**。
+          # ★ 先打印**语料来源**（证据）：三个候选都缺时本步 exit 2 ⇒ 后面那道门禁根本不会被"空跑通过"。
+          #   CI 里没有 GHIDRA_PERFUNC、没有 dev 路径 ⇒ 必然走 `golden/ghidra-perfn.tar.gz` 分支，
+          #   所以这一行同时是"tar 分支在 CI 真的被走到"的在线证据。
+          python tools/ghidra_corpus.py
+          python tools/src_transcript_parity.py --self-test
+          python tools/src_transcript_parity.py
+
+      - name: 函数组归一化口径自证（修 prop_equiv 的克隆后缀配对）★ 硬门禁
+        id: s34
+        continue-on-error: true
+        run: |
+          cd 1to1
+          # 背景（2026-09-24）：我们的 C **标识符不能带点** ⇒ 转录工厂的
+          #   `code_convert.constprop.22` 时函数名写成 `code_convert_constprop_22`（点→下划线）。
+          #   旧 `norm_name` 只剥**点号**形式 ⇒ 两侧永远配不上 ⇒ 被**误报 MISSING**（实测 2 个）。
+          # 本步骤自证归一化规则（8 条正反例，含"不该误伤 `foo_part_bar`"），
+          # 并按**归一化组求和**对拍体量（与 prop_equiv 的"单代表"口径互补）：
+          #   实测 `run_process` / `GetZipItemA` 在组求和后**转 OK** ⇒ 那两条原先确是口径伪影。
+          python tools/equiv_group_sum.py --self-test
+
+      - name: 差分执行器自证（Unicorn 逐函数对拍；**不依赖本项目数据**）★ 硬门禁
+        id: s35
+        continue-on-error: true
+        run: |
+          cd 1to1
+          # 为什么必须自证：这个仪器是"判定等价性"的**尺子**，尺子错了所有结论都错。
+          # 自证用 zig 现场编两个 ARM32 静态 ELF（独立于本项目）：同一份源码编两次 → 必须 PASS；
+          # 把循环里的乘数 3 改成 5 → 必须 DIVERGE 且差异定位到 ret。
+          # 若这里红，说明**尺子坏了**，后面的对拍结论一律不可信。
+          python tools/diff_exec.py --self-test
+
+      - name: 差分执行对拍（工厂 vs 重建产物，棘轮台账）★ 硬门禁
+        id: s36
+        continue-on-error: true
+        run: |
+          cd 1to1
+          # 判据（比什么）：停止类别 / 返回值 / 外部调用序列 / 数据区访存指纹(地址,宽度,读写)
+          #   / 数据区终值 —— 都是"布局无关"的可观测量。
+          # 不比（为什么）：机器码字节、指令数、栈帧布局、内部调用序列 —— 工厂 GCC 6.2 与我们
+          #   clang 必然在这些量上发散，**它们不是判据**（GAP 16.43 同一条纪律）。
+          # 棘轮：台账 tools/diff_exec_pending.txt 记录已知发散函数集，**只允许减少**；
+          #   新增发散 ⇒ 本步红。这样"修一个坏一个"不会悄悄溜过去。
+          #   ★ 台账是"待核债务"不是"已证明缺陷"：每条都需逐条定性（详见 GAP 17.07）。
+          python tools/diff_exec.py --batch --steps 3000 \
+            --out report/diff_exec.txt \
+            --dump-rows report/_rows.json \
+            --ledger tools/diff_exec_pending.txt
+
+      - name: 发散**类别**归约（把 N 条发散聚成若干根因类别）
+        id: s37
+        continue-on-error: true
+        run: |
+          cd 1to1
+          # 为什么（GAP 17.14）：逐条修发散 = 打地鼠；实测**一次根因能同时消掉 20 个函数**
+          #   （mxml 的 file-static `_mxml_key` 私有副本一例）。本步骤把"N 个观测"
+          #   归约成"若干类别"，让下一次该打哪个根因**从报告里自己浮出来**。
+          #   `--self-test` 的锚点是**机制稳定**的事实（含"曾因仪器盲区误报的函数必须 PASS"），
+          #   不是"某函数当前判为发散"这种与仪器状态耦合的观测。
+          python tools/diverge_cluster.py --self-test
+          python tools/diverge_cluster.py --top 12 --out report/diverge_cluster.txt
+          echo '--- 类别归约（前 40 行）---'
+          head -40 report/diverge_cluster.txt
+
+      - name: ★ 访存内联等价：判据自证 + 与尺子**交叉核对**（同一分母不许两个值）
+        id: s45
+        continue-on-error: true
+        run: |
+          cd 1to1
+          # 为什么（§0.29-F P0'）：`calls_ext` 早有"内联等价"判据，**访存**没有 ⇒
+          #   工厂把共享子过程内联进调用方、我们保留成独立函数这种**几何搬家**
+          #   会被算成 DIVERGE ⇒ 整类假发散。
+          # 判据真源 = tools/inline_move.py（尺子只**调用**它，纪律 69）。
+          # 本步骤做两件事，缺一不可：
+          #   ① 判据**自证**（含"只解释 1/3 条一侧键不得判 FULL"的洗白回归锚点）；
+          #   ② **交叉核对**：尺子写进明细 meta 的 `inline_move_equiv` 名单，
+          #      必须与离线判据算出的集合**逐元素相同** —— 否则就是"同一分母两个值"，
+          #      正是本项目反复吃亏的那类缺陷（口径不一致必须可见，不得静默）。
+          python tools/inline_move.py --self-test
+          python tools/inline_move_audit.py report/_rows.json --verify-meta
+
+      - name: ★ 「我方第二份副本」等价性门禁（数据宇宙不许有未定性的分叉）
+        id: s46
+        continue-on-error: true
+        run: |
+          cd 1to1
+          # 为什么（§0.42）：我方 ELF 里同时存在**两套数据宇宙** ——
+          #   工厂 VMA 处的地址垫（`src/data/factory_image.S` 的 GLOBAL 别名，不被读）
+          #   与**我们编译出来的副本**（LOCAL，落在 0x4xxxxx，**我们的代码实际读这一份**）。
+          #   实测规模 1376 个对象两份。⇒ "差异只是地址归属" 还是 "两张不同的表"，
+          #   **必须机械核验**，不许靠印象。
+          # 判据（三态，见 `tools/dup_copy_audit.py` docstring）：
+          #   EQUIV        = 字节完全相同 ⇒ 差异只是地址归属
+          #   ★DIFF        = 无指针字段却不同 ⇒ **真内容差异 ⇒ 本步红**
+          #   NEEDS-REVIEW = 含指针字段（`entities[]`/`types[]`）⇒ 须语义复核，只列不判
+          python tools/dup_copy_audit.py --self-test
+          python tools/dup_copy_audit.py
+
+      - name: ★ 目标程序构建事实恢复（DWARF：工具链 / CFLAGS / 源文件树）
+        id: s43
+        continue-on-error: true
+        run: |
+          cd 1to1
+          # 为什么（GAP 17.21）：工厂二进制**没有被 strip**，`.debug_info` 的 `DW_AT_producer`
+          #   里直接写着**编译器版本与全部 CFLAGS**，`DW_AT_comp_dir` 写着**构建目录**
+          #   （实测 = /home/vmuser/Lakka/build.Lakka-a10.arm-8.0-devel/）。
+          #   ⇒ 工具链与优化级别**不许再凭印象写**：本步每次 CI 都重新读一遍并落盘，
+          #     它是"我们的 flags 是否与工厂同源"的唯一真源。
+          #   ★ 硬门禁而非观测项：读不出构建事实 ⇒ 说明金标准被换掉/strip 了，
+          #     那之后所有"对齐工具链"的讨论都失去依据。
+          python3 tools/dwarf_recon.py --selftest
+          python3 tools/dwarf_recon.py --out report/dwarf_recon.txt
+          # 断言对象 = 工具自己保证存在的标记
+          grep -aq 'GCC:' report/dwarf_recon.txt
+          grep -aq 'ARM.attributes' report/dwarf_recon.txt
+          echo '--- 工厂构建事实（关键行）---'
+          grep -aE 'comp_dir|GNU C11|GNU AS|-O2' report/dwarf_recon.txt | head -6
+
+      - name: ★ 外部调用语义模型自证（libc_model；差分器的"眼睛"）
+        id: s38
+        continue-on-error: true
+        run: |
+          cd 1to1
+          # 为什么必须硬门禁（GAP 17.16）：差分器原先对**所有**外部调用一律返回 0。
+          #   对**指针返回型**函数这等于"返回 NULL" ⇒ 被测代码一解引用就 READ_UNMAPPED
+          #   ⇒ 那 4 个函数被判发散是**尺子的缺陷**，并把 18 个函数挡在"不可观测"之外。
+          #   本步骤断言模型的表/语义自洽（ctype 位定义与谓词交叉验证、别名指向真实实现、
+          #   指针返回型必须建模、堆不清零）。**模型坏了 ⇒ 后面所有差分结论都不可信**，
+          #   所以它必须是硬门禁而不是观测项。
+          python3 tools/libc_model.py
+
+      - name: 审计：我们 vs 原厂（四段 + 发散→根因类别；报告型）
+        id: s39
+        continue-on-error: true
+        run: |
+          cd 1to1
+          # 为什么（GAP 17.15）：`diff_exec` 的汇总行只给 PASS/DIVERGE 四个数，
+          #   **不回答"发散落在谁的代码里"**。而"落在第三方库"与"落在我们自写的专有代码"
+          #   性质完全不同 —— 混在一起就会把"追第三方库版本差异"当成进度。
+          #   ★ 复用 `--cache`（key 含**尺子自身**的 sha256）⇒ 单轮只付一次差分的钱。
+          python3 tools/audit_vs_factory.py --selftest
+          python3 tools/audit_vs_factory.py --steps 3000 \
+            --cache build/_audit_verdicts.json --out report/audit_vs_factory.txt
+          echo '--- 覆盖（按来源分桶）---'
+          sed -n '/---- 大类 ----/,/^$/p' report/audit_vs_factory.txt
+          echo '--- 行为（按来源分桶）---'
+          sed -n '/每个桶的判定矩阵/,/一致性自检/p' report/audit_vs_factory.txt
+          echo '--- 发散 → 根因类别 ---'
+          sed -n '/类别            个数/,/^$/p' report/audit_vs_factory.txt
+
+      - name: 末尾标签门禁（真 GCC 不容忍、clang 容忍）★ 硬门禁
+        id: s44
+        continue-on-error: true
+        run: |
+          cd 1to1
+          # 为什么（第 66 轮缺陷 + 2026-09-27 审计补漏）：
+          #   真实 GCC 6.3（`-std=gnu11`）对 `LAB_...:` 紧跟 `}` 报
+          #   `error: label at end of compound statement`，而 **clang 容忍** ⇒
+          #   只用 clang/zig 编译时该缺陷**从不暴露**。
+          #   ★ 补漏发现两件事（都属"造了闸门却没上锁"）：
+          #     ① 本门禁此前**从未接进任何 workflow/脚本** ⇒ 永远不会让构建变红；
+          #     ② 它自己的 --selftest 有 1 条失败（"连续两个末尾标签"只报 B、漏报 A）
+          #        ⇒ 闸门自证都没过，却在日志里宣称"0 处"。两处本轮都已修。
+          python3 tools/scan_trailing_label.py --selftest
+          python3 tools/scan_trailing_label.py --root .
+
+      - name: 门禁汇总（写入 Job Summary）
+        id: s40
+        if: always()
+        run: |
+          cd 1to1
+          {
+            echo '## 1to1 门禁汇总'
+            echo
+            echo '```'
+            grep -aE '语法通过率|类型正确率|假绿' report/recon_build.txt 2>/dev/null | head -4
+            echo
+            grep -aE '重复定义|未解析引用|MISSING|upstream|结论' report/link_audit.txt 2>/dev/null | head -8
+            echo
+            grep -aE '全局符号命中率|局部符号命中率|受检符号|越界符号|结论' report/verify_layout.txt 2>/dev/null
+            echo
+            echo "link_full_err 字节数: $(wc -c < report/link_full_err.txt 2>/dev/null || echo n/a)"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY" 2>/dev/null || true
+
+      - name: 上传报告
+        id: s41
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: 1to1-p2a-report
+          path: 1to1/report/
+          if-no-files-found: warn
+
+      - name: 中间产物新鲜度门禁（陈旧 .o 会污染判据，必须最先跑）
+        id: s51
+        continue-on-error: true
+        run: |
+          cd 1to1
+          # ★ 2026-10-05（第 151 轮）引入，第 152 轮提至**所有判据之前**。
+          # 背景（本项目最隐蔽的一类假信号）：
+          #   第 150 轮据「只换一个 .o 后重链」的 A/B 得出「flag 净账 −1，不采纳」，
+          #   第 151 轮追查发现**那个结论是假的** ——
+          #     build/upstream/mp3_buffers.o 的 mtime 比 buffers.c **早 4.5 小时**
+          #     （上游对象没跟着第 144 轮的源码修改重编），
+          #     于是「用陈旧 upstream 链出的产物」里 xmp3_AllocateBuffers 仍指向 memset PLT
+          #     ⇒ batch 报「新增 2 个 DIVERGE」⇒ 被误读成 flag 造成回退。
+          #   实测：同一份 obj 连续重链两次 sha **完全相同** ⇒ 链接可复现，元凶就是陈旧 .o。
+          # ★ 为什么必须**排在最前**：陈旧产物会让**其余所有判据**的结论一起失真，
+          #   且症状（"某函数突然发散"）与"真的回退"完全一样。
+          #   先跑它 ⇒ 若 FAIL，后面 s47/s48/s50/s49 的结果只能当"待复核"，不能直接采信。
+          python3 tools/stale_artifact_gate.py --fix-hint
+
+      - name: 重复实现门禁（同名全局函数在多个 TU 各自定义）
+        id: s47
+        continue-on-error: true
+        run: |
+          cd 1to1
+          # ★ 2026-10-05（第 146 轮）引入。背景：
+          #   工厂二进制里 `ClearBuffer` 只有**一个** GLOBAL 符号（0x2bdefc, 32B），
+          #   而我方代码库曾有**两份**独立实现（复刻版 + 上游 static 版），靠 static
+          #   回避了链接冲突 —— 表面全绿，代价是两份实现的 codegen 各走各的：
+          #   上游那份被 clang 识别成 memset 尾调用、复刻那份被内联掉，
+          #   导致 `xmp3_AllocateBuffers` / `MP3InitDecoder` 双双 DIVERGE，
+          #   而根因**完全不在这两个函数上**（真正的差异是"调自己的 ClearBuffer"
+          #   还是"调 libc memset"）。删掉重复实现后 DIVERGE 17 → 16。
+          # ⇒ 本门禁把那次人工发现固化为常设检查。
+          # ⚠ 它是**源侧**门禁（查"多实现"），产物侧的"漏实现"只作观察项报出、
+          #   不参与失败判定（gcc 的 .part/.isra/.constprop 命名差异会造成假红）。
+          python3 tools/dup_symbol_gate.py
+
+      - name: 「工厂有定义我方缺失」符号分类（命名归一后再判缺）
+        id: s48
+        continue-on-error: true
+        run: |
+          cd 1to1
+          # ★ 2026-10-05（第 146 轮）引入。背景：
+          #   直接比对两侧 FUNC 符号集合会得到「工厂有、我方缺 19 个」，
+          #   逐项核实后**全部有解释**（5 个 CRT 口径 + 11 个 gcc 克隆后缀命名差异
+          #   + 2 个 tail-call thunk + 1 个 static inline 被内联），
+          #   **真漏实现 = 0**。不归一化就会把这些差异当成缺口 ⇒ 假红。
+          # ⇒ 本步骤先做命名归一（点号/下划线两种克隆后缀、两侧对称），
+          #   只让「归一后仍缺」的参与失败判定。
+          python3 tools/missing_func_classify.py
+
+      - name: 分配类 builtin 合并形态留痕（malloc+memset → calloc）
+        id: s50
+        continue-on-error: true
+        run: |
+          cd 1to1
+          # ★ 2026-10-05（第 151 轮）引入。背景：
+          #   clang 会把 `p=malloc(n); memset(p,0,n);` 合并成 `calloc(n,1)`，
+          #   工厂 gcc 6.2 不合并 ⇒ 运行期 `calls_ext` 出现真实差异
+          #   （TestLibz0 实测：工厂 malloc+memset vs 我方 calloc）。
+          #   第 150 轮实测 `-fno-builtin-malloc` 可精确对齐工厂形态。
+          # ⚠ 本步骤**只登记不判失败**：合并是合法优化，是否收敛以
+          #   `diff_exec` 的运行期 calls_ext 为准；这里是静态形态留痕，
+          #   供人工复核时快速定位（两侧口径统一走 plt_map，勿改）。
+          python3 tools/builtin_merge_gate.py --all
+
+      - name: 上游定点宏 codegen 语义门禁（MULSHIFT32 等，MP3 族）
+        id: s49
+        continue-on-error: true
+        run: |
+          cd 1to1
+          # ★ 2026-10-05（第 149 轮）引入。背景：
+          #   helix 的 `MULSHIFT32(x,y) = ((int64_t)x*(int64_t)y) >> 32` 取**高 32 位**。
+          #   若编译器把该语义整体丢掉，MP3 解码输出会被污染，而**编译/链接/ABI 全绿**，
+          #   只有行为差分能发现 ⇒ 需要一个静态可拦的检查。
+          #   判据只管「有没有 64→高 32 位乘法」（smmul/smull/umull/smal/umal），
+          #   **形态差异不判失败**（第 149 轮已用 qemu-arm 8/8 实测语义等价）。
+          python3 tools/mulshift_gate.py
+
+      - name: 门禁总账（★ 逐步骤收齐：任何一步失败都在这里一次性报全并硬失败）
+        id: s42
+        if: always()
+        run: |
+          cd 1to1
+          # 背景（GAP 17.11）：本 job 是单 job 顺序执行 30+ 步；Actions 的语义是
+          #   **第一步失败 ⇒ 后面所有步骤一次都不跑** ⇒ 一轮 CI 只暴露一个缺陷，
+          #   判定能力被建在稀缺资源（Actions 分钟）上 ⇒ 无法收敛。
+          #   （实测：`check_types` 一红，`diff_exec` 两步 + `dce_ref_diff` + `regen_contract`
+          #   + `src_transcript_parity` 等 20+ 步在 CI 里**从未执行过**，而本地全绿。）
+          # 做法：各门禁步骤带 `continue-on-error: true`（单独看会掩盖失败），
+          #   由本步骤读 `toJSON(steps)` 把**所有**非 success 步骤一次列全并硬失败。
+          #   ⇒ 净效果：失败不被掩盖，且**一轮看完所有失败**。
+          python3 tools/ci_gate_summary.py
+        env:
+          # `outcome` = 忽略 continue-on-error 后的真实结果（这正是我们要的）
+          STEPS_JSON: ${{ toJSON(steps) }}

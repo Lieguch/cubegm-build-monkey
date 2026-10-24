@@ -25,14 +25,15 @@
 ### 约束 1 —— 部署架构（唯一形态）
 
 ```
-CNB 代码托管  +  CNB 云开发  +  GitHub 提交触发 CI 构建
+CNB 代码托管  +  CNB 云开发（额度耗尽 → ModelScope mynotebook 替代）  +  GitHub 提交触发 CI 构建
 ```
 
 - **CNB** = 代码托管（`lieguch/cubeGM`，main 分支为权威线）
-- **CNB 云开发** = 唯一的编译 / 测试 / 调试执行环境
-    
+- **CNB 云开发** = 编译 / 测试 / 调试执行环境（**额度已耗尽**，不可再用）
+
   （工作区是**临时**的 ⇒ 缓存不跨区 ⇒ 换区必须能自举，见 `XUNZIP-BOOTSTRAP.md`）
-- **GitHub 提交触发 CI** = 构建验证路径
+- **ModelScope mynotebook** = CNB 替代构建环境（CPU 8核32G，长期免费，持久化 /mnt/workspace，见 `MODELSCOPE_BUILD_GUIDE.md`）
+- **GitHub 提交触发 CI** = 构建验证路径（推送后自动运行 1to1-verify + 1to1-qemu-behav）
 - ❌ 不得提出"在本机开服务/端口/常驻进程"的方案
 - ❌ 不得把构建、差分、门禁跑到本机
 
