@@ -38,9 +38,69 @@ void mui_DisplayThumbnail(void)
   gh_u1 auStack_2d8 [128];
   char acStack_258 [128];
   char acStack_1d8 [128];
-  gh_u1 auStack_158 [296];
-  size_t local_30;
-  
+  /* ★★★ R305 根修（真机 SIGSEGV 归因 · ZIPENTRY 尺寸/取址族 · 本轮真机实证）：
+   *
+   * 【症状】真机 0.2-0.4s 闪重启；crash.txt = SIGSEGV si_code=1(MAPERR)
+   *   si_addr=0x10001000（不在 /proc/self/maps 任何区 ⇒ 野指针），ms=5868；
+   *   调用链 UnzipItem → TUnzip::Unzip → unzReadCurrentFile → inflate
+   *   → inflate_blocks → inflate_codes（pc=0x60d7d4 落在 inflate_codes sym@0x60d404+2384 内）。
+   *   寄存器 r3=0x10001000（= si_addr）、r2=0xb2f116d8（合法映射）⇒ 解压中读到坏指针。
+   *
+   * 【机制 · 我方 ELF 机器码实锤】本函数 `size_t local_30;` **声明后从未赋值**
+   *   ⇒ -Os 下 r0 残留 ⇒ `malloc(local_30)` 实为 **malloc(0)**（实测机器码 0x4e558c
+   *   `bl 0x4015d0`，其前 r0 的最后写入 = FindZipItemA 的返回值 0）。
+   *   随后 `UnzipItem(iVar1,local_38c,__ptr,0,3)` 走 ZIP_MEMORY 路径：工厂
+   *   TUnzip::Unzip 以 16KB 为块循环填满 dst（unzReadCurrentFile(uf,out,16384);
+   *   out += 16384;）⇒ dst 尺寸不足 ⇒ 连续越界写 ⇒ 堆破坏 ⇒ inflate 内部
+   *   解引用坏指针 ⇒ SIGSEGV ⇒ 设备重启（0.2-0.4s 闪重启即此因）。
+   *
+   * 【工厂真相 · 权威源 tool/factory_t1.txt（835 函数带符号反汇编）+ 字节指纹校准】
+   *   - 本函数工厂真实基址 = 0x14f84 - 0xb474 = **0x9B10**
+   *     （校准方式：`sub sp,sp,#884`（e24ddfdd）在 factory_text.bin 全 blob 唯一命中
+   *      @0xb478，且 +32 处 `mov r2,#128` 恰为 idx9 ⇒ 偏移 0xb474 对应 Ghidra 0x14f84）
+   *   - 工厂把 ZIPENTRY 放栈上：`add r9,sp,#576`（= sp+144*4）
+   *   - 工厂 malloc 尺寸 = `LDR r0,[sp,#872]` = ZIPENTRY + 296 = **unc_size**
+   *     （原始字 @0x15080 `e59d0368` = LDR r0,[sp,#872]；@0x15084 `ebffd1ac` = BL malloc）
+   *   ⇒ 工厂语义 = `malloc(unc_size)`，与 Find → Get 填充的
+   *      `ze->unc_size = ufi.uncompressed_size`（src/upstream/xunzip/unzip.cpp:3959）精确对应。
+   *
+   * 【布局】ZIPENTRY sizeof = **304**（工厂 `memset(r0,#304)` + Get 的 304B memcpy 自洽；
+   *   unc_size@296、额外字段@300）。原声明 **296B 少 4 字节** ⇒ unc_size 落在缓冲外。
+   *
+   * 【修复】本地 ZIPENTRY 改用 R284 基建 `ze_t`（304B、对齐 4、含 `_296_4_`），
+   *   malloc 实参 = `auStack_158._296_4_`（= unc_size），删除未赋值的 local_30。
+   *   顺带消除原 `gh_u1[296]` 的非对齐 int 访问隐患（改后偏移 296 处按对齐 4 访问）。
+   *
+   * 【回退】本段整体还原为 `gh_u1 auStack_158[296]` + `size_t local_30` +
+   *   `__ptr = malloc(local_30);` 即可（但会重新引入 malloc(0) 崩溃）。 */
+  ze_t auStack_158;
+
+  /* ★★★ R326（2026-11-06，真机 21 轮 SIGSEGV 防御）：
+   *   真机 21 轮 crash：缩略图线程在 000.dat 遍历中 fread 内部 SIGSEGV
+   *   （si_addr=0x3a98，pc 在 libc fread，FILE 结构字段被踩）。
+   *   已证伪：UAF（fopen 同地址复用）/双关（17 open=16 close+1 在用）/
+   *   几何并发越界（6b8/6c0/6c4 仅 LoadConfig 写一次）/free×遍历（崩时未按键）。
+   *   已确证：每 1.2s 全量 2×3905 条遍历（找不到时无限重试，清零分支后 index
+   *   不递增）＝30 万次 fread 的病态负载 × 与主线程长并发＝踩踏暴露窗口。
+   *   ★ 修法 A（本条）：缓存「该 index 无缩略图」结论——清零分支即定论，
+   *     后续同 index 直接跳过遍历（可见行为不变：仍显示空白）。
+   *     这把并发/IO 窗口从无限次收窄到 1 次，不动 XUnzip 一行（1:1 安全）。 */
+  static int s_no_thumb = -1;   /* 上次确认「无缩略图」的 index（-1=无缓存） */
+  int want_idx = (int)DAT_003af280;   /* 入口快照：清零分支会把全局清 0，原值在此保全 */
+  if (want_idx != 0 && s_no_thumb == want_idx) {
+    /* 同 index 已确认无缩略图：跳过 000.dat 全量遍历（原清零逻辑保留画面一致） */
+    if (DAT_003af28c != 0 && DAT_003af29c != 0) {
+      int r2;
+      for (r2 = 0; r2 < DAT_003af6c4; r2++) {
+        int off = DAT_003af2a0 * 2 * (r2 + DAT_003af6bc);
+        memcpy((void *)(DAT_003af29c + off + DAT_003af6b8 * 2),
+               (void *)((int)DAT_003af28c + DAT_003af6b8 * 2 + *DAT_003af28c + off),
+               DAT_003af6c0 << 1);
+      }
+    }
+    return;
+  }
+
   puVar4 = auStack_358;
   mui_extract_basepath(puVar4,&file_info_list + DAT_003af27c * 0x404,0x80);
   mui_extract_basename(auStack_2d8,&file_info_list + DAT_003af27c * 0x404,0x80);
@@ -52,28 +112,35 @@ void mui_DisplayThumbnail(void)
   else {
     while( true ) {
       sprintf(acStack_1d8,"%s_%03d.raw",auStack_2d8,DAT_003af280,puVar4);
-      puVar4 = auStack_158;
+      puVar4 = (gh_u1 *)&auStack_158;   /* R305：auStack_158 改 ze_t union，需显式取字节址 */
       /* 证据：15028 add r9,sp,#0x240 + 15060 str r9,[sp]（AAPCS 第 5 参经栈传递）
          → 原厂此处传了 ZIPENTRY 输出缓冲；Ghidra C 漏参并留下死赋值 puVar4 = auStack_158 */
-      iVar2 = FindZipItemA(iVar1,acStack_1d8,1,&local_38c,(ZIPENTRY *)auStack_158);
+      iVar2 = FindZipItemA(iVar1,acStack_1d8,1,&local_38c,(ZIPENTRY *)&auStack_158);   /* R305：ze_t 304B 缓冲（对齐 4） */
       if (iVar2 == 0) break;
       if (DAT_003af280 == 0) {
+        int r2;
+        s_no_thumb = want_idx;   /* R326：登记「该 index 无缩略图」，下次跳过遍历 */
         iVar2 = 0;
-        if (0 < DAT_003af6c4) {
-          do {
-            iVar3 = iVar2 + DAT_003af6bc;
-            iVar2 = iVar2 + 1;
-            iVar3 = DAT_003af2a0 * 2 * iVar3;
-            memcpy((void *)(DAT_003af29c + iVar3 + DAT_003af6b8 * 2),
-                   (void *)((int)DAT_003af28c + DAT_003af6b8 * 2 + *DAT_003af28c + iVar3),
-                   DAT_003af6c0 << 1);
-          } while (iVar2 < DAT_003af6c4);
+        /* ★ R326 修法 B：memcpy 源 DAT_003af28c（menu.raw）无判空——主线程
+         *   mui_run_game/ui_deinit 会 free 并置 0，缩略图线程读到已 free 块
+         *   （悬挂读，确凿缺陷）。判空跳过。 */
+        if (DAT_003af28c != 0 && DAT_003af29c != 0) {
+          if (0 < DAT_003af6c4) {
+            do {
+              iVar3 = iVar2 + DAT_003af6bc;
+              iVar2 = iVar2 + 1;
+              iVar3 = DAT_003af2a0 * 2 * iVar3;
+              memcpy((void *)(DAT_003af29c + iVar3 + DAT_003af6b8 * 2),
+                     (void *)((int)DAT_003af28c + DAT_003af6b8 * 2 + *DAT_003af28c + iVar3),
+                     DAT_003af6c0 << 1);
+            } while (iVar2 < DAT_003af6c4);
+          }
         }
         goto LAB_00015128;
       }
       DAT_003af280 = 0;
     }
-    __ptr = malloc(local_30);
+    __ptr = malloc(auStack_158._296_4_);   /* R305：= unc_size（工厂 LDR r0,[sp,#872] = ZIPENTRY+296）；原为 malloc(local_30) = malloc(0) ⇒ 越界写堆 ⇒ SIGSEGV */
     UnzipItem(iVar1,local_38c,__ptr,0,3);
     blk[3] = DAT_003af6c0;                 /* local_37c = param_2[3] 源高 */
     blk[7] = DAT_003af6b8;                 /* local_36c = param_1[1] 目标左 */
