@@ -14598,3 +14598,41 @@ C. **size==0 全零期 load 跳过**：early 时机彼时 SRAM 必全零（旧�
 ### 第 25 轮验收判据（用户上机）
 - **连续运行 > 5 分钟不崩**（原 2 分钟崩）
 - trace.log 完整不写坏；尾部 ## SUMMARY fwrite 计数不再被写风暴放大
+
+---
+
+## R334（2026-11-30）SRAM 方向纠正——回到原厂 save_directory + 补 mkdir
+
+### 用户纠偏（原话：「方向错了，这是本该支持但原厂没实现的功能，按原厂路径把缺失补上」）
+
+### 重新审视原厂 SRAM 链（铁证，一次定案）
+- `libemu_md.so` = PicoDrive，**完整实现** libretro SRAM 接口：
+  `retro_get_memory_data/size`（`SRam@0x3fbf34`，SAVE_RAM 电池档）齐全
+- 原厂 rkgame 侧 `grep retro_get_memory` **零命中** ⇒ SRAM 持久化 =
+  「core 本就支持、前端义务缺失」，方向该是**补前端**，不是造私有体系
+- 原厂 `environment` 已布线 `GET_SAVE_DIRECTORY(31)` → `work_path/saves`
+- 原厂 `.sav` state 走 `saves/%03d/`（数字目录 = gameType）
+- `saves/003` 数字目录**从无人 mkdir**（两处 mkdir 先例建的都是 ArchivePath
+  名字目录）⇒ 25 轮 `access .sav ret=-1` 铁证
+
+### 此前三处方向错误（本轮一次纠正）
+1. R325 把 SRAM 目录硬改 ROM 目录 = 违背原厂 save_directory 约定
+2. `.srm` 私有格式绕开原厂 `.sav`/save 体系（目录应同前缀同址）
+3. 未补 `saves/003` 数字目录 mkdir
+
+### 修复
+1. `Save/LoadDefaultState` 的 `cgmBase` 回退 `"%ssaves/%03d/%s"`（与 `.sav` 同址）
+2. `sram_persist` 新增 `cgm_ensure_dir`：fopen 前 mkdir 父目录（0755，
+   同原厂 `0x1ed`）
+3. R333 的 `cgm_sram_unbind()`（dlclose 后清 `g_gd/g_gs` 野指针）+ ptr 独立
+   于 size 获取 保留
+
+### 交付
+- CI run `46422314219` 双 job success；诊断门禁 9 符号 PASS
+- upgrade 产物 `bf50e86e`；diag 产物 `cb901f60`
+- 旧版已归档 `_archive/`（R331 upgrade `007d0af1` / R332 diag `cb04ae13`）
+
+### 第 26 轮验收判据（用户上机）
+1. 进 langrisser → 内存档 → 退出 → 再进：**CONTINUE/存档在**（原厂路径生效）
+2. trace 出现 `[sram] load/flush ... saves/003/xx.srm`
+3. **无非故重启**（dlclose 后 cgm_sram_unbind 已清野指针）
