@@ -14570,3 +14570,31 @@ C. **size==0 全零期 load 跳过**：early 时机彼时 SRAM 必全零（旧�
 3. 退出：`[sram] flush enter base=... size0=16384` + `flush SAVE_RAM -> ... (16384 B)` ← **退出落盘**
 4. 再进：`[sram] load ... (16384 B)` ← **档回来了**
 5. **游戏内主菜单出现 CONTINUE / 存档槽有内容** = **功能层验收通过**
+
+---
+
+## R332（2026-11-30）诊断仪写风暴根治 + 专属 PAT 落盘
+
+### 写风暴定案（铁证，非推理）
+- 24 轮 trace 36172 行，3 次测试均 2 分钟崩重启、仅 1 份日志完整
+- tag 分布：IO=29423 + TM usleep=5763 ⇒ 每分钟 ~1.1 万次 SYS_write 小写
+- SD 卡 VFAT 4KB 读改写放大（联网核实 WAF 4~10x）⇒ 写放大拖垮 IO
+
+### 收据 R332（异步批量落盘）
+1. cgm_log_put（用户态缓冲 + 56KB 阈值）+ cgm_log_flush（单次 SYS_write）
+2. cgm_putline/banner/snapshot/summary 全改走 cgm_log_put
+3. 崩/退出/信号路径显式 cgm_log_flush（不丢尾部）
+4. 静态铁证（objdump）：cgm_putline 内不再有 SYS_write，cgm_log_flush 唯一写盘点
+
+### 专属 PAT 落盘（用户提供，2026-11-30）
+- `.pat` 原子替换（旧 `ghp_bApc...` 已失效 401 作废 → 新 `github_pat_...`）
+- `.gitignore` 加 `.pat` 忽略（check-ignore IGNORED ✓）
+- PROJECT-MEMORY.md §3 登记位置/用途/介词纪律，明文只在 .pat
+
+### 交付
+- cgm_diag.c 推送 `e3953e2059`；dispatch run `46410992183` 双 success
+- diagnosis 产物 `cb04ae13`；upgrade 保持 R331 `007d0af1`
+
+### 第 25 轮验收判据（用户上机）
+- **连续运行 > 5 分钟不崩**（原 2 分钟崩）
+- trace.log 完整不写坏；尾部 ## SUMMARY fwrite 计数不再被写风暴放大
