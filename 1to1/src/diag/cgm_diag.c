@@ -56,6 +56,45 @@ static int      g_framefd = -1;
 static unsigned g_logbytes;
 static unsigned g_rot;
 
+/* ★★★★★ R332（2026-11-30 第 24 轮：写风暴定案）。
+ *   症状：真机 2 分钟必崩重启，3 次仅 1 份 trace.log 完整、其余写坏。
+ *   铁证（24 轮 trace 36172 行，tag 分布）：IO=29423 + TM usleep=5763
+ *   ⇒ 每分钟 ~1.1 万次 SYS_write 小写（音频/手柄线程每 16ms 各一条）。
+ *   + SD 卡 VFAT 4KB 读改写放大（WAF 4~10x，联网核实）⇒ 写放大拖垮 IO。
+ *   治本：trace.log 加 64KB 用户态缓冲，攒满 56KB 才一次 SYS_write 批量落盘；
+ *   syscall 次数从 ~1.1 万/分钟 → 个位数。进程崩/退出时 cgm_log_flush 强制落盘
+ *   （不丢崩溃前尾部证据），由 cgm_lifecycle / on_crash / on_timer_sig 调用。 */
+#define CGM_LOGBUF_SZ    (64u << 10)   /* 64 KB 用户态日志缓冲 */
+#define CGM_LOGBUF_FLUSH (56u << 10)   /* 攒到此值即批量落盘（留 8KB 余量防单条溢出） */
+static char         g_logbuf[CGM_LOGBUF_SZ];
+static unsigned     g_logbuf_len;
+static volatile int g_log_flushing;    /* 重入保护（信号处理里也可能 flush） */
+
+/* 把日志缓冲一次写盘；失败不可见则记录计数（R303 口径） */
+static void cgm_log_flush(void)
+{
+    if (g_logfd < 0) return;
+    if (g_logbuf_len == 0) return;
+    unsigned off = 0;
+    while (off < g_logbuf_len) {
+        long r = sc3(SYS_write, g_logfd, (long)(g_logbuf + off), (long)(g_logbuf_len - off));
+        if (r <= 0) { g_werr++; g_werr_no = errno; break; }
+        off += (unsigned)r;
+    }
+    g_logbytes += g_logbuf_len;
+    g_logbuf_len = 0;
+}
+
+/* 追加一条日志（用户态缓冲，攒满批量落盘） */
+static void cgm_log_put(const char *p, unsigned n)
+{
+    if (g_logfd < 0) { return; }
+    if (n > CGM_LOGBUF_SZ) n = CGM_LOGBUF_SZ;   /* 防御：单条不可能超过 64KB */
+    if (g_logbuf_len + n > CGM_LOGBUF_SZ) cgm_log_flush();   /* 缓冲将溢出则先落盘 */
+    for (unsigned i = 0; i < n; i++) g_logbuf[g_logbuf_len++] = p[i];
+    if (g_logbuf_len >= CGM_LOGBUF_FLUSH) cgm_log_flush();
+}
+
 static cgm_frame_t g_ring[CGM_RING_FRAMES];
 static volatile unsigned g_rpos;      /* 单调递增；下标 = g_rpos & (N-1) */
 static volatile unsigned g_depth;
@@ -235,14 +274,14 @@ void cgm_putline(const char *tag, const char *fmt, ...)
     va_end(ap);
     buf[n++] = '\n';
     if (g_logbytes > CGM_LOG_MAX_BYTES) {          /* 轮转一次 */
+        cgm_log_flush();
         sys_close(g_logfd);
         sys_open(CGM_DIAG_ROOT "/trace.1.log", 0x0001 | 0x0040 | 0x0200, 0644);
         g_logfd = sys_open(CGM_DIAG_ROOT "/trace.log", 0x0001 | 0x0040 | 0x0400 | 0x0200, 0644);
-        g_logbytes = 0; g_rot++;
+        g_logbytes = 0; g_rot++; g_logbuf_len = 0;
         wstr(g_logfd, "  ## rotated\n");
     }
-    wraw(g_logfd, buf, (unsigned)n);
-    g_logbytes += (unsigned)n;
+    cgm_log_put(buf, (unsigned)n);
     /* 同上：IO 事件也不再算"UI 有进展"（声音线程/驱动线程也会产生 IO） */
 }
 
@@ -312,8 +351,8 @@ static void cgm_write_banner(const char *how)
     n += vfmt(buf + n, (int)sizeof(buf) - n,
               "### positive-control (must appear in trace.log): BOOT / MAIN / EXIT or CRASH");
     buf[n++] = '\n';
-    wraw(g_logfd, buf, (unsigned)n);
-    g_logbytes += (unsigned)n;
+    cgm_log_put(buf, (unsigned)n);
+    cgm_log_flush();   /* R332：横幅立即落盘，保证首屏判据不被后续缓冲合并掩盖 */
 }
 
 /* ---------------- 仪器自证（变参可信度） ----------------
@@ -572,8 +611,7 @@ static void cgm_do_snap(void)
         }
     }
     b[n++] = '\n';
-    wraw(g_logfd, b, (unsigned)n);
-    g_logbytes += (unsigned)n;
+    cgm_log_put(b, (unsigned)n);
 }
 
 /* ★ R323：跳过空格读十进制数（status 行 "VmSize:     9868 kB"）——诊断仪无 libc strtoul */
@@ -605,7 +643,7 @@ static void cgm_tick(void)
             for (int i = 0; i < g_ctr_used && n < 560; i++)
                 n += vfmt(b + n, (int)sizeof(b) - n, " %s=%u", g_ctr_name[i], g_ctr_val[i]);
             b[n++] = '\n';
-            wraw(g_logfd, b, (unsigned)n); g_logbytes += (unsigned)n;
+            cgm_log_put(b, (unsigned)n);
         }
     }
 }
@@ -771,12 +809,14 @@ static void dump_stall(void)
     wstr(fd, "=== END STALL ===\n");
     sys_close(fd);
     /* 同时在 trace.log 留一行，便于按时间轴对齐 */
-    if (g_logfd >= 0) wstr(g_logfd, "  ## STALL detected -> stall.txt\n");
+    if (g_logfd >= 0) { cgm_log_put("  ## STALL detected -> stall.txt\n", 33); cgm_log_flush(); }
     g_stall_dumped = 1;
 }
 
 static void on_crash(int sig, siginfo_t *si, void *uc_)
 {
+    /* ★ R332：崩前先把缓冲里的 trace 落盘（异步安全：只 SYS_write，不碰 malloc/锁） */
+    cgm_log_flush();
     int fd = sys_open(CGM_DIAG_ROOT "/crash.txt", 0x0001 | 0x0040 | 0x0200 | 0x0100, 0644);
     char b[512]; int n;
     unsigned m = now_ms();
@@ -872,7 +912,10 @@ static void on_timer_sig(int sig, siginfo_t *si, void *uc)
     char b[160]; int n = 0;
     n += vfmt(b + n, (int)sizeof(b) - n,
               "  ## SIGNAL sig=%d (%s) -> forward default action\n", sig, signame(sig));
+    /* ★ R332：先落缓冲日志再写这行，最后 flush；信号会终止进程，缓冲里的是崩前铁证 */
+    cgm_log_flush();
     wraw(g_logfd, b, (unsigned)n);
+    cgm_log_flush();
     sc4(SYS_rt_sigaction, sig, 0, 0, 8);                 /* 恢复默认动作 */
     sc3(SYS_tgkill, (long)sc3(SYS_getpid, 0, 0, 0),
         (long)sc3(SYS_gettid, 0, 0, 0), sig);            /* 重发给自己 */
@@ -946,7 +989,9 @@ void cgm_lifecycle(const char *ev, int code)
     char buf[300]; int n = 0;
     n += vfmt(buf + n, (int)sizeof(buf) - n, "  ## %s code=%d ms=%u frames=%u total=%u\n",
               ev, code, now_ms(), g_nframe, g_rpos);
-    if (g_logfd >= 0) { wraw(g_logfd, buf, (unsigned)n); g_logbytes += (unsigned)n; }
+    if (g_logfd >= 0) { cgm_log_put(buf, (unsigned)n); }
+    /* ★ R332：退出/异常时把缓冲日志强制落盘，避免 64KB 缓冲里的尾部证据丢失 */
+    cgm_log_flush();
     if (g_framefd >= 0 && (!ev[0] || ev[0] != 'X')) { sc3(SYS_lseek, g_framefd, 0, 0); dump_ring(g_framefd); }
 }
 
