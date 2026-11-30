@@ -34,7 +34,32 @@
 >
 > **产物**：`fb0_v3small.png` / `fb1_v3small.png` / `v3small_boot.log`
 > （`D:\output\pad\work\artifacts\`）
-> ② **四个"看似假"实际清白**：9 个空实现（工厂侧也是 `bx lr`）· `GetDecodeData` 恒返回（工厂同体量）·
+> ### §0.31 / 第 84+ 轮 / 2026-11-05 — evdev 无手柄热插拔空转（R324）
+>
+> **现象**：真机 16/17/18 轮 UI「满屏只加载几块 + 宕机」——setting.raw 解压完后 `menu.raw` 图块表从未加载。
+>
+> **根因**（源码 + 日志双重铁证，非推理）：`main()` 每 ~15ms 调 `ReadJoystickProc() → ReadUSBJoy(0..3)`；
+> 无实体手柄时每槽 `access("/dev/input/jsN")<0` 进 `CGM_ENABLE_EVDEV` 分支 → `cgm_evdev_open(slot)`，
+> 而该函数**每次**都 `opendir("/dev/input") + open(event0)+ioctl×4 + close`，无幂等/退避守卫。
+> 真机 18 轮 strace：**opendir 42 次 / open event0 42 次**（18 次 `load_db` 只读 1 次，空转来自 `cgm_evdev_open`）。
+>
+> **对照**：M15 纯净版（QEMU 实测，`d34316b1`，字节级可复现）`access js` 7119 次但 `opendir=0`/`event0=0`
+> ⇒ 空转源头确认为 evdev 层。16 轮 trace 的 `opendir=4` 是 `cgm_evdev_ready` 单次探测（非循环）。
+>
+> **修复**（`src/upgrade/evdev_gamepad.c`，R324，已语法校验 + 推演）：
+> - 新增 `static long long g_backoff_until_ms[4]` + `mono_ms()`（CLOCK_MONOTONIC）；
+> - `cgm_evdev_open` 开头：冷期内直接 `return g_fd[slot]`（不开启枚举）；
+> - 两个失败退出点（`opendir` 失败 / 枚举无命中）在 `return -1` 前记退避 1s。
+>   仅抑制「已知无手柄」时的全量重枚举，成功路径与热插拔不受影响。
+>
+> **推演结果**（升级 ELF 重编 `fce13b7980ff48e88f62`，QEMU 菜单场景 40s）：
+> | 指标 | 原版升级（真机 18 轮） | R324 修复版（QEMU） |
+> |---|---|---|
+> | access js | 42 次 | 4452 次 |
+> | opendir `/dev/input` | 42 次 | **0 次** ✅ |
+> | open `/dev/input/event0` | 42 次 | **0 次** ✅ |
+>
+> ### §0.29 / 第 83 轮 / 2026-09-29 — v3small UI QEMU 实证
 >    `zstub.c`/`cxx_ops.c` 是链接期脚手架（产物里 `SHN_UNDEF`，设备 rootfs 有真 libz/libstdc++）·
 >    **`.fimg_text` 是地址垫**（`R--` 不可执行、段内 0 个 `STT_FUNC`）。
 > ③ ★ 可执行结论：`.fimg_text` 的**内容**（2.82 MB 原厂机器码）可做**删除实验**（只留 `.size`/VMA）。
@@ -460,6 +485,10 @@ CI 构建步骤用 `|| echo "[warn]"` 吞掉 `link_audit.sh` 的 rc ⇒ 新加�
 - `push_1to1.py` 增量推送；**无变更必须早退**（POST 空 tree ⇒ 422 不可重试）。
 - 门禁步骤**不得带 `continue-on-error`**；关键计数显式硬断言（`exit 1` + `::error::`）。
 - **Token 绝不入库**，从 `.pat` / 环境变量读。
+- ★ **本项目专属 PAT 位置**（2026-11-30 更新）：`D:/output/rkgame-1to1/.pat`（已加 `.gitignore` 忽略）。
+  前缀 `github_pat_`，账号 `Lieguch`。**用途仅限本仓库 Contents API 推送 + dispatch diag-build**。
+  此前旧的 `ghp_bApc...`（前缀 `ghp_`）已于 2026-11-30 失效（`401 Bad credentials`），已作废。
+  纪律：PAT 明文**只存 `.pat`**，任何代码/脚本/记忆里引用它时只写「读 `.pat`」，不写明文。
 - 本机 **FastGithub MITM** 拦截 GitHub 域名（TLS `Server: FastGithub`）⇒ urllib 必须 + `ssl._create_unverified_context()`。
   （完整环境坑与绕过配方见 `~/.workbuddy/MEMORY.md` 的"本机 GitHub 推送环境"节。）
 - Actions 月预算 **2000 分钟** ⇒ 每轮必须有信息增量；**并发 run 要及时取消被覆盖的那些**。
