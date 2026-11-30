@@ -47,7 +47,7 @@ extern "C" {
 #define CGM_DIAG_ROOT        "/sdcard/cubegm/_diag"
 #define CGM_RING_FRAMES      (1u << 16)   /* 65536 帧 × 12 B = 768 KB（.bss） */
 #define CGM_LOG_MAX_BYTES    (24u << 20)  /* trace.log 超过 24 MB 就轮转一次 */
-#define CGM_SNAP_MS          5000u        /* 周期快照间隔（毫秒） */
+#define CGM_SNAP_MS          2000u        /* ★ R335：周期快照间隔 5s→2s（街机死亡窗口 ~2.2s 内至少 1 次内存采样） */
 /* ★★★ R270（单变量回退）：定时器**默认关闭**（0 = 不 setitimer、不装信号处理器）。
  *
  * 证据链（同一台机、同一批按键）：
