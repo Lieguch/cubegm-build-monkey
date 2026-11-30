@@ -81,6 +81,12 @@ LAB_002b60a4:
       run_process("retro_unload_game",0);
         run_process("retro_deinit",0);
         dlclose(handle_emurun);
+#ifdef CGM_ENABLE_SRAM
+        /* ★ R333：dlclose 后立即清 g_gd/g_gs，否则下个 poll/CGM_KS 周期调
+         *   cgm_refresh → g_gs(野指针) → SIGSEGV（25 轮崩溃根因）。 */
+        cgm_sram_unbind();
+        cgm_sram_set_base(NULL);   /* 顺带清 base，避免旧路径残留被复用 */
+#endif
         return;
       }
       gettimeofday((timeval *)&outTimeVal,(__timezone_ptr_t)0x0);
