@@ -16,3 +16,6 @@ cache_tc/
 golden/sdcard_min/cores/*.so
 golden/sdcard_min/cores/bios/
 golden/sdcard_min/cores/mame2000/
+
+# 项目专属 PAT（勿提交，明文）
+.pat
