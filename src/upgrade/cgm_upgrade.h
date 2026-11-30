@@ -32,6 +32,9 @@ extern "C" {
 /* 绑定 core 句柄（dlopen 后的 handle）。可重复调用；返回 0 成功。 */
 int cgm_sram_bind(void *core_handle);
 
+/* ★ R333：core 卸载前必须调用（清 g_gd/g_gs，防 dlclose 后野指针调 cgm_refresh 崩）。 */
+void cgm_sram_unbind(void);
+
 /* 从 base（不含扩展名，如 "/sdcard/cubegm/saves/000/1941"）读入 .srm/.rtc。
  * 返回：读入的通道数（0 = 无文件或无 SRAM），负 = 错误。 */
 int cgm_sram_load(const char *base);
