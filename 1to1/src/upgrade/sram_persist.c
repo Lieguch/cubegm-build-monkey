@@ -80,8 +80,13 @@ static void cgm_refresh(void)
         g_chan[c].size = 0;
         g_chan[c].ptr  = NULL;
         if (g_gs == NULL || g_gd == NULL) continue;
+        /* ★ R333：ptr **独立于 size** 获取——MD core 的 retro_get_memory_data(id)
+         *   无条件返回非空指针（反汇编 0xaabbc：SRAM 区 +0x110000+0x200，与 size 无关），
+         *   而 get_memory_size 做「全零检测」全零返回 0。旧逻辑把 ptr 绑在 size>0 之后
+         *   ⇒ SRAM 全零期 ptr==NULL ⇒ load 的文件长度兜底（R331）拿不到目标地址，
+         *   .srm 永远读不进来 ⇒ 「游戏内记忆无效」的真正断点。 */
+        g_chan[c].ptr = (unsigned char *)g_gd(g_chan[c].id);
         g_chan[c].size = g_gs(g_chan[c].id);
-        if (g_chan[c].size > 0) g_chan[c].ptr = (unsigned char *)g_gd(g_chan[c].id);
         if (g_chan[c].ptr == NULL) g_chan[c].size = 0;
     }
 }
@@ -100,6 +105,22 @@ int cgm_sram_bind(void *core_handle)
     cgm_refresh();
     g_last_poll = 0;
     return 0;
+}
+
+/* ★★★ R333（2026-11-30 第 25 轮 SIGSEGV 根因）：缺 core 卸载钩子。
+ *   真机 25 轮铁证：crash pc=0xb3101af4（= retro_get_memory_size 地址，trace dlsym 记录）
+ *   lr=0x005d5a30（= cgm_refresh+80）。即 libemu_md.so 被 dlclose 后（54112ms），
+ *   cgm_refresh 仍调 g_gs/g_gd（55083ms，相隔 971ms）⇒ 野指针 ⇒ SIGSEGV。
+ *   必须在 dlclose 之前清 g_gd/g_gs，否则下次 poll/KS 周期就崩。 */
+void cgm_sram_unbind(void)
+{
+    g_core = NULL;
+    g_gd = NULL;
+    g_gs = NULL;
+    g_chan[0].size = 0; g_chan[0].ptr = NULL;
+    g_chan[1].size = 0; g_chan[1].ptr = NULL;
+    g_pending_load = 0;
+    g_last_poll = 0;
 }
 
 void *cgm_sram_ptr(int idx)
