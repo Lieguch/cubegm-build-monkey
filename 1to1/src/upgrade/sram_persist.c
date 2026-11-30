@@ -28,6 +28,7 @@
 #include <dlfcn.h>
 #include <unistd.h>
 #include <time.h>
+#include <sys/stat.h>
 
 #define RETRO_MEMORY_SAVE_RAM 0u
 #define RETRO_MEMORY_RTC      1u
@@ -123,6 +124,22 @@ void cgm_sram_unbind(void)
     g_last_poll = 0;
 }
 
+/* ★ R334：调用前确保存档文件父目录存在（原厂 .sav 走 saves/%03d/ 数字目录，
+ *   但真机从没人 mkdir 过该数字目录 ⇒ fopen 恒失败 ⇒ SRAM/state 全部写不进）。
+ *   原厂 mkdir 先例用 0x1ed = 0755 权限（见 SaveKeyMappingConfigFile / mui_save_state）。 */
+static void cgm_ensure_dir(const char *path)
+{
+    char d[512];
+    char *slash;
+    size_t n = strlen(path);
+    if (n >= sizeof d) return;
+    memcpy(d, path, n + 1);
+    slash = strrchr(d, '/');
+    if (slash == NULL) return;
+    *slash = '\0';
+    if (d[0]) mkdir(d, 0755);
+}
+
 void *cgm_sram_ptr(int idx)
 {
     if (idx < 0 || idx > 1) return NULL;
@@ -162,6 +179,7 @@ int cgm_sram_load(const char *base)
         long flen;
         if (g_chan[c].ptr == NULL) continue;
         snprintf(path, sizeof path, "%s%s", base, g_chan[c].ext);
+        cgm_ensure_dir(path);   /* R334：确保 saves/%03d 数字目录存在 */
         f = fopen(path, "rb");
         if (f == NULL) continue;
         fseek(f, 0, SEEK_END);
@@ -205,6 +223,7 @@ int cgm_sram_flush(const char *base)
         int fd;
         if (g_chan[c].size == 0 || g_chan[c].ptr == NULL) continue;
         snprintf(path, sizeof path, "%s%s", base, g_chan[c].ext);
+        cgm_ensure_dir(path);   /* R334：确保 saves/%03d 数字目录存在 */
         f = fopen(path, "wb");
         if (f == NULL) {
             RARCH_LOG("[sram] flush %s FAIL fopen %s\n", (char*)g_chan[c].tag, path);
