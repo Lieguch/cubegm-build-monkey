@@ -201,18 +201,26 @@ fi
 #   保留 global 的：inflate 族 / timet2filetimel / strcmpcasenosensitive_internal
 #   （镜像 bl 需引用）；zlib 内部符号（inflate_* / adler32 等）无需动。
 #   回退：删掉本块、直接 OBJS="$OBJS $DIAG_XUNZIP"。
+LOCALIZE_LIST="$ROOT/tools/xunzip_localize.txt"
+XU_LOCAL="$ROOT/build/xunzip_local.o"
 OBJCOPY_BIN=""
-if command -v zig >/dev/null 2>&1; then OBJCOPY_BIN="zig objcopy"
-elif command -v llvm-objcopy >/dev/null 2>&1; then OBJCOPY_BIN="llvm-objcopy"
-elif command -v arm-linux-gnueabihf-objcopy >/dev/null 2>&1; then OBJCOPY_BIN="arm-linux-gnueabihf-objcopy"
-elif command -v objcopy >/dev/null 2>&1; then OBJCOPY_BIN="objcopy"
-fi
+# ★ R336 修正：zig objcopy 受限（无 --localize-symbols）；GNU objcopy 认不出
+#   ARM ELF（"Unable to recognise the format"）。必须**真实跑一遍 localize**
+#   来探测：arm-linux-gnueabihf-objcopy（目标正确）/ llvm-objcopy（目标无关）
+#   都能过；裸 objcopy 会失败被跳过。
+for cand in arm-linux-gnueabihf-objcopy llvm-objcopy objcopy; do
+    if command -v "$cand" >/dev/null 2>&1 \
+       && "$cand" --localize-symbols="$(winpath "$LOCALIZE_LIST")" \
+             "$(winpath "$DIAG_XUNZIP")" /tmp/oc_probe.o >/dev/null 2>&1; then
+        OBJCOPY_BIN="$cand"; rm -f /tmp/oc_probe.o; break
+    fi
+    rm -f /tmp/oc_probe.o
+done
 if [ -z "$OBJCOPY_BIN" ]; then
-    echo "★★ 无 objcopy 可用（zig objcopy / llvm-objcopy / arm-objcopy 均缺失）" >&2
+    echo "★★ 无能处理 ARM ELF 且支持 --localize-symbols 的 objcopy" >&2
+    echo "   检查：arm-linux-gnueabihf-objcopy / llvm-objcopy" >&2
     exit 13
 fi
-XU_LOCAL="$ROOT/build/xunzip_local.o"
-LOCALIZE_LIST="$ROOT/tools/xunzip_localize.txt"
 NEED_LOCAL=1
 if [ -f "$XU_LOCAL" ] && [ ! "$DIAG_XUNZIP" -nt "$XU_LOCAL" ] && [ ! "$LOCALIZE_LIST" -nt "$XU_LOCAL" ]; then
     NEED_LOCAL=0
