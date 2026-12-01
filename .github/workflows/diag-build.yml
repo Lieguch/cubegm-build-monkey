@@ -45,6 +45,12 @@ jobs:
           echo "ZIG_GLOBAL_CACHE_DIR=$RUNNER_TEMP/zigcache" >> "$GITHUB_ENV"
           "$ZIG" version
 
+      # ★ R336：link_full.sh 用 objcopy --localize-symbols 处理 XUnzip.o（ARM ELF）。
+      #   zig objcopy 是受限子集（无该选项）、裸 objcopy 认不出 ARM ELF ⇒
+      #   必须装 binutils-arm-linux-gnueabihf。
+      - name: 安装 ARM binutils（objcopy localize 用）
+        run: sudo apt-get install -y -qq binutils-arm-linux-gnueabihf
+
       # ★ 工厂同期真头（bootlin63）：与交付版同一套 sysroot 头，否则诊断版的
       #   崩溃形态会与交付版不同 ⇒ 诊断结论失真（DIAG-RUNBOOK 第二节口径）。
       - name: 抓取 Bootlin 2017.05 工厂同期真头
@@ -121,6 +127,10 @@ jobs:
           echo "CC=$ZIG cc" >> "$GITHUB_ENV"
           echo "ZIG_GLOBAL_CACHE_DIR=$RUNNER_TEMP/zigcache" >> "$GITHUB_ENV"
           "$ZIG" version
+
+      # ★ R336：objcopy --localize-symbols 处理 ARM ELF 需要 arm binutils。
+      - name: 安装 ARM binutils（objcopy localize 用）
+        run: sudo apt-get install -y -qq binutils-arm-linux-gnueabihf
 
       - name: 抓取 Bootlin 2017.05 工厂同期真头
         run: |
