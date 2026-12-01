@@ -14636,3 +14636,47 @@ C. **size==0 全零期 load 跳过**：early 时机彼时 SRAM 必全零（旧�
 1. 进 langrisser → 内存档 → 退出 → 再进：**CONTINUE/存档在**（原厂路径生效）
 2. trace 出现 `[sram] load/flush ... saves/003/xx.srm`
 3. **无非故重启**（dlclose 后 cgm_sram_unbind 已清野指针）
+
+---
+
+## R339（2026-12-01）：zip ROM 加载重启 —— R284/R305 原厂路径局部修复
+
+### 背景与方向
+- R334 里程碑（SRAM 验收正常）已锚定：git tag `milestone-R334-sram`→dc65a041；
+  产物快照 `_archive/milestone-R334-sram/`（bf50e86e / cb901f60）。
+- 用户定性：zip BUG 只出现在「加载 zip 时」，**不得动启动链**（R336 的 `.fimg_zip`
+  字节镜像改链接脚本方案已撤回，其文件留于 tag `backup-r336c-pre-cleanup` 与 stash@{0}）。
+
+### 根因（工厂反汇编铁证，tool/factory_t1.txt）
+1. **R305 真根因**：重建 `run_game.c`/`FilePreEmu.c` 的 `malloc(local_30+0x10)`
+   用了**从未赋值的 local_30**（栈垃圾）→ 分配尺寸与真实 unc_size 无关 →
+   `TUnzip::Unzip` 越界写 → SIGSEGV。工厂：FilePreEmu 指令 144 `ldr r2,[sp,#304]`(unc_size)、
+   146 `add r0,r2,#16`、147 `str r2,[r4]`(ZIP_BUF_SIZE=unc_size)。
+   修复 = `ze_t` 缓冲 + `ZIP_BUF_SIZE=local_158._296_4_; malloc(ZIP_BUF_SIZE+0x10)`。
+2. **R284 参数错位**：工厂 run_game 指令 152-154 `ldr r1,[r6](=Filetype); mov r0,r7;
+   bl FBA_Load` ⇒ FBA_Load **2 参**，重建写成 1 参丢 Filetype。
+   修复 = 变参 `FBA_Load(char*,...)` + 调用点补第 2 参；`run_game`/`SoundClose` 同族。
+
+### 恢复文件（12，自 stash@{0}）
+proto.h、proto.h.strict、run_game.c、FilePreEmu.c、FBA_Load.c、UpdateROM.c、
+SoundClose.c、Mp3DecodeLoop.c、gpsp_unzip.c、mui_type.c、mui_search.c、mui_setting.c
++ tools/model_asymmetry_ledger.txt（R320 evdev/sram 单侧符号登记，CI 门禁所需）。
+
+### 验证链
+- 本机：214/214 编译成功；link_full rc=0 全门禁 PASS（产物 49176d02，本地）。
+- CNB 云开发 qemu 三点验证：V1 工厂对照 RAN-AND-DIED(139) 正常走到 DRM；V2 我方
+  exit=139 与工厂同点（cannot find/open a drm device）；V3 strace 228 行里程碑
+  关键字与工厂逐项一致（ld.so.cache 2 / driver.so 1 / /dev/dri 16 / setting.xml 1）。
+- CI：run 46657745507 双 job **success**
+  （前两次失败 = diag-build.yml 旧版缺 apt-get update（恢复 e3974116 修复）+
+  ledger 被 stash 带走致单侧未建模门禁 FAIL（恢复后过））。
+
+### 交付
+- CI run `46657745507`：upgrade = `7a470c40`，diag = `04fb8272`
+- 已同步 `latest_upgrade/` + `latest_diag/`；R334 旧版归档 `_archive/r334-pre-r339/`
+- 回滚：`git checkout milestone-R334-sram` + `_archive/milestone-R334-sram/`
+
+### 第 30 轮验收判据（用户上机）
+1. 加载街机 zip ROM（000/*.zip）与 SFC zip ROM（002/*.zip）：**不再重启、正常进入游戏**
+2. 游戏内存档/读档正常（R334 SRAM 成果不受影响）
+3. trace 有 zip 解压记录、无越界崩
