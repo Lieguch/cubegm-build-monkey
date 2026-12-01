@@ -14164,3 +14164,475 @@ R316 把 factory `0x14508..0x14584`（124 B）与 rebuild `0x4e5204..0x4e5280`�
 1. **P0（问题 3/4 根修）**：改 `1to1-verify.yml` 交付构建加 `CGM_UPGRADE=both` → diff_exec 升级钩子豁免登记 → 重新构建含 both 的交付版 → sha256 重新校验（红线级改动，先报方案）。
 2. **P0（问题 2 定位）**：用户回传第 15 轮 `_diag/` 日志（trace.log），定位 KOF 加载失败断点。
 3. **P1（资产补齐）**：golden cores 补 13 个原厂 core（本机 `原厂SD卡根目录结构/cubegm/cores/` 有全部副本）—— 属 T12/T13 运行时资产，非复刻对象。
+
+---
+
+## R322（2026-11-05）真机 16/17 轮判读 → 总根因定案 → 语义级修复落地
+
+### 真机证据（16=升级版 b05fb8d1+手柄；17=同源诊断版 81c15b18、拔掉所有手柄）
+
+| 维度 | 第 16 轮 | 第 17 轮（无手柄） |
+|---|---|---|
+| `IOEV tag=K`（键值） | **358/358 恒 0x40**（down 永久钉死） | **0 条**（无手柄无键值，符合预期） |
+| 资源加载 | MP3 1,659,821B 全读 ✓、chord/Button1/font 全读 ✓、zip 枚举+ui.cfg 解出 ✓ | 同左，全部成功、**零 `= -1`** |
+| 显示初始化 | mmap 6 条/boot 与第 6 轮逐条一致（寄存器直写，无 fb ioctl） | 同左 |
+| evdev 层 | 4 slot 收留 event2（Xbox360 手柄，EVIOCGNAME=23B 吻合） | event0 被拒绝，38 次 open 无泄漏、空转 |
+| `snapshot frames` | 11002→23094 | 573（仅 1 条） |
+
+### 根因定案（总账，非补丁）
+
+1. **破坏式集成的 smoking gun**：`ReadUSBJoy` 的 evdev 钩子放在**原厂 jsN 路径之前**
+   （`if (cgm_evdev_ready) return cgm_evdev_poll;`）——只要 evdev 收留了任何 event* 设备，
+   **原厂 joydev 全路径**（内核归一轴值 + 成对按下/释放 + `access(jsN)` 热插拔 + joystick.zip 表）
+   就被整体短路。原厂路径正是"曾经正常"的那套。
+2. **用户态 evdev 状态机语义残缺**（三处同源）：释放（KEY value=0）、hat 回中（value=0）、
+   摇杆绝对轴回中（value=center≠0）都被映射成 0 后**丢弃** ⇒ 置位永不清除 ⇒ 方向键永久卡死。
+   第 6 轮"可用"是**重启病（SIGVTALRM 每 ~12s 清空卡键）掩盖下的同一 bug**——第 6 轮 tag=K
+   出现过 0xf0（上下左+右同按，物理不可能）即卡键累积指纹。
+3. **第 17 轮（无手柄）软件层全部健康**：ready()=false → 落回原厂路径 → 资源/zip/驱动/主循环
+   零错误。用户的"拔手柄开机"实验证明：**绕过钩子时基座完好，破坏全部来自短路式替换**。
+
+### 修复（commit e9d64e54，推送 commit 6de0a1b82e@main）
+
+- `src/upgrade/evdev_gamepad.c`：映射与置位/清位分离（新 `ev_apply`）；KEY 释放清位
+  （去 `value==1` 门）；hat 回中清两端（pair 技法）；摇杆绝对轴 **EVIOCGABS 校准**
+  （center=(min+max)/2，flat=max(内核flat, 量程/32)，按 profile 极性 `d*ax_dir>flat` 判向，
+  回中/离区直接清位）。
+- `src/proprietary/input/FUN_0000c150_ReadUSBJoy.c`：**钩子移入 `access(jsN)<0` 分支内**——
+  原厂路径永远优先，evdev 仅在原厂设备不存在时作补充通道。
+- `tools/test_evdev_state.c`：**离线状态机单元门禁**（23 断言，含三个旧卡死点回归项 +
+  16 号杀伤场景"center=128 静止不置位"），InstaBox 实跑 **ALL PASS**。
+
+### 交付（CI run 41982234653，双 job success）
+
+- `latest_upgrade/rkgame.rebuilt.elf` = **cc823f92b4cb8cb3…**（5,410,796 B）
+- `latest_diag/rkgame.diag` = **8b0156879147d389…**（5,465,260 B，同源配套）
+- 旧 b05fb8d1 / 81c15b18 已归档 `_archive/`。
+
+### 待办
+
+1. QEMU 回归（B 轮 SRAM 链 + 合成手柄零回归）——上传中。
+2. 用户真机复测：手柄即插即用（应走原厂 joydev 路径）+ MD SRAM + 菜单正常。
+3. 问题 2（KOF）与 golden 13 core 补齐仍挂起。
+
+### R322 补：QEMU B 轮回归闭环（2026-11-05 16:25）
+
+被测 = `cc823f92b4cb8cb3`（R322 修复版，/sdcard 上 sha 与预置一致）：
+- `SRAM hook(written=1,size0=16384)` ✓；第一遍 `O_WRONLY` 周期 flush、**第二遍 `O_RDONLY=9` 读回成功** ✓
+- 产物：`langrisser2.srm` 16,384 B + `langrisser2.sav` 38,002 B ✓；TWOPASS exit=124 无崩 ✓
+- **新钩子序生效铁证**：strace 出现 `access(/dev/input/js1/js2/js3)` 逐个探测 + `joystick.zip` O_RDWR 加载
+  —— 原厂 joydev 路径接管，evdev 降级为补充通道（`/dev/input` 枚举仅在 access(jsN)<0 分支内）✓
+- **上传通道教训**（已写入 INSTABOX.md）：helper `put` 是 base64 走 exec，会话代理对 >32KB 请求体回 400、
+  大文件挂死；可靠配方 = `split -b 32768` 分片 → 循环 put → 远端 cat 合并 + sha256 校验（166 片实测全成）。
+
+**真机复测指引**：换入 `_sdcard_drop/latest_upgrade/rkgame.rebuilt.elf`（**cc823f92**）；
+排查用 `_sdcard_drop/latest_diag/rkgame.diag`（**8b015687**，同源配套）。验收点：①手柄即插即用
+（现走原厂 joydev 路径：插入→jsN 节点→access 命中→joystick.zip 映射）②MD SRAM（.sav 组合键 + .srm）
+③KOF 加载（问题 2，未动）④菜单音乐不回归。
+
+---
+
+## R323（2026-11-05）第 18 轮判读 → 推演方法论落地 → mmap 配额复现真机形态
+
+### 用户三次方法论纠偏（全部成立，已入账）
+
+1. **"第 6 轮不是合法基线"**——唯一合法对照 = **M15 封存版 d34316b1**（第 15 轮真机 UI 正常）。
+   且 M15→16 轮之间**源码零改动**，全部差异 = 构建配置（CGM_UPGRADE=both → cgm_*.o 链入）。
+2. **"不要聚焦哪修哪，看增删改的连锁反应，用模拟推演"**——转为 diff 驱动 + QEMU 推演。
+3. **"禁止盲测/偷懒，全面调查"**——对照实验只能回答"哪个坏"不能回答"为什么坏"，撤回。
+
+### 推翻自己（已证伪，防再犯）
+
+- **"menu.raw 截断 87%"**：那条 16384×66 流 + font.ttf(9,913) = **1,091,257 = setting.raw 压缩大小精确相等** ⇒ 流是 setting.raw 且**读取完整**。menu.raw 可能根本没被读（懒加载）。
+- **"SF3000 内存不足"**：联网实证 **SF3000 = 2GB DDR3 RAM**（三源一致）——物理内存不是约束。
+- **"RLIMIT_AS ≈10MB 顶死"**：VmPeak==VmSize 只是快照相等，非顶死证据。**真因待 diag 直读**。
+
+### 推演成果（QEMU mmap 配额模拟，shim 实装 CGM_MMAP_BUDGET）
+
+| 配额（shim 视角匿名 mmap） | ui_cn.zip fd=5 读取 | 形态 |
+|---|---|---|
+| ≥6MB | 4,787,124 B | 全量（=QEMU 常规） |
+| 4MB | 出现新流 fd=7（1,328,811B） | 读取模式改变 |
+| **2.5MB** | **fd=98 = 1,097,088 B（两遍各 3.56MB）** | **与真机截断形态同族（~1.1MB 停）** |
+
+**结论**：真机"UI 满屏一整块只加载几块（其余黑屏）+ 宕机"与**匿名 mmap 配额耗尽形态同族**——
+malloc(unc_size)（R305 修复的解压缓冲，setting.raw=2.86MB）在真机地址空间约束下失败 ⇒ 该块黑屏 +
+后续卡死。**精确 limit 值由 R323 诊断仪（banner+snapshot 的 getrlimit(RLIMIT_AS)+Vm 曲线）下轮真机直读。**
+
+### R323 交付
+
+- shim：`CGM_MMAP_BUDGET`（配额模拟，默认 0=不变；教训：mmap wrap 路径严禁 note()→递归 SIGABRT）
+- diag：RLIMIT_AS + Vm 曲线观测（R323b 修 atou_kB 前置声明编译错，rerun failed jobs 省额度）
+- evdev：g_prof[640] 静态 118KB → 运行时 malloc（单测 23 断言 ALL PASS）
+- commit 415d0ae7 / 推送 5a8a062106+15c9a87015 / run 42010920485（upgrade success；diag rerun 中）
+
+### 下一步
+
+1. diag rerun 成功 → 下载 diag → 真机一轮 → **banner 读 RLIMIT_AS 实值 + Vm 曲线** → 定案根因。
+2. 若 limit 确认低（如 12MB）：两路修复可选——(a) 启动器/环境调 limit（若可改）(b) 降低升级线内存画像
+   （g_prof 动态化已做，下一步查 12 个 LoadUIResource 调用方的驻留策略——是否有多块同时驻留）。
+
+### R323c（2026-11-05）第 19 轮判读 + 诊断仪改"原文搬移"
+
+**第 19 轮（c3a45404，无手柄，20s）两个定案**：
+1. **VmSize 曲线（snapshot 读数）：5s=45,064kB → 10s=68,116kB（平台）**——UI 资源加载期
+   进程地址空间真实长到 68MB；**拔卡时刻 env.txt：VmPeak=VmSize=9,748kB**——
+   ⇒ **宕机态进程自行释放了全部资源**（16/17/18 轮的 9868kB 同为残骸态，非上限）。
+   ⇒ **"~10MB 上限"假设正式证伪**。
+2. **evdev 枚举 271 轮（每 74ms 一轮）**——主循环恢复规律活动（16/17/18 轮 84s 仅 9 轮卡死态）。
+   fread 构成与 16/17/18 一致（66×16384+9913=setting.raw 完整）。ENOMEM=0。
+
+**矛盾与修正**：snapshot 的 vm 读数（45/68MB）与拔卡 maps（9.75MB）都真实——是**两个时刻**。
+为杜绝解析干扰，**R323c 把 snapshot 改为原文搬移**：status 的 Vm 三行原文 + smaps_rollup
+（Rss/Private 拆分）原文直接附进 snapshot 行，零解析。
+
+**交付**：`latest_diag/rkgame.diag` = **70c3b22c**（R323c，run 42017182625 双 job success）；
+`latest_upgrade` = 4f66aee0（不变）。CI run 42017182625。
+
+**第 20 轮（用户）**：换 `latest_diag` 跑一轮（可无手柄）→ trace 的 snapshot 行将含
+RLIMIT_AS（banner 段 getrlimit）+ Vm 三行原文 + Rss/Private 拆分原文 →
+配合 68MB 峰值时刻的构成（若 UI 崩则看 Private 涨在哪），根因定案。
+
+---
+
+## R324（2026-11-05/06）evdev 失败退避 —— 根治真机「满屏只加载几块+宕机」（第 84+ 轮）
+
+### 根因（源码 + 日志双重铁证，非推理）
+
+- `ReadJoystickThread`/`ReadJoystickProc` 每 ~15ms 调 `ReadUSBJoy(0..3)`；无实体手柄时
+  每槽 `access("/dev/input/jsN")<0` → `CGM_ENABLE_EVDEV` → `cgm_evdev_ready` → `cgm_evdev_open`，
+  而 `cgm_evdev_open` 每次 `opendir(/dev/input)+open(event0)+ioctl×4+close`，无幂等/退避守卫。
+- 真机 18 轮 strace：opendir 42 次 / open event0 42 次（load_db 只读 1 次，空转来自 open）。
+- M15 纯净版对照（QEMU 实测，`d34316b1` 字节级可复现）：access js 7119 次但 opendir=0 / event0=0
+  ⇒ 空转源头确认 = evdev 层。16 轮 trace opendir=4 是 cgm_evdev_ready 单次探测（非循环）。
+
+### 修复（src/upgrade/evdev_gamepad.c，35 insert / 2 delete）
+
+- `static long long g_backoff_until_ms[4]` + `mono_ms()`（CLOCK_MONOTONIC）
+- `cgm_evdev_open` 开头：冷期内直接 `return g_fd[slot]`（不枚举）
+- 两个失败退出点（opendir 失败 / 枚举无命中）记退避 1s；成功路径与热插拔不受影响
+
+### 推演验证
+
+- ARM 语法校验：zig 0.16.0 编译 rc=0，产出 30140 B 对象
+- QEMU 菜单场景 40s（升级 ELF 重编 `fce13b7980ff48e88f62`）：
+  opendir 42→**0** 次，open event0 42→**0** 次
+- 提交 `0a5735c1` / GitHub commit `10b6c7b91e`（evdev_gamepad.c `88cf9e8e80f1`）
+- 触发 CI：1to1-qemu-behav / 1to1-verify / rkgame-rebuild / diag-build（4 个 workflow）
+
+### 教训（写入「不要重复」）
+
+- **故障先从新功能的代码本身审查，再做症状端调试**（用户两轮纠正）。
+- **合法对照 = M15 封存 d34316b1，不是第 6 轮**（带重启病、二进制失传）。
+- evdev 无手柄空转 = R272「撤回失败退避」的连锁代价；失败退避与成功去重是两件事，撤回时不能连坐。
+
+### R324b 修门禁（2026-11-06）
+
+- **首版 R324 用 `clock_gettime(CLOCK_MONOTONIC)` 触发「单侧未建模门禁」失败**（工厂侧无 clock_gettime，
+  我方新增 ⇒ 门禁 correctly fail，exit 19）。
+- **改法**：退避时间源换成 `time(NULL)`（秒级，工厂侧已有此符号、台账已登记）。
+  1s 冷期用秒级精度足够；`static time_t g_backoff_until[4]`，两处 `return -1` 记 `time(NULL)+1`。
+- R324b 双 job success（upgrade `16a24900` / diag `8f797a69`），已同步 `_sdcard_drop/latest_*`。
+- 教训：**升级代码新增 libc 符号前，先查 `clock_gettime`/`gettimeofday` 是否在工厂符号面，
+  工厂没有的用工厂已有同族符号**（如 time），否则「单侧未建模门禁」正确拦截，浪费一轮 CI。
+
+---
+
+## R325（2026-11-06）SRAM 目录改到 ROM 所在目录（用户定案）
+
+### 根因（第 21 轮真机铁证）
+- `.srm`/`.rtc` 原用 `GetWorkPath()`(=work_path="/sdcard/cubegm") + `saves/%03d/`（gameType 数字）
+  ⇒ 真机 `saves/003/` 目录从未 mkdir ⇒ fopen wb 全部 `ret=0` 失败 ⇒ SRAM 功能缺失。
+- 而 `.scf` 用 `ArchivePath`（folder 名如 "MD"），`.sav`/`.srm` 用 `%03d`（folder 序号）——
+  两套路径体系并存，`saves/003/` 恰好没人建。
+
+### 修复（2 文件，SaveDefaultState.c + LoadDefaultState.c）
+- SRAM base 从 `fileName`（ROM 全路径，12 个 core load 函数统一 strcpy）截取目录段 + `RomName`（basename 去扩展名）。
+- 即 `.srm`/`.rtc` 落盘到 **ROM 所在目录**，文件名 = RomName.srm / .rtc。
+
+### 验证
+- ARM 语法校验：zig 0.16.0 `-DCGM_ENABLE_SRAM` 两文件 rc=0
+- InstaBox 全链重编：link_audit rc=0 + build_upstream + link_full「单侧未建模符号全部在台账内 ⇒ OK」
+- 产物 sha `25078a0ed9ab872d60b3`
+
+### 交付
+- 提交 `56fde08` / GitHub commit `a5175fb5`(save) + `98e70e84b5`(load)
+- 手动 dispatch diag-build（paths 不含 proprietary/misc，push 不触发）→ run `42152905935`
+
+### 教训
+- **升级版交付 ELF 的 CI 触发路径不含 `proprietary/**`** ⇒ 改核心游戏路径必须手动 dispatch diag-build，
+  否则改了不构建 = 假绿。后续评估是否把 `proprietary/misc/**` 加入 diag-build paths。
+- InstaBox 是**早期镜像**：其 `tools/model_asymmetry_ledger.txt`（22 行）与 `cgm_evdev_gamepad.o`（R324 老版）
+  都比本地陈旧——本地验证前必须先同步这两处，否则门禁 FAIL 是环境陈旧而非代码缺陷。
+
+---
+
+## R326（2026-11-06）缩略图线程防崩——真机 21 轮 SIGSEGV 防御
+
+### 崩溃定性（第 21 轮 crash.txt + trace 全链取证）
+- SIGSEGV si_addr=0x3a98，pc 在 libc fread 内部，FILE 结构字段被踩（野指针）
+- 崩溃时 f 为**打开状态**（遍历 000.dat 第 2 轮 idx=1655 的 fseek 成功后 fread 崩）
+
+### 四条假设全部证伪（各附铁证反例）
+| 假设 | 反例铁证 |
+|---|---|
+| UAF（fread 跨 fclose） | 行 211260 有同地址新 fopen（malloc 地址复用） |
+| 双关 | 17 open = 16 close + 1 崩溃时在用（配平） |
+| 几何并发越界 | DAT_003af6b8/6c0/6c4 仅 LoadConfig 写一次 |
+| free×遍历并发 | 崩时（jiffies 71088）用户未按键，无 free 发生 |
+
+### 已确证病灶（源码铁证）
+- **病态负载**：清零分支后 `DAT_003af280` 不递增 ⇒ 每 1.2s 全量 2×3905 条遍历
+  无限重试（17 轮 ≈ 30 万次 fread）× 与主线程长并发 = 踩踏暴露窗口
+- **悬挂读**：清零分支 `*DAT_003af28c`（menu.raw）无判空——主线程
+  mui_run_game/ui_deinit 会 free 置 0（确凿缺陷）
+
+### 修法（不动 XUnzip 一行，1:1 安全）
+A. `s_no_thumb` 缓存「该 index 无缩略图」结论 + `want_idx` 入口快照
+   （清零分支会把全局清 0，原值需保全）——同 index 跳过遍历，窗口 17 轮→1 轮
+B. 清零分支 memcpy 源判空
+
+### 验证与交付
+- ARM 双配置语法 rc=0（纯净线 + 升级线）
+- InstaBox 端到端：link_audit rc=0 + 门禁 OK，产物 `b067503316b9759e3db7`
+- CI dispatch run `42164473084` 双 job success，**upgrade 产物 == InstaBox 字节级一致**
+- 提交 `e2ef4ee` / GitHub `056bbc0268`
+- 交付：latest_upgrade=`b0675033`，latest_diag=`af8be604`
+
+### 诚实标注（未闭环项）
+- **踩踏者未唯一锁定**：现有诊断仪无 heap 哨兵/ASAN 级观测，FILE 结构的写入方
+  无法从 trace 唯一定性。R326 是防御性根修（消除病态负载窗口 + 确凿悬挂读），
+  若下轮真机仍崩，需设计 heap 哨兵探针（诊断仪 v2）。
+- 「无缩略图无限重试」是工厂既有逻辑（工厂 SD 有对应缩略图故不触发）；
+  R326 的缓存仅收窄窗口，不改工厂可见语义。
+
+---
+
+## R327（2026-11-06）RARCH_LOG 变参缺参根修——真机 22 轮 SIGSEGV 定案
+
+### 22 轮崩溃链（crash.txt + R326 diag 符号反查，确定性铁证）
+```
+[00] mui_run_game+0 → [01] RARCH_LOG → [02] RARCH_LOG_V → 崩 (si_addr=0x3a98)
+崩前事件：UnzipItem→inflateEnd→zcfree（缩略图解压完成）→ SaveMenuLog
+```
+⇒ `mui_run_game` 第一行 `RARCH_LOG("mui_run_game:%s\n")` **无实参**（Ghidra 还原
+变参漏参）⇒ printf 读寄存器残留 0x3a98 当指针解引用 ⇒ SIGSEGV。
+**21/22 轮同 si_addr = 寄存器残留确定性**。「1945 加载失败 + 卡死重置」根因
+= 选中任何游戏第一行必崩（1945 无关特定 ROM）。
+
+### 全仓扫描（修正判据 spec>args + 剔注释）：真缺参恰好 2 条
+1. `mui_run_game.c:31` spec=1 args=0 ← 本轮崩溃点，补 param_1
+2. `AudioProcess.c:141` spec=3 args=0 ← 同款 UB（audio 超时低频触发），补 3 实参
+（其余 spec=1/args=2 均为扫描 off-by-one 误报，实际实参匹配）
+
+### 22 轮附带确认（铁证）
+- **SRAM R325 生效**：`fopen /mnt/sdcard/roms/...srm wb ret=0x0133c7c0`（写成功）+ rb 读成功
+  ⇒ 用户报「SRAM 缺失」需复核 SD 卡实际文件（trace 显示已写）
+- **R326 缩略图缓存生效**：s1945p want=0 次（同 index 不再重复全量遍历）
+- 手柄「重置前后按键异常」新证据：js0/js1 access ret=0 6513 次但 read 恒 -1 +
+  access ret=-1 366 次（**手柄 USB 掉线窗口**）⇒ 原厂逻辑 read 失败保持旧键值
+  （0x40=DOWN 冻结）⇒ 原厂既有缺陷（掉线检测缺失），非本轮引入，待下一轮专案
+
+### 交付
+- 提交 `8f5c1e4d` / GitHub `5def2b4ba2` + `95098839a6`
+- CI dispatch run `42186859087` 双 job success；**upgrade `e962a5a0f3898a14f9ee` == InstaBox 字节级一致**
+- 交付：latest_upgrade=`e962a5a0`，latest_diag=`d88d50b5`
+
+### 教训（不要重复清单）
+- **Ghidra 还原变参函数（printf 家族）必漏栈参**——修复任何 RARCH_LOG 相关崩溃时
+  先跑「spec vs args」全仓扫描（tools 可脚本化），不要只修单点。
+- 22 轮「感官没变化」的原因：用户感知的三个症状里，SRAM/缩略图两项修复**已在
+  trace 生效**但不可见（.srm 写成功用户未查卡；缩略图跳过本就无可见差异）；
+  第三个症状（游戏加载）的根因（RARCH_LOG 缺参）是 R327 才修——修复链每轮
+  只剥一层洋葱时，务必向用户预告「哪项症状预期在哪轮消失」。
+
+---
+
+## R328（2026-11-06）SRAM 链全可观测 + 22 轮重置原因复核
+
+### 用户两点纠正的回应
+1. **「SRAM 文件无意义，游戏内看不到存档」**——22 轮 trace 深查：
+   - 写链完整：`fopen wb + fwrite sz=1 n=16384 ret=16384 + fflush + fclose`（全量落盘 ✓）
+   - 读回链：`fopen rb ret=0x0133bc78` 成功 → 下一行 fclose，**0 个 fread 记录**
+   - **真相**：`cgm_sram_load` 的 `fread(ptr,1,16384,f)` **sz==1 恰落 R303 降噪盲区**
+     （cgm_wrap.c:185 `if (sz==1) cgm_bump only`）——读回执行与否**不可观测**。
+     「读回成功与否」这一决定性问题在 22 轮日志里**无法回答**。
+   - ⇒ R328 观测性根修（不改 SRAM 语义）：
+     a. KS 行（每 5s）加 `sram0=/sram1=` 字段（SRAM 视图建立状态全程可见）
+     b. fread 降噪放行 `sz==1 && n>=256`（SRAM 读回落入可见区；zip sz=1 n=1/2/4 仍静默）
+     c. sram_persist 全部 5 处 printf → RARCH_LOG（走原厂日志体系）
+   - **第 23 轮判读表**：KS 行 `sram0=16384` = 视图建立；`fread ... ret=16384` = 读回成功；
+     `[sram] load ... (16384 B)` = 内容进视图。三者齐 = 链通；缺哪环断哪环。
+
+2. **「查重置原因，不是手柄」**——重置原因已在 R327 定案并修复：
+   - 铁证：crash.txt `signal=11 si_addr=0x3a98` + 调用链 `mui_run_game+0 → RARCH_LOG → RARCH_LOG_V`
+     （符号反查 R326 diag）+ 崩前事件（缩略图解压完成 → SaveMenuLog → ENTER mui_run_game）
+   - 根因：`RARCH_LOG("mui_run_game:%s\n")` 缺 `%s` 实参（Ghidra 变参漏参）→
+     printf 读寄存器残留 0x3a98 当指针 → SIGSEGV → autorun 拉起 = 用户看到的「卡死重置」
+   - 证据侧旁证：trace 两段（pid 318/332）、KS seq 跨段连续、第二段 `how=libc_start_main`
+   - R327 已修（补 param_1 + 全仓扫描修 AudioProcess 同款），**第 23 轮选游戏不应再崩**。
+
+### 交付
+- 提交 `0fa9dfa4` / GitHub `1384c8764c` + `440a3e1dd1` + `3a9b0a04da`
+- CI run `42191176223` 双 job success；**upgrade `29d5727ea54518dce87c` == InstaBox 字节级一致**
+- 交付：latest_upgrade=`29d5727e`，latest_diag=`9aaf42d0`
+- 教训：InstaBox 源树多处陈旧（cgm_diag.c/evdev_gamepad.c/台账）——**每次本地验证前先
+  sha256 对齐本地 vs InstaBox**，否则把环境陈旧误判为代码缺陷（本轮 cgm_diag atou_kB 错误即此）。
+
+---
+
+## R329（2026-11-06）第 23 轮定性：1945 加载超看门狗窗口 = 诊断仪 IO 开销放大
+
+### R327/R328 生效确认（铁证）
+- mui_run_game 不再崩：链全通 `dlopen neogeo/capcom/pgm FAIL → fba OK → dlsym retro_load_game`
+- KS 行 sram0=0（本轮只测 FBA 街机无 SRAM，正常）
+
+### 新病灶定性（铁证）
+- SUMMARY 三连拍：ms=75082 fread1=4156 → ms=90082 **fread1=1,591,299**
+  （retro_load_game 内部逐字节解密 1945.zip，158 万次）
+- trace 戛然而止（最后 jiffies 98053），**无 crash.txt / 无第二段 CGM-DIAG BEGIN**
+  ⇒ **硬件看门狗复位**（非 SIGSEGV、非进程重启）
+- 机制：core 同步加载阻塞主线程 → 喂狗点停摆 → WDT 超时
+- **工厂能过而我们咬死的差异 = 诊断仪 IO wrap 开销**：
+  fseek=35275 条 + fread=17872 条全量写 trace（~2MB SD 写）叠在解密读上
+  ⇒ 加载时间被拖过看门狗窗口。工厂零开销。
+
+### 第 24 轮决定性实验
+换升级版交付（latest_upgrade = 29d5727e，零诊断仪开销）测 1945：
+- 能进游戏 ⇒ 定性成立，随后诊断版做 fseek/IO 二次降噪（v2）
+- 仍卡 ⇒ 喂狗窗口独立问题，需喂狗探针专案
+
+### 遗留待办
+- 设置界面 UI 撕裂（21/22/23 轮持续）：setting.raw blit 渲染缺陷，需专门取证轮
+- SRAM 判读需 langrisser（MD）同测
+
+---
+
+## R330（2026-11-06）第 23 轮复核修正：SRAM 读回链已证明 100% 通 + KS 编译开关修复
+
+### 用户纠正「与 22 轮一致」后的重新取证
+- **SRAM 读回链 100% 通（R328 观测生效的铁证）**：23 轮两次
+  `fopen rb → fread sz=1 n=16384 ret=16384 → fclose`（jiffies 22144/67369）
+  —— 22 轮写的 .srm 被全量读回。**读回不再是盲区。**
+- **全程无 wb** = langrisser 运行中 SRAM 未变脏（无游戏内存档动作写进视图）
+- **KS sram0=0×20 根因**：build_diag.sh:86 诊断仪自身编译用 $BASE（不带
+  CGM_DEFS），cgm_wrap.c 的 #if defined(CGM_ENABLE_SRAM) 拿不到宏
+  ⇒ sram0 恒 0。**观测缺口，非 SRAM 故障。**
+- 1945 定性维持（崩点后移铁证）：fopen s1945p.zip（95104）→ FBA 探测 →
+  retro_load_game（95790）→ loading 0.00% 卡（fread1 158 万）→ 硬件复位。
+  **最终结果与 22 轮一致（都失败），但死点已从「选中瞬间」移到「core 加载 10s 后」，
+  死法从 SIGSEGV 变为看门狗复位——这是 R327 修复的真实效果。**
+
+### R330 两刀
+1. build_diag.sh 诊断仪自身编译加 $CGM_DEFS（CGM_UPGRADE=0 时为空 ⇒ 两版安全）
+2. cgm_sram_flush 入口 RARCH_LOG size 快照——区分「游戏没存档」vs「退出丢档」
+
+### 交付
+- 提交 `48fba250` / GitHub `2534fba14a` + `1acd0eb3f0`
+- CI run `42198471539` 双 success；upgrade `81e530e9` == InstaBox 字节级一致
+- 交付：latest_upgrade=`81e530e9`，latest_diag=`45c751df`
+
+### 待办（未解决，排队）
+- **本地 cgm_diag.c 有未提交差异**（R303 重构版 9a2ef2d5 vs GitHub 旧版）——
+  未验证过真机，**不混入本轮**；单独验证后另推
+- 设置界面 UI 撕裂（21/22/23 轮持续）——setting.raw blit 渲染专案
+- 手柄 USB 掉线后键值冻结（22 轮证据）——原厂掉线检测缺失专案
+- 第 24 轮：升级版测 1945（看门狗定性验证）+ langrisser 游戏内存档操作（SRAM 写链验证）
+
+---
+
+## R331（2026-11-06）SRAM 游戏内记忆缺失——三断点根修（MD core 反汇编铁证）
+
+### 反汇编 libemu_md.so（原厂 core，0xaaaf4/0xaabbc）铁证
+- **retro_get_memory_size(0) 做「SRAM 全零检测」**：扫描整个缓冲，全零 ⇒ 返回 0
+  ⇒ **R256 的「延迟建立」解释作废**，R251 实测的 load 后 size=0 = 全零
+- **retro_get_memory_data(0)**：bit0=1 返回 68000 模拟内存 SRAM 区（+0x110000+0x200）
+  ——游戏存档与视图同一块内存（同步无误，排除同步断点）
+
+### 三个断点（游戏内存档→退出→再进看不到档的完整链）
+A. **读回太晚**：LoadDefaultState 挂首帧后，游戏启动早期已检测 SRAM
+B. **退出不落盘**：SaveDefaultState 仅热键触发（Load_Proc2:91），退出路径
+   （LAB_002b60a4：retro_unload_game→deinit→dlclose）不 flush，存档后 5s 内退出必丢
+C. **size==0 全零期 load 跳过**：early 时机彼时 SRAM 必全零（旧代码直接跳过）
+
+### 修复（3 处）
+1. `cgm_sram_load`：ptr!=NULL 但 size==0 时用 .srm **文件长度**兜底（cap 64KB=MD 硬上限）
+2. `Load_Proc2` 主循环前 **early load**（首帧 retro_run 之前读回）
+3. `Load_Proc2` LAB_002b60a4 退出入口：**retro_unload 之前无条件 flush_base**
+
+### 交付
+- 提交 / GitHub push（sram_persist + Load_Proc2）+ dispatch run `42203694833` 双 success
+- 产物：latest_upgrade=`007d0af17f20ad991170`，latest_diag=`30a1a3fb52db27fdbc65`
+
+### 第 24 轮 SRAM 判读表（升级版或诊断版均可，langrisser）
+1. 进游戏（首帧前）：`[sram] load SAVE_RAM <- .../langrisser...srm (16384 B)` ← **early 读回**
+2. **游戏内存档**（菜单操作）
+3. 退出：`[sram] flush enter base=... size0=16384` + `flush SAVE_RAM -> ... (16384 B)` ← **退出落盘**
+4. 再进：`[sram] load ... (16384 B)` ← **档回来了**
+5. **游戏内主菜单出现 CONTINUE / 存档槽有内容** = **功能层验收通过**
+
+---
+
+## R332（2026-11-30）诊断仪写风暴根治 + 专属 PAT 落盘
+
+### 写风暴定案（铁证，非推理）
+- 24 轮 trace 36172 行，3 次测试均 2 分钟崩重启、仅 1 份日志完整
+- tag 分布：IO=29423 + TM usleep=5763 ⇒ 每分钟 ~1.1 万次 SYS_write 小写
+- SD 卡 VFAT 4KB 读改写放大（联网核实 WAF 4~10x）⇒ 写放大拖垮 IO
+
+### 收据 R332（异步批量落盘）
+1. cgm_log_put（用户态缓冲 + 56KB 阈值）+ cgm_log_flush（单次 SYS_write）
+2. cgm_putline/banner/snapshot/summary 全改走 cgm_log_put
+3. 崩/退出/信号路径显式 cgm_log_flush（不丢尾部）
+4. 静态铁证（objdump）：cgm_putline 内不再有 SYS_write，cgm_log_flush 唯一写盘点
+
+### 专属 PAT 落盘（用户提供，2026-11-30）
+- `.pat` 原子替换（旧 `ghp_bApc...` 已失效 401 作废 → 新 `github_pat_...`）
+- `.gitignore` 加 `.pat` 忽略（check-ignore IGNORED ✓）
+- PROJECT-MEMORY.md §3 登记位置/用途/介词纪律，明文只在 .pat
+
+### 交付
+- cgm_diag.c 推送 `e3953e2059`；dispatch run `46410992183` 双 success
+- diagnosis 产物 `cb04ae13`；upgrade 保持 R331 `007d0af1`
+
+### 第 25 轮验收判据（用户上机）
+- **连续运行 > 5 分钟不崩**（原 2 分钟崩）
+- trace.log 完整不写坏；尾部 ## SUMMARY fwrite 计数不再被写风暴放大
+
+---
+
+## R334（2026-11-30）SRAM 方向纠正——回到原厂 save_directory + 补 mkdir
+
+### 用户纠偏（原话：「方向错了，这是本该支持但原厂没实现的功能，按原厂路径把缺失补上」）
+
+### 重新审视原厂 SRAM 链（铁证，一次定案）
+- `libemu_md.so` = PicoDrive，**完整实现** libretro SRAM 接口：
+  `retro_get_memory_data/size`（`SRam@0x3fbf34`，SAVE_RAM 电池档）齐全
+- 原厂 rkgame 侧 `grep retro_get_memory` **零命中** ⇒ SRAM 持久化 =
+  「core 本就支持、前端义务缺失」，方向该是**补前端**，不是造私有体系
+- 原厂 `environment` 已布线 `GET_SAVE_DIRECTORY(31)` → `work_path/saves`
+- 原厂 `.sav` state 走 `saves/%03d/`（数字目录 = gameType）
+- `saves/003` 数字目录**从无人 mkdir**（两处 mkdir 先例建的都是 ArchivePath
+  名字目录）⇒ 25 轮 `access .sav ret=-1` 铁证
+
+### 此前三处方向错误（本轮一次纠正）
+1. R325 把 SRAM 目录硬改 ROM 目录 = 违背原厂 save_directory 约定
+2. `.srm` 私有格式绕开原厂 `.sav`/save 体系（目录应同前缀同址）
+3. 未补 `saves/003` 数字目录 mkdir
+
+### 修复
+1. `Save/LoadDefaultState` 的 `cgmBase` 回退 `"%ssaves/%03d/%s"`（与 `.sav` 同址）
+2. `sram_persist` 新增 `cgm_ensure_dir`：fopen 前 mkdir 父目录（0755，
+   同原厂 `0x1ed`）
+3. R333 的 `cgm_sram_unbind()`（dlclose 后清 `g_gd/g_gs` 野指针）+ ptr 独立
+   于 size 获取 保留
+
+### 交付
+- CI run `46422314219` 双 job success；诊断门禁 9 符号 PASS
+- upgrade 产物 `bf50e86e`；diag 产物 `cb901f60`
+- 旧版已归档 `_archive/`（R331 upgrade `007d0af1` / R332 diag `cb04ae13`）
+
+### 第 26 轮验收判据（用户上机）
+1. 进 langrisser → 内存档 → 退出 → 再进：**CONTINUE/存档在**（原厂路径生效）
+2. trace 出现 `[sram] load/flush ... saves/003/xx.srm`
+3. **无非故重启**（dlclose 后 cgm_sram_unbind 已清野指针）

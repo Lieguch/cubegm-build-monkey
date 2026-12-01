@@ -624,17 +624,6 @@ extern void cgm_kernel_periodic(void) __attribute__((weak));
 static void cgm_tick(void)
 {
     unsigned m = g_ms;
-    /* ★★★ R335（街机整机重启取证）：每 1s 强制 flush 一次 trace 缓冲。
-     * 背景：第 26 轮整机重启后 trace 停在 93080ms——64KB 缓冲里的尾部事件
-     * （按键/街机进入）随断电丢失 ⇒ 街机现场无 trace。
-     * 每 1s flush ⇒ 断电最多丢 1s（60 次/分钟 syscall，远低于原写风暴 1.1万/分）。 */
-    {
-        static unsigned g_last_flush;
-        if ((int)(m - g_last_flush) >= 1000) {
-            g_last_flush = m;
-            cgm_log_flush();
-        }
-    }
     /* ★★★★★ R303：cadence 改为**有符号差**（32 位回绕安全），且不再用
      *   `g_last_snap = m + 1`。旧写法让下一次 `m - g_last_snap` = -1 ⇒
      *   无符号下溢成 4.29e9 ⇒ **每个 instrument 调用都触发一次快照**

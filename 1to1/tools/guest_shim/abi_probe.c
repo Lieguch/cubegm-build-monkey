@@ -68,50 +68,16 @@ static unsigned slen(const char *s);
 #define MSG_HOOKED  "[abiprobe] HOOKED video_driver_disp_frame -> wrapper\n"
 #define MSG_DUMPED  "[abiprobe] dump OK (first frame written)\n"
 #define MSG_DUMPFAIL "[abiprobe] dump FAIL (open/write error)\n"
-#define MSG_STATEDUMP     "[abiprobe] state dump OK (data region snapshot)\n"
-#define MSG_STATEDUMPFAIL "[abiprobe] state dump FAIL (open/write error)\n"
 
 static dlsym_t      g_real_dlsym;
 static disp_frame_t g_real_disp;
 static int          g_calls;
-/* R310：抓第 N 帧（默认 1 = 首帧，逐字保持旧行为）。*/
-static int          g_dump_frame = 1;
-/* R311：只读运行时缓冲探针（CGM_RES_PROBE=1 才打印）。*/
-static int          g_res_probe = 0;
-
-/* R314：记录 >=1 MiB 的 malloc 返回块。转发到 libc 真分配器 __libc_malloc，
- * 只做记录、不改变返回值/语义（不是假桩：nm -D 实测 libc-2.29 导出该符号）。 */
-extern void *__libc_malloc(unsigned int);
-typedef struct { void *p; unsigned int n; } cgm_big_t;
-static cgm_big_t g_big[16];
-static int       g_big_n = 0;
-
-void *malloc(unsigned int n)
-{
-    void *p = __libc_malloc(n);
-    if (g_res_probe && n >= 0x100000u && g_big_n < 16 && p != 0) {
-        g_big[g_big_n].p = p;
-        g_big[g_big_n].n = n;
-        g_big_n++;
-    }
-    return p;
-}
 static int          g_printed;
 static int          g_hooked_logged;
 static int          g_probe_on;
 static unsigned     g_last_hash;      /* 上次已判定的哈希（变化检测）*/
 static int          g_keyprint;       /* R230：按键状态打印计数（限 30 条）*/
 static char        *g_dump_path;      /* CGM_ABI_DUMP：把首帧原文落盘（NULL=不落盘）*/
-/* ★★★ R294（G1 主体）：**状态快照落盘**。CGM_STATE_DUMP=<path> 时，在首帧触发点
- *   把数据区 [lo,hi) 原样写盘（R307 起优先用 CGM_STATE_RANGE_START + CGM_STATE_RANGE_END
- *   两个独立 env；旧格式 CGM_STATE_RANGE=lo,hi 仅作 guest 内 getenv 兼容保留，不得经 qemu `-E` 转发）。
- *   为什么要它：diff_exec 过去只能喂**合成输入**，凡依赖真实运行时状态（菜单模型、
- *   OutRect、字体上下文）的函数一律 DEADEQ/TRUNC ⇒ "判不了"被当成"没问题"。
- *   有了真实快照，任何函数都能用**同一份真实状态**在两侧起跑（G1 的目标）。
- *   格式：magic(8B) + u32 lo + u32 hi + raw[lo..hi) —— 自描述、可机械校验。 */
-static char        *g_state_path;
-static unsigned     g_state_lo = 0x003ae000u;
-static unsigned     g_state_hi = 0x003f3000u;
 
 /* ---- ARM EABI 直调 SVC（**必须**绕过 glibc：本 shim 自己也包装了 open）----
  * ★ 为什么不用 libc 的 open/write：guest_shim 的 open 被 wrap 过，
@@ -156,83 +122,8 @@ static void abi_probe_init(void)
         emit(MSG_ENABLED, slen(MSG_ENABLED));
     }
     /* 首帧原文落盘（诊断用；未设置则完全不影响行为）*/
-    { const char *rp = getenv("CGM_RES_PROBE");
-      g_res_probe = (rp != 0 && rp[0] == '1') ? 1 : 0; }
     g_dump_path = getenv("CGM_ABI_DUMP");
     if (g_dump_path != 0 && g_dump_path[0] == '\0') g_dump_path = 0;
-    /* R310：CGM_ABI_DUMP_FRAME=N（N>1 时在第 N 帧覆盖写一次同一路径）。*/
-    {
-        const char *df = getenv("CGM_ABI_DUMP_FRAME");
-        if (df != 0 && df[0] != '\0') {
-            int v = 0; const char *p = df;
-            while (*p >= '0' && *p <= '9') { v = v * 10 + (*p - '0'); p++; }
-            if (v > 0) g_dump_frame = v;
-        }
-    }
-    /* R294：状态快照的路径与范围（范围缺省 = 镜像数据区 0x3ae000..0x3f3000） */
-    g_state_path = getenv("CGM_STATE_DUMP");
-    if (g_state_path != 0 && g_state_path[0] == '\0') g_state_path = 0;
-    {
-        /* ★★★ R307：状态范围改走**两个独立 env**（CGM_STATE_RANGE_START / CGM_STATE_RANGE_END）。
-         *   根因：host 经 qemu `-E` 转发时，值里的逗号被 qemu 的 `strsep(&p, ",")`
-         *   当**多变量分隔符**吃掉（QEMU v6.2 / v10 源码逐字相同，CI 与 InstaBox 双机实测）
-         *   ⇒ 第二段无 `=` ⇒ usage 退出 ⇒ **guest 零启动**，而失败在整条链路上**完全静默**
-         *   （帧采集步 continue-on-error 吞掉）⇒ B6A 帧级证据连丢 6 次。
-         *   结构上不能再犯：单个值不含任何分隔符，qemu 无从切分。
-         *   保留 `CGM_STATE_RANGE=lo,hi` 兼容读（guest 内 getenv 不经 qemu `-E`，逗号无害）；
-         *   仅当两个拆分变量都未设置时才回退到它。 */
-        const char *rs = getenv("CGM_STATE_RANGE_START");
-        const char *re = getenv("CGM_STATE_RANGE_END");
-        const char *rg = getenv("CGM_STATE_RANGE");
-        if ((rs != 0 && rs[0] != '\0') || (re != 0 && re[0] != '\0')) {
-            unsigned lo = 0, hi = 0;
-            int ok = 1;
-            const char *s;
-            for (s = (rs != 0) ? rs : ""; *s != '\0'; s++) {      /* 十六进制 lo */
-                unsigned d = (*s >= '0' && *s <= '9') ? (unsigned)(*s - '0')
-                           : (*s >= 'a' && *s <= 'f') ? (unsigned)(*s - 'a' + 10)
-                           : (*s >= 'A' && *s <= 'F') ? (unsigned)(*s - 'A' + 10) : 99u;
-                if (d > 15u) { ok = 0; break; }
-                lo = (lo << 4) | d;
-            }
-            for (s = (re != 0) ? re : ""; *s != '\0'; s++) {      /* 十六进制 hi */
-                unsigned d = (*s >= '0' && *s <= '9') ? (unsigned)(*s - '0')
-                           : (*s >= 'a' && *s <= 'f') ? (unsigned)(*s - 'a' + 10)
-                           : (*s >= 'A' && *s <= 'F') ? (unsigned)(*s - 'A' + 10) : 99u;
-                if (d > 15u) { ok = 0; break; }
-                hi = (hi << 4) | d;
-            }
-            if (ok && hi > lo && (hi - lo) <= (16u << 20)) {
-                g_state_lo = lo; g_state_hi = hi;
-            } else if (!ok) {
-                /* 设置了解析不了 ⇒ 响亮失败（两侧 env 同值 ⇒ 同时同形出现，不影响差分公平）；
-                 * host 侧传输边界守卫（rc=13）才是真正的 fail-closed，这里是 guest 内兜底。 */
-                static const char bad[] =
-                    "[shim] \xe2\x98\x85 CGM_STATE_RANGE_START/END 含非十六进制字符 \xe2\x87\x92 忽略该范围，沿用默认\n";
-                if (write(2, bad, sizeof(bad) - 1) < 0) { /* 告警写失败只能忽略 */ }
-            }
-        } else if (rg != 0 && rg[0] != '\0') {
-            unsigned lo = 0, hi = 0; int i = 0;
-            while (rg[i] && rg[i] != ',') {                      /* 十六进制 lo（兼容旧格式） */
-                unsigned d = (rg[i] >= '0' && rg[i] <= '9') ? (unsigned)(rg[i] - '0')
-                           : (rg[i] >= 'a' && rg[i] <= 'f') ? (unsigned)(rg[i] - 'a' + 10)
-                           : (rg[i] >= 'A' && rg[i] <= 'F') ? (unsigned)(rg[i] - 'A' + 10) : 99u;
-                if (d > 15u) break;
-                lo = (lo << 4) | d; i++;
-            }
-            if (rg[i] == ',') {
-                i++;
-                while (rg[i]) {                                  /* 十六进制 hi（兼容旧格式） */
-                    unsigned d = (rg[i] >= '0' && rg[i] <= '9') ? (unsigned)(rg[i] - '0')
-                               : (rg[i] >= 'a' && rg[i] <= 'f') ? (unsigned)(rg[i] - 'a' + 10)
-                               : (rg[i] >= 'A' && rg[i] <= 'F') ? (unsigned)(rg[i] - 'A' + 10) : 99u;
-                    if (d > 15u) break;
-                    hi = (hi << 4) | d; i++;
-                }
-            }
-            if (hi > lo && (hi - lo) <= (16u << 20)) { g_state_lo = lo; g_state_hi = hi; }
-        }
-    }
 }
 
 /* ---- 极简输出（零 stdio 依赖：只用 write(2)，与桩同风格）---- */
@@ -310,104 +201,8 @@ static int probe_disp_frame(void *data, unsigned w, unsigned h, unsigned pitch)
             emit(jl, (unsigned)(jq - jl));
         }
 
-        /* ★★ R310 单变量实验：g_dump_frame > 1 时在第 N 帧再落一次盘。
-         *   原 `g_calls == 1` 块（条带哈希 / 状态快照 / 按键表 / 首帧 dump）**完全不动**，
-         *   ⇒ B6A 判据与 G1 状态快照口径不变；本分支只把最终文件覆盖成第 N 帧。
-         *   判据：若第 N 帧 factory↔rebuild 差异收敛 ⇒ 72% 是首帧时序伪影；
-         *         若仍是 ~72% ⇒ 真实渲染缺陷，继续定位 src/ 绘制链。 */
-        if (g_dump_frame > 1 && g_calls == g_dump_frame && g_dump_path != 0) {
-            long fd = sc3(SYS_OPEN, (long)g_dump_path, 0x241, 0644);
-            if (fd >= 0) {
-                unsigned long off = 0;
-                long wr = 1;
-                while (wr > 0 && off < bytes) {
-                    wr = sc3(SYS_WRITE, fd, (long)((const char *)data + off), (long)(bytes - off));
-                    if (wr > 0) off += (unsigned long)wr;
-                }
-                sc3(SYS_CLOSE, fd, 0, 0);
-                emit(MSG_DUMPED, slen(MSG_DUMPED));
-            } else {
-                emit(MSG_DUMPFAIL, slen(MSG_DUMPFAIL));
-            }
-        }
-
-        /* R312：多帧运行时读数（默认关闭）。只打印实测值，不作判断。 */
-        if (g_res_probe && g_calls != 1 &&
-            (g_calls == 2 || g_calls == 10 || g_calls == 50 ||
-             g_calls == 100 || g_calls == 200)) {
-            char rl[256], *rq = rl;
-            unsigned rp1 = *(const unsigned *)0x003af28c;
-            unsigned rp2 = *(const unsigned *)0x003af29c;
-            unsigned offs[4];
-            int kk;
-            offs[0] = 0x0u; offs[1] = 0x100000u;
-            offs[2] = 0x200000u; offs[3] = 0x310000u;
-            rq = put_s(rq, "[abiprobe] f="); rq = put_u(rq, (unsigned)g_calls);
-            rq = put_s(rq, " res="); rq = put_x8(rq, rp1);
-            rq = put_s(rq, " scr="); rq = put_x8(rq, rp2);
-            if (rp1) {
-                for (kk = 0; kk < 4; kk++) {
-                    rq = put_s(rq, " r"); rq = put_u(rq, offs[kk]);
-                    rq = put_s(rq, "=");
-                    rq = put_x8(rq, *(const unsigned *)((const char *)rp1 + offs[kk]));
-                }
-            }
-            *rq++ = '\n';
-            emit(rl, (unsigned)(rq - rl));
-            /* 第 100 帧打印所有大块分配的真实地址与内容采样 */
-            if (g_calls == 100) {
-                int bi2, oi;
-                unsigned int offs[5];
-                offs[0] = 0x0u; offs[1] = 0x170u; offs[2] = 0x100000u;
-                offs[3] = 0x200000u; offs[4] = 0x310000u;
-                for (bi2 = 0; bi2 < g_big_n && bi2 < 8; bi2++) {
-                    char bl2[256], *bq2 = bl2;
-                    const unsigned char *bp = (const unsigned char *)g_big[bi2].p;
-                    bq2 = put_s(bq2, "[abiprobe] big#");
-                    bq2 = put_u(bq2, (unsigned)bi2);
-                    bq2 = put_s(bq2, " ptr=");
-                    bq2 = put_x8(bq2, (unsigned)g_big[bi2].p);
-                    bq2 = put_s(bq2, " size=");
-                    bq2 = put_u(bq2, g_big[bi2].n);
-                    for (oi = 0; oi < 5; oi++) {
-                        if (g_big[bi2].n > offs[oi] + 3u) {
-                            bq2 = put_s(bq2, " @"); bq2 = put_u(bq2, offs[oi]);
-                            bq2 = put_s(bq2, "=");
-                            bq2 = put_x8(bq2, *(const unsigned int *)(bp + offs[oi]));
-                        }
-                    }
-                    *bq2++ = '\n';
-                    emit(bl2, (unsigned)(bq2 - bl2));
-                }
-            }
-        }
-
         if (g_calls == 1) {
             unsigned per, bi;
-            /* ★ R311：只读两侧同一固定地址，判定解压缓冲 vs 画布谁先分歧。
-             *   0x3af28c = menu.raw 缓冲指针；0x3af29c = 画布指针。
-             *   打印指针 + 所指内存前 8 个 u16（含 w@+4 / h@+6）。 */
-            if (g_res_probe) {
-                char rl[192], *rq = rl;
-                unsigned rp1 = *(const unsigned *)0x003af28c;
-                unsigned rp2 = *(const unsigned *)0x003af29c;
-                int kk;
-                rq = put_s(rq, "[abiprobe] res ptr="); rq = put_x8(rq, rp1);
-                if (rp1) {
-                    const unsigned short *ph = (const unsigned short *)rp1;
-                    rq = put_s(rq, " raw=");
-                    for (kk = 0; kk < 8; kk++) { *rq++ = ' '; rq = put_x8(rq, ph[kk]); }
-                }
-                *rq++ = '\n'; emit(rl, (unsigned)(rq - rl));
-                rq = rl;
-                rq = put_s(rq, "[abiprobe] scr ptr="); rq = put_x8(rq, rp2);
-                if (rp2) {
-                    const unsigned short *ps = (const unsigned short *)rp2;
-                    rq = put_s(rq, " px=");
-                    for (kk = 0; kk < 8; kk++) { *rq++ = ' '; rq = put_x8(rq, ps[kk]); }
-                }
-                *rq++ = '\n'; emit(rl, (unsigned)(rq - rl));
-            }
             char bl[512], *bq = bl;
 
             /* ★★ R227：一次性读出按键映射表与累积键值（定案 A 键为何无效）
@@ -449,32 +244,6 @@ static int probe_disp_frame(void *data, unsigned w, unsigned h, unsigned pitch)
                     emit(MSG_DUMPED, slen(MSG_DUMPED));
                 } else {
                     emit(MSG_DUMPFAIL, slen(MSG_DUMPFAIL));
-                }
-            }
-
-            if (g_state_path != 0) {
-                long fd = sc3(SYS_OPEN, (long)g_state_path, 0x241, 0644);
-                if (fd >= 0) {
-                    char hdr[16]; int k;
-                    const char *mg = "CGMST001";
-                    for (k = 0; k < 8; k++) hdr[k] = mg[k];
-                    hdr[8]  = (char)(g_state_lo      ); hdr[9]  = (char)(g_state_lo >>  8);
-                    hdr[10] = (char)(g_state_lo >> 16); hdr[11] = (char)(g_state_lo >> 24);
-                    hdr[12] = (char)(g_state_hi      ); hdr[13] = (char)(g_state_hi >>  8);
-                    hdr[14] = (char)(g_state_hi >> 16); hdr[15] = (char)(g_state_hi >> 24);
-                    if (sc3(SYS_WRITE, fd, (long)hdr, 16) == 16) {
-                        unsigned long off = 0, sz = (unsigned long)(g_state_hi - g_state_lo);
-                        long wr = 1;
-                        while (wr > 0 && off < sz) {
-                            wr = sc3(SYS_WRITE, fd, (long)((const char *)g_state_lo + off),
-                                     (long)(sz - off));
-                            if (wr > 0) off += (unsigned long)wr;
-                        }
-                    }
-                    sc3(SYS_CLOSE, fd, 0, 0);
-                    emit(MSG_STATEDUMP, slen(MSG_STATEDUMP));
-                } else {
-                    emit(MSG_STATEDUMPFAIL, slen(MSG_STATEDUMPFAIL));
                 }
             }
 

@@ -23,14 +23,16 @@ on:
   push:
     paths:
       - '1to1/**'
+      - 'tools/**'
+      - 'src/**'
+      - 'build/**'
+      - '*.md'
       # ★★ 2026-09-20：**排除纯文档**。本 workflow 一轮要 8~12 分钟（qemu + 9 场景 + 3 道探针），
       #   而 `1to1/**` 把 `GAP.md`/`STATUS.md`/逐日日志也算进来 ⇒ 仅改文档也触发整轮重跑，
       #   实测白烧一轮 Actions 预算。GitHub 允许在 `paths` 里用 `!` 做否定（顺序敏感：否定在后）。
       #   ★ 纪律：**代码改动与文档改动一起推**（文档单独推不会再触发 CI，但在"只有文档"时
       #     本轮就没有可验证的信息增量 —— 所以要么合并推、要么明确知道它不会跑）。
       - '!1to1/*.md'
-      - '!1to1/tools/_*'
-      - '!1to1/report/**'
       - '.github/workflows/1to1-qemu-behav.yml'
 
 permissions:
@@ -205,76 +207,6 @@ jobs:
       #   于是 mui 模块（42 函数 / 70,396 B = 重构量的 57%）**永远跑不到**，覆盖率天花板 25%。
       #   ★ 本步骤是**观测（非门禁）**：场景 B 尚在建立基线期（首跑可能仍两侧同崩或立刻暴露新分歧），
       #     故用 `|| true` 只为拿数据。**基线稳定后必须去掉 `|| true` 升级为硬门禁**（否则等于白测）。
-      # ★★★ R293/R295：B6A 的**判据级观测**（本步不判红，只产出事实）。
-      #   三件事：① 两侧首帧 dump + 状态快照；② 主差分（factory↔rebuild）的 bbox/颜色映射；
-      #   ③ **对照端确定性**（factory↔control = 同一二进制复跑）——没有 ③ 就无法区分
-      #   "我们的代码不同"与"dump 时机不同"，B6A 会永远悬着。
-      - name: 帧像素级定位 + 对照端确定性（观测，不外传）★ 非门禁
-        if: always()
-        continue-on-error: true
-        run: |
-          cd 1to1
-          mkdir -p report/frames
-          set +e
-          # ★ R297：状态快照范围必须**机械计算**为两侧数据段交集
-          #   （教训：写死 0x3ae000..0x3f3000 越过我方段尾 ⇒ write EFAULT ⇒ body=0）
-          # ★★★ R307：**分两个 env 注入**（CGM_STATE_RANGE_START/_END）——
-          #   qemu `-E` 把值里的逗号当多变量分隔符 ⇒ 旧 `CGM_STATE_RANGE=lo,hi`
-          #   会让 qemu usage 退出、guest 零启动，且失败全链路静默（帧级证据连丢 6 次）。
-          STATE_RANGE=$(python3 tools/state_range_for.py golden/factory.rkgame.bin build/rkgame.rebuilt.elf)
-          echo "STATE_RANGE=$STATE_RANGE"
-          STATE_START=$(python3 tools/state_range_for.py --start golden/factory.rkgame.bin build/rkgame.rebuilt.elf)
-          STATE_END=$(python3 tools/state_range_for.py --end golden/factory.rkgame.bin build/rkgame.rebuilt.elf)
-          echo "STATE_START=$STATE_START STATE_END=$STATE_END"
-          [ -n "$STATE_START" ] && [ -n "$STATE_END" ] || { echo "::error::STATE_START/END 计算失败 ⇒ 帧采集无有效范围"; exit 1; }
-          SYSROOT=/arm-root-device CGM_WORK=/sdcard/cubegm CGM_TIMEOUT=30 \
-          CGM_LIBKMS_STUB=1 CGM_DRM_STUB=1 CGM_ALSA_STUB=1 CGM_KEY2_SEED=1 CGM_KEY2_HOOK=1 \
-          CGM_ABI_DUMP_DIR="$PWD/report/frames" \
-          CGM_STATE_DUMP_DIR="$PWD/report/frames" \
-          CGM_STATE_RANGE_START="$STATE_START" \
-          CGM_STATE_RANGE_END="$STATE_END" \
-            sh tools/ci_qemu_behav.sh \
-              build/rkgame.rebuilt.elf golden/factory.rkgame.bin report/qemu_frames
-          rc=$?
-          # ★ R307：rc≥12 = **仪器故障**（12 桩缺失 / 13 传输边界守卫命中）而非被测差异。
-          #   本步 continue-on-error 会吞退出码 ⇒ 这里补 GitHub error 注解，让"仪器没跑"
-          #   在 UI 上响亮可见（此前 qemu usage 连丢 6 次帧证据、零告警）。
-          if [ "$rc" -ge 12 ]; then
-            echo "::error::帧采集 rc=$rc ⇒ 仪器故障（qemu 未真正启动 / 桩缺失）：帧证据无效，必须修仪器后重跑"
-          fi
-          echo "dump 采集 rc=$rc"
-          set -e
-          echo '--- 落盘文件 ---'
-          ls -la report/frames || true
-          echo '--- 状态快照（G1）：头部自校验 ---'
-          for f in report/frames/state_factory.bin report/frames/state_rebuild.bin; do
-            # ★ R297：`|| true` —— 该工具对 BAD 返回 1，而本步在 `bash -e` 下会**整步中断**
-            #   （实测 #287：状态检查一行把后面的像素 diff / 对照端确定性全掐掉了）
-            if [ -s "$f" ]; then python3 tools/state_snapshot_info.py "$f" || true; else echo "  缺 $f"; fi
-          done
-          if [ -s report/frames/frame_factory.bin ] && [ -s report/frames/frame_rebuild.bin ]; then
-            echo '=== 主差分 factory ↔ rebuild ==='
-            python3 tools/_b6a_pixel_diff.py \
-              report/frames/frame_factory.bin report/frames/frame_rebuild.bin \
-              > report/frames/diff.txt 2>&1 || true
-            echo '--- 头部：sizes + [1] 差异像素/bbox ---'
-            sed -n '1,6p' report/frames/diff.txt
-            echo '--- 尾部：[5] 中心相同率 + [6] 颜色映射 ---'
-            sed -n '/\[5\]/,$p' report/frames/diff.txt | head -30
-          else
-            echo '!! 缺 factory/rebuild 之一 ⇒ 主差分跳过（观测步骤不判红）'
-          fi
-          if [ -s report/frames/frame_factory.bin ] && [ -s report/frames/frame_control.bin ]; then
-            echo '=== 对照端确定性 factory ↔ control（同一二进制复跑）==='
-            python3 tools/_b6a_pixel_diff.py \
-              report/frames/frame_factory.bin report/frames/frame_control.bin \
-              > report/frames/diff_control.txt 2>&1 || true
-            sed -n '1,6p' report/frames/diff_control.txt
-            sed -n '/\[5\]/,$p' report/frames/diff_control.txt | head -12
-          else
-            echo '!! 缺 factory/control 之一 ⇒ 对照端确定性跳过'
-          fi
-
       - name: 行为采集·场景 C（补 libkms 桩解锁 driver.so，观测非门禁）
         continue-on-error: true
         run: |

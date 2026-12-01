@@ -83,13 +83,6 @@ except ImportError as e:  # pragma: no cover
 SENTINEL = 0x7FFFF000
 STACK_BASE = 0x7E000000
 STACK_SIZE = 0x00040000
-# ★★★ R294（G1 主体）：**真实状态快照**。`--from-state <file>` 时，两侧都先写入同一份
-#   数据区字节（由 guest shim 的 CGM_STATE_DUMP 在真实运行时落盘），再执行目标函数。
-#   为什么是"根本解"而不是补丁：它把"每个函数都要手工造合法输入"降级为"一次快照、任意复用"，
-#   从而消掉"因状态缺失而不可判"这整类（UI 链至今都卡在这里）。
-#   格式：magic "CGMST001"(8B) + u32 lo + u32 hi + raw[lo..hi)。
-_STATE_BLOB = None          # (lo, bytes) 或 None
-
 SCRATCH = 0x7D000000
 SCRATCH_SIZE = 0x00010000
 MAX_TRACE = 3000
@@ -631,34 +624,8 @@ def _machine_for(b, mode):
 
 
 
-class F32(float):
-    """typed float 实参：走 VFP 寄存器 s0..s15（hard-float AAPCS）。
-
-    ★ 为什么必须有（R289）：本目标 ABI 是 armv7 **hard-float**；`stbtt_MakeGlyphBitmapSubpixel`
-      的 4 个 float 参数按 AAPCS-VFP 进 s0–s3，而旧实现把 `args[4:]` 一律按整数写到 [sp]
-      ⇒ float 被塞进栈上整数槽，被调函数读到的 s0 是复用实例残留（失败形态是"结果离谱"而非报错）。
-    """
-
-
-def _arm_write_args(mu, ac, args, sp0):
-    """按 AAPCS-VFP 写实参：整数/指针→r0..r3 再 [sp..]；F32→s0..s15。"""
-    import struct as _st
-    core = [a for a in list(args) if not isinstance(a, F32)]
-    vfp = [a for a in list(args) if isinstance(a, F32)]
-    for i, v in enumerate(core[:4]):
-        mu.reg_write(ac.UC_ARM_REG_R0 + i, int(v) & 0xFFFFFFFF)
-    for i, v in enumerate(core[4:]):
-        mu.mem_write(sp0 + i * 4, (int(v) & 0xFFFFFFFF).to_bytes(4, 'little'))
-    for i, v in enumerate(vfp[:16]):
-        reg = getattr(ac, 'UC_ARM_REG_S%d' % i, None)
-        if reg is None:
-            raise ValueError('本 Unicorn 无 UC_ARM_REG_S%d，无法传递 float 实参' % i)
-        mu.reg_write(reg, _st.unpack('<I', _st.pack('<f', float(v)))[0])
-    return len(core), len(vfp)
-
-
 def run_func(b, fname, args, steps=20000, stub_ret=None, spans=None, syms_for_final=None,
-             mode=None, _retry=True, stop_at=None, seed=None, out_windows=None, pre=None):
+             mode=None, _retry=True, stop_at=None, seed=None, out_windows=None):
     """执行 fname(args)。mode=None 时自动判 ARM/Thumb（先 ARM，遇 INSN_INVALID 再试 Thumb）。
 
     ★ 2026-10-01 新增 `stop_at`（**共同视野前缀**用，见 `compare()` 的两侧早死判据）：
@@ -694,9 +661,6 @@ def run_func(b, fname, args, steps=20000, stub_ret=None, spans=None, syms_for_fi
     #   所以正确做法是把 `mem_map` 提出来只做一次，per-call 只重写内容 + 复位寄存器/模型。
     #   ⇒ commit 峰值 ~4700×11 MB → **2×11 MB**；顺带省掉每函数重复的段 mem_write。
     mu, _model, _gaps = _machine_for(b, mode)
-    # ★ R291 诊断探针：CGM_DBG_PC=1 时统计热点 PC（只在"被预算砍断"时有意义）。
-    #   为什么要它：TRUNC 只说"没跑完"，说不出"卡在哪" —— 没有 PC 现场就只剩猜。
-    _pc_hist = {} if os.environ.get('CGM_DBG_PC') == '1' else None
     # ★ 寄存器必须显式复位：复用实例会把上一个函数的 r0/sp/pc 带进来（会伪造 PASS/发散）
     for _r in (ac.UC_ARM_REG_R0, ac.UC_ARM_REG_R1, ac.UC_ARM_REG_R2, ac.UC_ARM_REG_R3,
                ac.UC_ARM_REG_R4, ac.UC_ARM_REG_R5, ac.UC_ARM_REG_R6, ac.UC_ARM_REG_R7,
@@ -748,10 +712,6 @@ def run_func(b, fname, args, steps=20000, stub_ret=None, spans=None, syms_for_fi
     # ★★★ 2026-10-07（第 160 轮）：**函数特设输入的内存种子**。
     #   必须在段内容 / SCRATCH 标准重置**之后**写，否则会被上面的重置覆盖。
     #   两侧用同一份 bytes ⇒ 种子本身不构成差异源（判据仍是两侧被测代码）。
-    # ★ R294：真实状态快照（在段内容与 SCRATCH 重置之后写，避免被覆盖；两侧同一份字节）。
-    if _STATE_BLOB is not None:
-        _lo, _bytes = _STATE_BLOB
-        mu.mem_write(_lo, _bytes)
     for _va, _bs in (seed or ()):
         mu.mem_write(_va, _bs)
     # ★★ 2026-10-03（第121 轮，判据见 PSEUDOSYM-CORPUS.md）：`core` 组专用入参。
@@ -786,8 +746,6 @@ def run_func(b, fname, args, steps=20000, stub_ret=None, spans=None, syms_for_fi
 
     def code_hook(m, address, size_, user):
         ctx['insns'] += 1
-        if _pc_hist is not None:
-            _pc_hist[address] = _pc_hist.get(address, 0) + 1
         # ★ 逐指令探针（CGM_DBG_REGS=1）：打印**前 6 条**指令 + CPSR 的 T 位。
         #   为什么需要它（2026-09-27）：ARM/Thumb **混编**是工厂的真实形态
         #   （804 个函数里 308 个是 Thumb）。任何"两侧行为不同"的结论，
@@ -863,55 +821,10 @@ def run_func(b, fname, args, steps=20000, stub_ret=None, spans=None, syms_for_fi
     mu.hook_add(UC_HOOK_MEM_WRITE_UNMAPPED, fhook)
     mu.hook_add(UC_HOOK_MEM_FETCH_UNMAPPED, fhook)
 
-    _sp0 = STACK_BASE + STACK_SIZE - 0x100
-    # ★★★ R289：**前置钩子**（同一 Unicorn 实例内先执行 pre 里的函数，再执行目标）。
-    #   用途：有状态函数——`stbtt_MakeGlyphBitmapSubpixel` 必须先 `stbtt_InitFont` 填好
-    #   `font` 结构，否则读到的全是 0（表现为"没渲染"而不是"报错"）。
-    #   ★ 两侧跑**同一份**前缀 ⇒ 对称；前缀写入的内存保留给目标。
-    #   ★ fail-loud：前缀函数在任一侧不存在就抛，不得静默跳过。
-    _pre_insns = 0
-    if pre:
-        for _pf, _pargs in (pre or ()):
-            if _pf not in b.funcs:
-                raise ValueError('FN_CORPUS 前缀函数 %r 在 %r 中不存在' % (_pf, getattr(b, 'path', '?')))
-            _paddr, _ = b.funcs[_pf]
-            for _r in (ac.UC_ARM_REG_R0, ac.UC_ARM_REG_R1, ac.UC_ARM_REG_R2, ac.UC_ARM_REG_R3,
-                       ac.UC_ARM_REG_R4, ac.UC_ARM_REG_R5, ac.UC_ARM_REG_R6, ac.UC_ARM_REG_R7,
-                       ac.UC_ARM_REG_R8, ac.UC_ARM_REG_R9, ac.UC_ARM_REG_R10, ac.UC_ARM_REG_R11,
-                       ac.UC_ARM_REG_R12, ac.UC_ARM_REG_LR, ac.UC_ARM_REG_CPSR):
-                try:
-                    mu.reg_write(_r, 0)
-                except UcError:
-                    pass
-            mu.reg_write(ac.UC_ARM_REG_SP, _sp0)
-            mu.reg_write(ac.UC_ARM_REG_LR, SENTINEL)
-            _arm_write_args(mu, ac, _pargs, _sp0)
-            _ins0 = ctx['insns']
-            try:
-                mu.emu_start(_paddr, SENTINEL, count=steps)
-            except UcError as _pe:
-                raise ValueError('前缀 %r 执行失败: %s' % (_pf, _pe))
-            _used = ctx['insns'] - _ins0
-            _pre_insns += _used
-            # ★★★ R292：**前缀未终止 ⇒ fail-loud**。
-            #   真实事故（R291）：corpus 漏了字体种子 ⇒ 前缀 `stbtt_InitFont` 把 libiconv 表
-            #   当 TTF 解析 ⇒ `stbtt__find_table` 死循环 ⇒ 目标函数被饿死，报告成"目标 TRUNC"。
-            #   ⇒ 症状与"产物有缺陷"同形，极易误判。故：前缀吃满预算即报错并指名。
-            if _used >= steps:
-                raise ValueError(
-                    '前缀 %r 在预算 %d 内未终止（很可能缺它需要的种子；'
-                    '参考 R291：stbtt_InitFont 需要字体数据种子）' % (_pf, steps))
-        for _r in (ac.UC_ARM_REG_R0, ac.UC_ARM_REG_R1, ac.UC_ARM_REG_R2, ac.UC_ARM_REG_R3,
-                   ac.UC_ARM_REG_R4, ac.UC_ARM_REG_R5, ac.UC_ARM_REG_R6, ac.UC_ARM_REG_R7,
-                   ac.UC_ARM_REG_R8, ac.UC_ARM_REG_R9, ac.UC_ARM_REG_R10, ac.UC_ARM_REG_R11,
-                   ac.UC_ARM_REG_R12, ac.UC_ARM_REG_LR, ac.UC_ARM_REG_CPSR):
-            try:
-                mu.reg_write(_r, 0)
-            except UcError:
-                pass
-    mu.reg_write(ac.UC_ARM_REG_SP, _sp0)
+    mu.reg_write(ac.UC_ARM_REG_SP, STACK_BASE + STACK_SIZE - 0x100)
     mu.reg_write(ac.UC_ARM_REG_LR, SENTINEL)
-    _arm_write_args(mu, ac, args, _sp0)
+    for i, v in enumerate(list(args)[:4]):
+        mu.reg_write(ac.UC_ARM_REG_R0 + i, v & 0xFFFFFFFF)
     # ★★★ 2026-10-07（第 160 轮）：**AAPCS 栈参数**（第 5 个及以后的参数）。
     #   ARM 过程调用标准：前 4 个参数走 r0-r3，第 5 个起**由调用方压栈**，
     #   被调函数从 [sp], [sp+4], … 读取。
@@ -919,6 +832,9 @@ def run_func(b, fname, args, steps=20000, stub_ret=None, spans=None, syms_for_fi
     #   `args[4:]` 被静默丢弃 ⇒ 被调函数从栈读到的是复用实例的**残留**或零
     #   ⇒ 语料组里写了第 5 个参数等于没写，`gb`（guard bits）恒定走旧分支。
     #   ★ 栈内容已在上方被 `_zeros` 清过（第 108 轮的残留泄漏修复），此处只覆写。
+    _sp0 = STACK_BASE + STACK_SIZE - 0x100
+    for i, v in enumerate(list(args)[4:]):
+        mu.mem_write(_sp0 + i * 4, (v & 0xFFFFFFFF).to_bytes(4, 'little'))
 
     if os.environ.get('CGM_DBG_REGS') == '1':
         sys.stderr.write('   [entry] %-30s mode=%s addr=0x%x (lowbit=%d) r0=0x%x r1=0x%x r2=0x%x r3=0x%x\n'
@@ -929,10 +845,6 @@ def run_func(b, fname, args, steps=20000, stub_ret=None, spans=None, syms_for_fi
         mu.emu_start(addr, SENTINEL, count=budget)
     except UcError as e:
         stopped = 'uc-error: %s @0x%x' % (e, mu.reg_read(ac.UC_ARM_REG_PC))
-    if _pc_hist and ctx['insns'] >= budget:
-        _top = sorted(_pc_hist.items(), key=lambda kv: -kv[1])[:6]
-        sys.stderr.write('   [dbg-pc] %-32s 热点 PC: %s\n'
-                         % (fname, ', '.join('0x%x×%d' % (a, c) for a, c in _top)))
     r0 = mu.reg_read(ac.UC_ARM_REG_R0)
     # ★ 截断运行若把预算用尽，`stopped` 仍是 'return'（无异常）⇒ 必须显式标记，
     #   否则调用方会把"被砍断"误读成"跑完了"（那是把仪器限制当成程序行为）。
@@ -1018,14 +930,11 @@ def _unpack_cps(items):
     """
     for it in items:
         if len(it) == 2:
-            yield it[0], it[1], None, None, None
+            yield it[0], it[1], None, None
         elif len(it) == 3:
-            yield it[0], it[1], it[2], None, None
+            yield it[0], it[1], it[2], None
         elif len(it) == 4:
-            yield it[0], it[1], it[2], it[3], None
-        elif len(it) == 5:
-            # R289：(组名, args, seed, out_windows, pre)
-            yield it[0], it[1], it[2], it[3], it[4]
+            yield it[0], it[1], it[2], it[3]
         else:
             raise ValueError('语料条目必须是 2/3/4 元组'
                              '（名字, args[, seed[, out_windows]]）：%r' % (it,))
@@ -1100,171 +1009,7 @@ FDCT32_BUF_SEED = _fdct32_buf_seed()
 #     dest 覆盖源码里全部 d[0]/d[8] 写址（dct32.c:207-264，最远 dest+0xC27 < 0x1000）。
 FDCT32_OUT = [('buf', 0x3cfac8, 0x80), ('dest', 0x3d3948, 0x1000)]
 
-# ★★★ R288：`outputxy1`（8×16 ASCII 字形扫描 = 文字渲染核心）的**直接等价测试**。
-#
-#   取证（两侧符号表逐项核对，全部 SAME）：
-#     scr_data   0x3b218c ｜ scr_h_size 0x3e1a94 ｜ scr_v_size 0x3e1a98
-#     output_x   0x3e1a6c ｜ output_y   0x3e1a70 ｜ Rowspacing 0x3af01c
-#   帧缓冲借用**具名对象** `items` @0x3d3948（size 0x3e80 = 16000 B）；
-#   需要的写窗 320×16×2 = 10240 B (0x2800)，'A\0' 串放 +0x3000 与之不重叠。
-#   ★ 为什么必须落在具名对象：访存指纹与输出窗只认 PT_LOAD 内地址；
-#     用 SCRATCH（0x7D000000，工具自己 map 的）会让 `_validate_fn_corpus` 直接抛错。
-#   ★ 判据：两侧把 'A' 画到同一帧缓冲后，**输出窗字节逐位比较**。
-#     这正是 B6A 差异（245×51 文字块）的最小可判单元。
-def _le32(x):
-    return int(x).to_bytes(4, 'little', signed=False)
-
-
-OUTPUTXY1_OUT = [('scr', 0x3d3948, 0x2800)]
-OUTPUTXY1_SEED = [
-    (0x3b218c, _le32(0x3d3948)),   # scr_data   = items（帧缓冲）
-    (0x3e1a94, _le32(320)),        # scr_h_size = 320
-    (0x3e1a98, _le32(240)),        # scr_v_size = 240
-    (0x3e1a6c, _le32(0)),          # output_x   = 0
-    (0x3e1a70, _le32(0)),          # output_y   = 0
-    (0x3af01c, _le32(16)),         # Rowspacing = 16
-    (0x3d6948, b'A\x00'),         # 待绘字符串（NUL 结尾 ⇒ 循环必然终止）
-]
-
-# ★★★ R288：`stbtt_InitFont` —— **stb 解析行为**的直接等价测试（B6A 的关键一环）。
-#
-#   取证：真机字体 `golden/sdcard_min/font.ttf` 共 1,840,376 B；表目录 + head/hhea/maxp/
-#   cmap/loca/OS2 全部落在前 166,326 B 内（glyf 在 0x185bc、name/post/GPOS 更后）；
-#   `stbtt_InitFont` 只读表目录与 head/maxp（ghlyf 仅记录偏移，不读内容）⇒ 前 166 KB 足够。
-#   目标缓冲借用**具名大对象** `cns11643_inv_2charset` @0x33231c（166,326 B，两侧同址）——
-#   它在本函数执行期间不被读取，且两侧种子逐位相同 ⇒ 不构成差异源。
-#   判据：输出窗 `font`（124 B 结构，@0x3bc41c，两侧同址）**逐位比较**。
-#   若两侧 `font` 相同 ⇒ 表解析/glyph 数/定位一致；不同 ⇒ 版本或实现差异（B6A 候选）。
-def _font_head_bytes(n=166326):
-    import os as _os
-    p = _os.path.join(_os.path.dirname(_os.path.abspath(__file__)),
-                      '..', 'golden', 'sdcard_min', 'font.ttf')
-    with open(p, 'rb') as f:
-        return f.read(n)
-
-
-FONT_HEAD = _font_head_bytes()
-STBTT_INITFONT_OUT = [('font', 0x3bc41c, 124)]
-
-# ★★★ R289：`stbtt_MakeGlyphBitmapSubpixel` —— **字形光栅化**的直接等价判据
-#   （B6A 差异块 245×51 文字行的最小可判单元）。
-#
-#   依赖链：必须先 `stbtt_InitFont(font, data, 0)` 把 `font` 结构填好（前置钩子 pre），
-#   否则目标函数读到的 info 全 0 ⇒ 表现为"没渲染"而非报错。
-#   参数（权威签名 `src/upstream/stb/stb_truetype.h:885`）：
-#     (info, output, out_w, out_h, out_stride, scale_x, scale_y, shift_x, shift_y, glyph)
-#   ① hard-float ABI：4 个 float 走 **s0–s3**（`F32` 类型化实参），
-#      整数参数里第 5 个（out_stride）与第 6 个 core 参（glyph）走 [sp]/[sp+4]。
-#   ② glyph 选 **8**：loca 实测其数据 [99,772+484, +176) 完全落在已播种的 166 KB 内
-#      （glyf@0x185bc 之后的数据无法播种 —— 二进制里没有第二个 16 KB 以上的可写对象）。
-#   ③ scale 取 `16 / unitsPerEm` ⇒ 与 UI 实际 16 px 字号同量级；输出窗 32×32。
-_UNITS_PER_EM = struct.unpack('>H', FONT_HEAD[18:20])[0]
-GLYPH_SCALE = 16.0 / _UNITS_PER_EM
-GLYPH_W = 32
-GLYPH_OUT = [('bmp', 0x3d3948, GLYPH_W * GLYPH_W)]
-
-# ★★★ R290：`stbtt_GetGlyphBitmapBoxSubpixel` —— **字形落点 bbox** 的等价判据。
-#   为什么它比光栅化更接近 B6A：位图已证等价（R289），若文字块仍偏移，机制只可能在
-#   "字形画到屏幕的哪个位置" —— 即 bbox（+ advance）。
-#   权威签名（本仓 stb_truetype.h）：(font, glyph, sx, sy, shx, shy, *ix0, *iy0, *ix1, *iy1)
-#   ⇒ core 参 6 个（r0/r1/r2/r3 + [sp]/[sp+4]），float 4 个（s0–s3）。
-#   输出窗 = 4 个 int（16 B），落在 items 内偏移 0x800（与帧缓冲 0x0..0x400 不重叠）。
-GLYPH_BOX_ADDR = 0x3d3948 + 0x800
-GLYPH_BOX_OUT = [('box', GLYPH_BOX_ADDR, 16)]
-
-# ★★★ R291：`mui_outputxy_t` —— **UI 文字绘制本体**（坐标 + 颜色混合 + 裁剪）的等价判据。
-#
-#   这是 B6A 最后一个"文字侧"候选：字形位图/前宽度/bbox 已证逐位相同（R288–R290），
-#   若绘制与混合也相同，则文字像素必相同 ⇒ B6A 只能来自 UI 几何（画什么、画在哪）或非文字元素。
-#   事实（两侧同址，符号表核对）：OutRect@0x3bc4a4(24B) ｜ fontbitmap@0x3bc4bc(4096B 静态数组)。
-#   OutRect 字段（由源码用法反推）：
-#     +0  = 行 stride（像素）  ｜ +8 = clip top ｜ +12 = clip left ｜ +16 = clip bottom ｜ +20 = clip right
-#   参数（源码定义）：(scr, x, y, 字号代码→height=(code+4)&0xff, 前景 RGB565, 字符串)
-#   输出窗 = 帧缓冲 32×32×2 = 2048 B（混合后的最终像素）。
-OUTRECT_OUT = [('scr', 0x3d3948, 2048)]
-OUTRECT_SEED = [
-    (0x33231c, FONT_HEAD),                     # 字体数据（前缀 InitFont 使用）
-    (0x3bc4a4, _le32(32) + _le32(0) + _le32(0) + _le32(0) + _le32(32) + _le32(32)),
-    (0x3d6948, b'A\x00'),                     # 待绘字符
-]
-
 FN_CORPUS = {
-    # ★ R291：UI 文字绘制（'A'，16px，白字，32×32 帧缓冲，clip 全开）。
-    'mui_outputxy_t': [
-        ('A-16px-white', [0x3d3948, 0, 0, 12, 0xFFFF, 0x3d6948],
-         OUTRECT_SEED, OUTRECT_OUT,
-         [('stbtt_InitFont', [0x3bc41c, 0x33231c, 0])]),
-        # 反例对照组：颜色取反（若两侧绘制等价，两个组的差异应只体现在颜色上）
-        ('A-16px-red', [0x3d3948, 0, 0, 12, 0xF800, 0x3d6948],
-         OUTRECT_SEED, OUTRECT_OUT,
-         [('stbtt_InitFont', [0x3bc41c, 0x33231c, 0])]),
-    ],
-    # ★ R290：**字形前进宽度**（hmtx 读表 + 单位换算）—— 决定文字行总宽与后续元素落点。
-    #   签名（本仓 stb_truetype.h）：(info, codepoint, int *advanceWidth, int *leftSideBearing)
-    #   ⇒ 4 个 core 参全在 r0–r3；输出窗 = 8 B（两个 int）。
-    'stbtt_GetCodepointHMetrics': [
-        ('A', [0x3bc41c, 0x41, 0x3d3948 + 0x900, 0x3d3948 + 0x904],
-         [(0x33231c, FONT_HEAD)], [('hm', 0x3d3948 + 0x900, 8)],
-         [('stbtt_InitFont', [0x3bc41c, 0x33231c, 0])]),
-        ('U+4E00', [0x3bc41c, 0x4E00, 0x3d3948 + 0x900, 0x3d3948 + 0x904],
-         [(0x33231c, FONT_HEAD)], [('hm', 0x3d3948 + 0x900, 8)],
-         [('stbtt_InitFont', [0x3bc41c, 0x33231c, 0])]),
-    ],
-    # ★ R290：文本宽度累加（决定后续元素布局）；返回 int ⇒ **返回值即判据**。
-    #   args = (x=0, 字号代码 12 ⇒ 16px, 字符串)；OutRect.clip 播 300 允许两字符。
-    'mui_outputxy_length.isra.19': [
-        # 隔离组：空串 ⇒ 必须立刻返回 0（自证"字符串指针/种子确实生效"）
-        ('empty-str', [0, 12, 0x3d6948],
-         [(0x33231c, FONT_HEAD), (0x3d6948, b'\x00'),
-          (0x3bc4a4 + 16, _le32(300))], None,
-         [('stbtt_InitFont', [0x3bc41c, 0x33231c, 0])]),
-        # 隔离组：clip=0 ⇒ 首字符后必停（自证"循环终止条件可被观测"）
-        ('clip0', [0, 12, 0x3d6948],
-         [(0x33231c, FONT_HEAD), (0x3d6948, b'AB\x00'),
-          (0x3bc4a4 + 16, _le32(0))], None,
-         [('stbtt_InitFont', [0x3bc41c, 0x33231c, 0])]),
-        ('ascii-AB', [0, 12, 0x3d6948],
-         [(0x33231c, FONT_HEAD), (0x3d6948, b'AB\x00'),
-          (0x3bc4a4 + 16, _le32(300))], None,
-         [('stbtt_InitFont', [0x3bc41c, 0x33231c, 0])]),
-    ],
-    # ★ R290：字形落点 bbox（glyph 8，16px）。
-    'stbtt_GetGlyphBitmapBoxSubpixel': [
-        ('g8-16px', [0x3bc41c, 8,
-                     GLYPH_BOX_ADDR, GLYPH_BOX_ADDR + 4,
-                     GLYPH_BOX_ADDR + 8, GLYPH_BOX_ADDR + 12,
-                     F32(GLYPH_SCALE), F32(GLYPH_SCALE), F32(0.0), F32(0.0)],
-         [(0x33231c, FONT_HEAD)], GLYPH_BOX_OUT,
-         [('stbtt_InitFont', [0x3bc41c, 0x33231c, 0])]),
-    ],
-    # ★ R289：字形光栅化（真机字体 glyph 8，scale=16px）。只有 --fn stbtt_MakeGlyphBitmapSubpixel 时启用。
-    'stbtt_MakeGlyphBitmapSubpixel': [
-        # 组名自带 glyph 号；空字形（0）是"harness 自证"：无轮廓 ⇒ 必须极快返回。
-        ('g0-empty', [0x3bc41c, 0x3d3948, GLYPH_W, GLYPH_W, GLYPH_W,
-                      F32(GLYPH_SCALE), F32(GLYPH_SCALE), F32(0.0), F32(0.0), 0],
-         [(0x33231c, FONT_HEAD)], GLYPH_OUT,
-         [('stbtt_InitFont', [0x3bc41c, 0x33231c, 0])]),
-        ('g3', [0x3bc41c, 0x3d3948, GLYPH_W, GLYPH_W, GLYPH_W,
-                F32(GLYPH_SCALE), F32(GLYPH_SCALE), F32(0.0), F32(0.0), 3],
-         [(0x33231c, FONT_HEAD)], GLYPH_OUT,
-         [('stbtt_InitFont', [0x3bc41c, 0x33231c, 0])]),
-        ('g4', [0x3bc41c, 0x3d3948, GLYPH_W, GLYPH_W, GLYPH_W,
-                F32(GLYPH_SCALE), F32(GLYPH_SCALE), F32(0.0), F32(0.0), 4],
-         [(0x33231c, FONT_HEAD)], GLYPH_OUT,
-         [('stbtt_InitFont', [0x3bc41c, 0x33231c, 0])]),
-        ('g8', [0x3bc41c, 0x3d3948, GLYPH_W, GLYPH_W, GLYPH_W,
-                F32(GLYPH_SCALE), F32(GLYPH_SCALE), F32(0.0), F32(0.0), 8],
-         [(0x33231c, FONT_HEAD)], GLYPH_OUT,
-         [('stbtt_InitFont', [0x3bc41c, 0x33231c, 0])]),
-    ],
-    # ★ R288：stb 解析行为（真机字体前 166 KB）。只有 --fn stbtt_InitFont 时启用。
-    'stbtt_InitFont': [
-        ('ttf-head', [0x3bc41c, 0x33231c, 0], [(0x33231c, FONT_HEAD)], STBTT_INITFONT_OUT),
-    ],
-    # ★ R288：文字渲染核心（ASCII 8×16 路径）。只有 --fn outputxy1 时启用。
-    'outputxy1': [
-        ('ascii-A', [0x3d6948], OUTPUTXY1_SEED, OUTPUTXY1_OUT),
-    ],
     # ★ 只在 `--fn xmp3_FDCT32` 时启用；`--fn` 不写棘轮台账（只有 --batch 写）。
     'xmp3_FDCT32': [
         # (组名, [buf, dest, offset, oddBlock, gb], [(vaddr, bytes)...], out_windows)
@@ -1289,8 +1034,7 @@ def _validate_fn_corpus(bf, bo, fname):
       「输出不同」却报「读不到」，判据被悄悄换成更弱的那条。
     ★ fail-loud（第 98 轮纪律：装不上/不对就抛，绝不静默退化）。
     """
-    # ★ R289：元组形状由 `_unpack_cps` 单一真源解析（此前这里手写 4 元解包 ⇒ 加 pre 后崩）
-    for cname, _args, seed, outs, _pre in _unpack_cps(FN_CORPUS.get(fname, ())):
+    for cname, _args, seed, outs in FN_CORPUS.get(fname, ()):
         for va, _bs in (seed or ()):
             for tag, b in (('工厂', bf), ('我方', bo)):
                 if b.seg_of(va) is None:
@@ -1982,52 +1726,7 @@ def _apply_out_equiv(diffs, note, out_ok, out_names_ok):
     return kept, note, suppressed
 
 
-# ★★★ R290：**克隆函数配对归一**（判据先行）
-#
-#   问题（实测）：工厂 `mui_outputxy_length.isra.19` vs 我方 `mui_outputxy_length_isra_19`，
-#   名字不同 ⇒ 旧实现 `set(BF.funcs) & set(BO.funcs)` 里根本不存在这一对 ⇒
-#   **从未被比较**。工厂共 12 个 `.isra/.part/.constprop` 克隆，其中 9 个属于这种情况。
-#
-#   判据（保守，宁可"不配对并公示"也不猜）：
-#     ① 完全同名 ⇒ 直接配对（原行为）；
-#     ② 否则按"去克隆后缀"的键配对，且**仅当两侧在该键上都恰好 1 个**；
-#     ③ 两侧同键多候选（歧义）⇒ **不配对**，记入 `ambiguous` 并在报告里逐条公示；
-#     ④ `_pair_key` 只剥离**尾部** `.{isra,part,constprop}.N` 或 `_{isra,part,constprop}_N`。
-CLONE_RE = re.compile(r'(?:[._])(isra|part|constprop)(?:[._])(\d+)$')
-
-
-def _pair_key(name):
-    """去克隆后缀的配对键（幂等）。"""
-    return CLONE_RE.sub('', name)
-
-
-def build_pairs(BF, BO):
-    """→ (pairs: {工厂名: (工厂名, 我方名)}, ambiguous: [(键, 工厂候选, 我方候选)])"""
-    exact = set(BF.funcs) & set(BO.funcs)
-    pairs = {n: (n, n) for n in exact}
-    fk, ok = {}, {}
-    for n in BF.funcs:
-        if n not in exact:
-            fk.setdefault(_pair_key(n), []).append(n)
-    for n in BO.funcs:
-        if n not in exact:
-            ok.setdefault(_pair_key(n), []).append(n)
-    ambiguous = []
-    for k in sorted(set(fk) & set(ok)):
-        if len(fk[k]) == 1 and len(ok[k]) == 1:
-            pairs[fk[k][0]] = (fk[k][0], ok[k][0])
-        else:
-            ambiguous.append((k, sorted(fk[k]), sorted(ok[k])))
-    return pairs, ambiguous
-
-
-def compare(bf, bo, fname, steps=20000, corpus=None, void_fns=None, out=None, o_name=None):
-    """★ R290：`o_name` —— 我方侧函数名（配对归一后可能与工厂侧不同）：
-
-    工厂 GCC 的克隆名是 `X.isra.16`，我方 clang 是 `X` 或 `X_isra_16`；
-    旧实现只按**完全同名**配对 ⇒ 这类函数**从未被比较**（覆盖漏洞，实测 12 个克隆里 9 个未配对）。
-    显示名一律用工厂侧（读者按工厂符号定位），执行时才使用各自的真实符号名。
-    """
+def compare(bf, bo, fname, steps=20000, corpus=None, void_fns=None, out=None):
     rows, verdict = [], 'PASS'
     # ★★★ 2026-09-29 新增：**逐组机器可读明细**（`--dump-rows`）。
     #   为什么必须（否则归类只能看人类的"前 80 行"截断）：
@@ -2048,9 +1747,9 @@ def compare(bf, bo, fname, steps=20000, corpus=None, void_fns=None, out=None, o_
     # ★ 最终内容两侧共用**工厂的符号名**（同址同名才可比）
     kw = dict(steps=steps, spans=spans, syms_for_final=bf.data_syms)
     ret_unjudged = False
-    for cname, args, cseed, outs, cpre in _unpack_cps(corpus or CORPUS):
-        rf = run_func(bf, fname, args, seed=cseed, out_windows=outs, pre=cpre, **kw)
-        ro = run_func(bo, o_name or fname, args, seed=cseed, out_windows=outs, pre=cpre, **kw)
+    for cname, args, cseed, outs in _unpack_cps(corpus or CORPUS):
+        rf = run_func(bf, fname, args, seed=cseed, out_windows=outs, **kw)
+        ro = run_func(bo, fname, args, seed=cseed, out_windows=outs, **kw)
         if rf.get('error') or ro.get('error'):
             rows.append((cname, 'SKIP', rf.get('error'), ro.get('error')))
             _x('SKIP', None, None, err=str(rf.get('error') or ro.get('error'))[:100])
@@ -2726,45 +2425,21 @@ def self_test():
               read_width_only([('A', 0x10, 4, 'R')], [('A', 0x10, 4, 'W')])[0], False)
             # ★★★ 2026-10-07（第 160 轮）：**输出窗逐位判据**（`_out_window_diffs` +
             #   `_apply_out_equiv`，两个纯函数）。先离线自证判据本身，再端到端跑 FDCT32。
-            # ★ R289：契约升级为 5 元组（第 5 项 = pre 前置钩子）。以下四条同步更新，
-            #   并保留"5 元组的第 5 项必须被透传（不是被忽略）"与"6 元组仍非法"两个方向。
-            c('正例  `_unpack_cps` 2 元组 → (名, args, None, None, None)',
+            c('正例  `_unpack_cps` 2 元组 → (名, args, None, None)',
               list(_unpack_cps([('a', [1])])),
-              [('a', [1], None, None, None)])
-            c('正例  `_unpack_cps` 3 元组 → seed 透传、out/pre=None',
+              [('a', [1], None, None)])
+            c('正例  `_unpack_cps` 3 元组 → seed 透传、out=None',
               list(_unpack_cps([('a', [1], [(2, b'x')])])),
-              [('a', [1], [(2, b'x')], None, None)])
-            c('正例  `_unpack_cps` 4 元组 → out_windows 透传、pre=None',
+              [('a', [1], [(2, b'x')], None)])
+            c('正例  `_unpack_cps` 4 元组 → out_windows 透传',
               list(_unpack_cps([('a', [1], None, [('w', 2, 4)])])),
-              [('a', [1], None, [('w', 2, 4)], None)])
-            # ★ R290：克隆后缀配对归一（双向）
-            c('正例  _pair_key 剥工厂点号形 .isra.16',
-              _pair_key('stbtt__rasterize_sorted_edges.isra.16'),
-              'stbtt__rasterize_sorted_edges')
-            c('正例  _pair_key 剥我方下划线形 _isra_19',
-              _pair_key('mui_outputxy_length_isra_19'),
-              'mui_outputxy_length')
-            c('正例  _pair_key 幂等（无后缀名不变）',
-              _pair_key('stbtt_InitFont'), 'stbtt_InitFont')
-
-            class _FB(object):
-                def __init__(self, d):
-                    self.funcs = {k: (0, 1) for k in d}
-            _pr, _am = build_pairs(_FB({'A.isra.1': 1, 'B': 1}), _FB({'A_isra_1': 1, 'B': 1}))
-            c('正例  build_pairs 克隆名唯一 ⇒ 跨名配对',
-              _pr.get('A.isra.1'), ('A.isra.1', 'A_isra_1'))
-            _pr2, _am2 = build_pairs(_FB({'C.isra.1': 1}), _FB({'C': 1, 'C_isra_1': 1}))
-            c('反例  build_pairs 我方同键多候选 ⇒ 歧义不配对',
-              (('C.isra.1' in _pr2), len(_am2)), (False, 1))
-            c('正例  `_unpack_cps` 5 元组 → pre 必须被透传（R289 新增）',
-              list(_unpack_cps([('a', [1], None, None, [('initfont', [0])])])),
-              [('a', [1], None, None, [('initfont', [0])])])
+              [('a', [1], None, [('w', 2, 4)])])
             try:
-                list(_unpack_cps([('a', 1, 2, 3, 4, 5)]))
+                list(_unpack_cps([('a', 1, 2, 3, 4)]))
                 _bad5 = 'no-raise'
             except ValueError:
                 _bad5 = 'raised'
-            c('反例  `_unpack_cps` 6 元组必须报错（不得静默截断）', _bad5, 'raised')
+            c('反例  `_unpack_cps` 5 元组必须报错（不得静默截断）', _bad5, 'raised')
             _OW = [('w', 0x1000, 8)]
             _same = b'\x01\x02\x03\x04\x05\x06\x07\x08'
             c('正例  无输出窗 ⇒ 不比、不降级（[], False, []）',
@@ -2951,9 +2626,6 @@ def main():
     ap.add_argument('--limit', type=int, default=0)
     ap.add_argument('--steps', type=int, default=20000)
     ap.add_argument('--out')
-    ap.add_argument('--from-state', dest='from_state', default=None,
-                    help='G1：真实状态快照（由 guest shim 的 CGM_STATE_DUMP 产出）；'
-                         '两侧先写入同一份数据区字节再执行')
     ap.add_argument('--dump-rows', dest='dump_rows',
                     help='把**逐组机器可读明细**（含两侧归一化后的访存/调用指纹）写成 JSON。'
                          '★ 归类（差异类别收敛）必须用它，不得用报告里的"前 80"截断摘要。')
@@ -3016,26 +2688,7 @@ def main():
     sys.stderr.write('  对照 = %s\n    sha256=%s\n' % (fac, _sha[fac]))
     sys.stderr.write('  被测 = %s\n    sha256=%s\n' % (ours, _sha[ours]))
     BF, BO = Bin(fac), Bin(ours)
-    # ★ R294：加载状态快照（fail-loud：magic/尺寸不符立即报错，不静默降级成"没状态"）
-    global _STATE_BLOB
-    if getattr(a, 'from_state', None):
-        _raw = open(a.from_state, 'rb').read()
-        if len(_raw) < 16 or _raw[:8] != b'CGMST001':
-            sys.stderr.write('★★ --from-state 文件头不合法（需 CGMST001）：%s\n' % a.from_state)
-            return 12
-        _lo = int.from_bytes(_raw[8:12], 'little')
-        _hi = int.from_bytes(_raw[12:16], 'little')
-        _body = _raw[16:]
-        if _hi <= _lo or len(_body) != _hi - _lo:
-            sys.stderr.write('★★ --from-state 尺寸不符：lo=0x%x hi=0x%x body=%d\n'
-                             % (_lo, _hi, len(_body)))
-            return 12
-        _STATE_BLOB = (_lo, _body)
-        sys.stderr.write('  状态快照 = %s  [0x%08x,0x%08x) %d B\n'
-                         % (a.from_state, _lo, _hi, len(_body)))
-    # ★ R290：配对归一（含克隆后缀）；`_PAIRS` 供 --list/--batch 共用
-    _PAIRS, _AMBIG = build_pairs(BF, BO)
-    common = sorted(_PAIRS)
+    common = sorted(set(BF.funcs) & set(BO.funcs))
 
     # ★★ 台账口径门禁：**跑之前**就判（口径不一致 ⇒ 直接 exit 3，不白跑一轮）。
     _cur_ruler = ruler_protocol_fingerprint()
@@ -3053,14 +2706,8 @@ def main():
         print('  两侧共有函数 %d 个（工厂 %d / 我们 %d）；数据区 F=%s O=%s'
               % (len(common), len(BF.funcs), len(BO.funcs), BF.dregion, BO.dregion))
         for n in common[:a.limit or 30]:
-            _on = _PAIRS[n][1]
-            print('   %-46s F@0x%08x(%d) O@0x%08x(%d)%s'
-                  % (n, BF.funcs[n][0], BF.funcs[n][1], BO.funcs[_on][0], BO.funcs[_on][1],
-                     ('' if _on == n else '  [配对 ⇄ %s]' % _on)))
-        if _AMBIG:
-            print('   ★ 配对歧义（不比较，逐条公示）：%d 项' % len(_AMBIG))
-            for k, fc, oc in _AMBIG[:10]:
-                print('      键 %-40s 工厂%s 我方%s' % (k, fc, oc))
+            print('   %-46s F@0x%08x(%d) O@0x%08x(%d)'
+                  % (n, BF.funcs[n][0], BF.funcs[n][1], BO.funcs[n][0], BO.funcs[n][1]))
         return 0
 
     if a.fn:
@@ -3079,8 +2726,7 @@ def main():
                 return 9
         else:
             cps_fn = cps
-        v, rows = compare(BF, BO, a.fn, a.steps, corpus=cps_fn, void_fns=vf, out=o,
-                         o_name=_PAIRS.get(a.fn, (a.fn, a.fn))[1])
+        v, rows = compare(BF, BO, a.fn, a.steps, corpus=cps_fn, void_fns=vf, out=o)
         print('  %s ⇒ %s' % (a.fn, v))
         if o.get('ret_unjudged'):
             print('     [ret] 该函数返回类型为 void ⇒ r0 是残留值，**未作判据**（GAP 17.12）')
@@ -3109,7 +2755,6 @@ def main():
         voidret_names = []
         info_names = []
         det = []
-        verdicts = {}                # ★ R295：fn -> 最终等级（供 G3 全表）
         div_names_all = []
         trunc_names = []
         refdead_names = []
@@ -3118,13 +2763,11 @@ def main():
         all_x = []          # ★ `--dump-rows` 用：逐组机器可读明细（**不截断**）
         for i, n in enumerate(names):
             o = {}
-            v, rows = compare(BF, BO, n, a.steps, corpus=cps, void_fns=void_fns, out=o,
-                             o_name=_PAIRS.get(n, (n, n))[1])
+            v, rows = compare(BF, BO, n, a.steps, corpus=cps, void_fns=void_fns, out=o)
             if v == 'TRUNC':
                 # ★ 放大重试：只对"确实截断"的函数付费，避免把分歧藏进"不可判"
                 o2 = {}
-                v2, rows2 = compare(BF, BO, n, esc_steps, corpus=cps, void_fns=void_fns, out=o2,
-                                  o_name=_PAIRS.get(n, (n, n))[1])
+                v2, rows2 = compare(BF, BO, n, esc_steps, corpus=cps, void_fns=void_fns, out=o2)
                 if v2 != 'TRUNC':
                     v, rows, o = v2, rows2, o2
                     n_esc += 1
@@ -3138,7 +2781,6 @@ def main():
                 if len(voidret_names) < 40:
                     voidret_names.append(n)
             stats[v] += 1
-            verdicts[n] = v          # ★ R295（G3）：每函数最终等级，全量落盘
             if (i + 1) % 25 == 0:
                 gc.collect()          # ★ 见 run_func 末尾注释：不周期回收会 MemoryError
             if v == 'DIVERGE':
@@ -3199,11 +2841,6 @@ def main():
                 stats['DIVERGE'] -= len(imv_names)
                 stats['PASS'] += len(imv_names)      # 与 calls_ext 的内联等价同待遇：计入 PASS
                 div_names_all[:] = [x for x in div_names_all if x not in _s]
-                # ★★★ R296：**必须同步 verdicts**。否则 `stats['DIVERGE']` 已减、`verdicts` 未改
-                #   ⇒ 同一轮同一产物出现"DIVERGE 5"与"DIVERGE 12"两个值（实测踩到）。
-                #   纪律：同一分母只允许一个值，派生表必须跟着主统计一起改。
-                for _x in imv_names:
-                    verdicts[_x] = 'PASS'
                 det[:] = [(n, t) for n, t in det if n not in _s]
         # ★★★ 2026-10-05（第 153 轮）：DIVERGE **信号强度**分档（派生报告，只读不改）。
         #   见 classify_signal()：把 DIVERGE 拆成 REAL（合法输入下就有差异）/ ABI
@@ -3408,7 +3045,7 @@ def main():
                         inline_move_off=(os.environ.get('CGM_INLINE_MOVE_OFF') == '1'),
                         inline_move_equiv=sorted(imv_names))
             with open(a.dump_rows, 'w', encoding='utf-8', newline='\n') as fh:
-                json.dump(dict(meta=dict(meta, verdicts=verdicts), rows=all_x), fh, ensure_ascii=False)
+                json.dump(dict(meta=meta, rows=all_x), fh, ensure_ascii=False)
             print('  ★ 逐组明细已写出：%s（%d 行；含两侧归一化访存/调用指纹）'
                   % (a.dump_rows, len(all_x)))
         return rc
