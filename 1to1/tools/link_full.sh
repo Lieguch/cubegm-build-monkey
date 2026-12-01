@@ -123,17 +123,18 @@ fi
 
 # 工厂数据镜像对象：每次链接前重建（避免用旧的段名/旧别名）
 ALLS="$ROOT/build/factory_all.S"
-cat "$ROOT/src/data/factory_image.S" "$ROOT/src/data/factory_local.S" > "$ALLS"
+cat "$ROOT/src/data/factory_image.S" "$ROOT/src/data/factory_local.S" "$ROOT/src/data/zipimg/factory_zip.S" > "$ALLS"
 # ★★★ 2026-09-29（根因修复，勿删）：把**被 `.incbin` 引用的镜像内容**纳入汇编输入哈希。
 #   病灶：zig 的缓存键 = 源文件内容 + 命令行，**不追踪 `.incbin` 打开的文件**。
 #   ⇒ 改了 `src/data/factory_*.bin` 之后，zig 直接复用旧的 `factory_local.o`，
 #     产物**逐字节不变**（实测：`.fimg_text` 2,957,704 B 全零化后产物 sha 仍等于对照，
 #     删除实验得到的是**假绿**）。同类陷阱在 GAP 16.56 已付过一次代价。
 #   修法：在 `.S` 末尾追加一行含镜像 sha256 的注释 —— 内容一变，缓存键必变。
+#   ★ R336：zipimg/z*.bin 同样纳入哈希（同族陷阱）。
 #   回退：删掉下面这 3 行（回到"缓存可能假绿"的旧行为）。
 {
   printf '/* fimg-content-hash: %s */\n' \
-    "$(cat "$ROOT"/src/data/factory_*.bin 2>/dev/null | sha256sum | cut -c1-32)"
+    "$(cat "$ROOT"/src/data/factory_*.bin "$ROOT"/src/data/zipimg/z*.bin 2>/dev/null | sha256sum | cut -c1-32)"
 } >> "$ALLS"
 $CC $ARCH -c -I"$(winpath "$ROOT/src/data")" "$(winpath "$ALLS")" -o "$(winpath "$ROOT/build/factory_local.o")" \
   && echo "  factory_local.o 已重建（含镜像内容哈希）" || { echo "  factory_local.o 汇编失败"; exit 1; }
@@ -191,7 +192,38 @@ if [ ! -f "$DIAG_XUNZIP" ]; then
     echo "   （期望存在却缺失 ⇒ 就地失败，不靠下游 undefined symbol 兜底）" >&2
     exit 12
 fi
-OBJS="$OBJS $DIAG_XUNZIP"
+# ★★★ R336（2026-12-01）：XUnzip.o 的内部 zip 符号 localize，让重建调用点解析到
+#   工厂字节镜像 .fimg_zip（src/data/zipimg/factory_zip.S，工具 tools/mk_fimg_zip.py）。
+#   用户原话「直接复制原厂机制和路径」——重建的 zip 库是上游 XUnzip 移植，
+#   与工厂编译版 36 个函数大小都不一致；只有工厂原版字节才是「原厂机制」。
+#   localize 后：XUnzip.o 内部互调仍用 local 定义；外部包装（OpenZipU 等
+#   重建源码）与镜像内部对 unz/luf/TUnzip 的引用全部解析到 .fimg_zip。
+#   保留 global 的：inflate 族 / timet2filetimel / strcmpcasenosensitive_internal
+#   （镜像 bl 需引用）；zlib 内部符号（inflate_* / adler32 等）无需动。
+#   回退：删掉本块、直接 OBJS="$OBJS $DIAG_XUNZIP"。
+OBJCOPY_BIN=""
+if command -v zig >/dev/null 2>&1; then OBJCOPY_BIN="zig objcopy"
+elif command -v llvm-objcopy >/dev/null 2>&1; then OBJCOPY_BIN="llvm-objcopy"
+elif command -v arm-linux-gnueabihf-objcopy >/dev/null 2>&1; then OBJCOPY_BIN="arm-linux-gnueabihf-objcopy"
+elif command -v objcopy >/dev/null 2>&1; then OBJCOPY_BIN="objcopy"
+fi
+if [ -z "$OBJCOPY_BIN" ]; then
+    echo "★★ 无 objcopy 可用（zig objcopy / llvm-objcopy / arm-objcopy 均缺失）" >&2
+    exit 13
+fi
+XU_LOCAL="$ROOT/build/xunzip_local.o"
+LOCALIZE_LIST="$ROOT/tools/xunzip_localize.txt"
+NEED_LOCAL=1
+if [ -f "$XU_LOCAL" ] && [ ! "$DIAG_XUNZIP" -nt "$XU_LOCAL" ] && [ ! "$LOCALIZE_LIST" -nt "$XU_LOCAL" ]; then
+    NEED_LOCAL=0
+fi
+if [ "$NEED_LOCAL" = "1" ]; then
+    $OBJCOPY_BIN --localize-symbols="$(winpath "$LOCALIZE_LIST")" \
+        "$(winpath "$DIAG_XUNZIP")" "$(winpath "$XU_LOCAL")" \
+        && echo "  xunzip_local.o 已生成（zip 符号 localize ⇒ 走工厂镜像）" \
+        || { echo "★★ XUnzip localize 失败" >&2; exit 13; }
+fi
+OBJS="$OBJS $XU_LOCAL"
 [ -f "$ROOT/build/factory_local.o" ] && OBJS="$OBJS $ROOT/build/factory_local.o"
 [ -n "${DIAG_EXTRA:-}" ] && OBJS="$OBJS $DIAG_EXTRA"
 n=$(printf '%s' "$OBJS" | wc -w)
