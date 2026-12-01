@@ -113,26 +113,10 @@ __fzip_base:
 	.incbin "src/data/zipimg/z52.bin"  @ 区内 +0x2744
 	.size __fzip_base, 10096
 
-	.globl CloseZipU
-	.set CloseZipU, __fzip_base + 9928
-	.globl FindZipItemA
-	.set FindZipItemA, __fzip_base + 9408
-	.globl GetZipItemA
-	.set GetZipItemA, __fzip_base + 9052
-	.globl OpenZipU
-	.set OpenZipU, __fzip_base + 8916
-	.globl UnzipItem
-	.set UnzipItem, __fzip_base + 9796
-	.globl _Z11GetZipItemWP6HZIP__iP9ZIPENTRYW
-	.set _Z11GetZipItemWP6HZIP__iP9ZIPENTRYW, __fzip_base + 9164
-	.globl _Z12FindZipItemWP6HZIP__PKchPiP9ZIPENTRYW
-	.set _Z12FindZipItemWP6HZIP__PKchPiP9ZIPENTRYW, __fzip_base + 9540
 	.globl _Z12IsZipHandleUP6HZIP__
 	.set _Z12IsZipHandleUP6HZIP__, __fzip_base + 10068
 	.globl _Z13unzLocateFileP5unz_sPKci
 	.set _Z13unzLocateFileP5unz_sPKci, __fzip_base + 3856
-	.globl _Z14timet2filetimel
-	.set _Z14timet2filetimel, __fzip_base + 6280
 	.globl _Z15unzGoToNextFileP5unz_s
 	.set _Z15unzGoToNextFileP5unz_s, __fzip_base + 3692
 	.globl _Z15unzOpenInternalP6LUFILE
@@ -167,8 +151,6 @@ __fzip_base:
 	.set _Z25unzlocal_DosDateToTmuDatemP8tm_unz_s, __fzip_base + 1688
 	.globl _Z25unzlocal_SearchCentralDirP6LUFILE
 	.set _Z25unzlocal_SearchCentralDirP6LUFILE, __fzip_base + 1204
-	.globl _Z30strcmpcasenosensitive_internalPKcS0_
-	.set _Z30strcmpcasenosensitive_internalPKcS0_, __fzip_base + 1060
 	.globl _Z35unzlocal_GetCurrentFileInfoInternalP5unz_sP15unz_file_info_sP24unz_file_info_internal_sPcmPvmS5_m
 	.set _Z35unzlocal_GetCurrentFileInfoInternalP5unz_sP15unz_file_info_sP24unz_file_info_internal_sPcmPvmS5_m, __fzip_base + 1752
 	.globl _Z40unzlocal_CheckCurrentFileCoherencyHeaderP5unz_sPjPmS1_
