@@ -14843,3 +14843,16 @@ diag 只是诊断件，不影响交付；下次跑 diag 一并取证。
 1. 本地重编译 progress 修复版（`build/rkgame.diag` + `build/rkgame.rebuilt.elf`），跑门禁，产 sha256。
 2. 真机第 30 轮：若 progress 修复后仍崩溃且 crash.txt 仍落在 `NeoClearScreen`，
    则根因在 core 与前端交互（`progress` 的 bAbs/返回语义或 serial 状态），需带探针复测。
+
+### R342 编译验证（InstaBox zig 0.16.0 对拍工厂）
+- 修复前我方 progress（diag 产物 `_sdcard_drop/latest_diag/rkgame.diag` @ 0x005c88b0）：`0x005c8920 ldrd r2,r3,[r0]`，**全文零 VFP 指令** ⇒ `vadd.f64` 被 DCE（铁证）。
+- 修复后单文件 `progress.o`（`arm-linux-gnueabihf-objdump -d` 反汇编），与工厂逐条对齐：
+  | 工厂 | 修复后 |
+  |---|---|
+  | `vldr d16,[r4]` | `14: vldr d16,[r0]` |
+  | `vadd.f64 d16,d0,d16` | `18: vadd.f64 d16,d0,d16` |
+  | `vstr d16,[r4]` | `1c: vstr d16,[r0]` |
+- 另确认 `vcmp.f64 d0,#0.0` + `vmrs APSR_nzcv,fpscr`（工厂 `12/16` 条）修复后同样回归。
+- 编译命令：`zig cc -c -Os -w -target arm-linux-gnueabihf.2.7 -mfloat-abi=hard -mfpu=neon -fno-stack-protector FUN_00029b44_progress.c`。
+- 结论：签名 `double dProgress, char* pszText` 正确，浮点累加已 1:1 回归，`0.00%` 根因的修复在机器码层被证实。
+- 剩余：整链重编（diag + rebuilt）产出物放到真机第 30 轮；core 内 `NeoPalette` 空的崩溃链仍需带探针取证（未坐实，见上）。
