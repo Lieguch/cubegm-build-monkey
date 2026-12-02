@@ -16,7 +16,9 @@ for a in d.get('artifacts', []):
     req = urllib.request.Request(url, headers=HDR)
     class NoRedirect(urllib.request.HTTPRedirectHandler):
         def redirect_request(self, *a, **k): return None
-    op = urllib.request.build_opener(NoRedirect)
+    # ★ R340：opener 必须显式带免校验 CTX（默认上下文走严格 CA 校验，
+    #   本机对 api.github.com 证书报 CERTIFICATE_VERIFY_FAILED: Missing SKI）
+    op = urllib.request.build_opener(urllib.request.HTTPSHandler(context=CTX), NoRedirect)
     try:
         op.open(req)
         print('no redirect?'); continue
