@@ -14889,3 +14889,38 @@ diag 只是诊断件，不影响交付；下次跑 diag 一并取证。
 - `link_full.sh` 的「体量覆盖门禁」需 `ledger/size_short_exempt.tsv`（`mxmlEntityGetName` R106 已带证据豁免：
   工厂跳转表 51 指令 vs 我方 -Os 比较链 21 指令，语义等价）。首轮打包按 git 内容漏掉 `ledger/`（git 未跟踪）
   ⇒ 门禁误报 FAIL；补传 ledger 后 rc=0。
+
+---
+
+## R343 · 第 30 轮（progress 修复后上机）分析
+
+### 结果：progress 修复生效（有进度了），崩溃点后移到 core 内部独立的 Neo Geo 调色板问题
+
+### 铁证 1：progress 修复生效
+- 用户实测「街机 ROM 加载有进度」；trace SUMMARY `fread1=1095136`（约 109 万次 ROM 逐字节 fread 完整走完）
+  + `fread=12198` + `fseek=24171` ⇒ ROM 加载流程走到底（第 29 轮卡在 0.00% 的场景）。
+- 第 30 轮 crash ms=18925 出现在 `dlsym retro_run`（18662）**之后 263ms**，即已进入游戏主循环；
+  而第 29 轮是 14888（更早）。时间线后移 = progress 那一段的连锁已解除。
+
+### 铁证 2：崩溃点与第 29 轮完全一致（独立于 progress 的第二问题）
+- crash.txt：`signal=11 si_addr=0x3ffc pc=0xb1e81ab4 lr=0xb1ea7d10`
+- core 基址 0xb1a99000 ⇒ pc 偏移 **0x3e8ab4 = `_Z14NeoClearScreenv`**，lr 偏移 **0x40ed10 = `_Z8NeoFramev`**
+- 与第 29 轮 pc/lr **逐位相同**。call chain 我方侧地址位移（005d2370=Core_Load / 005d0da0=Load_Proc2）
+  仅是 progress 代码布局变化造成的符号位移，非新逻辑。
+
+### 铁证 3：崩溃根因在闭源 core 的 Neo 调色板初始化（非我方 ELF）
+- 官方 fbalpha 源码 `neo_palette.cpp`（本轮联网逐字取回）：
+  `NeoPalette = NeoPaletteData[nNeoPaletteBank]`，而 `NeoPaletteData[i]` 仅由 `NeoInitPalette`（BurnMalloc）分配。
+- `si_addr=0x3ffc` = `NeoClearScreen` 内 `r3 = *NeoPalette + 0x3000; ldr r1,[r3,#0xffc]` ⇒ **`*NeoPalette == NULL`**。
+- `NeoPalette==NULL` ⇔ `NeoInitPalette` 未分配成功（或 NeoInitCommon 提前 return）。
+- **core 是原厂闭源 `libemu_fbalpha2012.so`（红线，一动不改）**；pc/lr 全程在 core 内，
+  故这不是我方能改 `src/` 解决的定义域。
+
+### 决定性缺口（未坐实，需物理动作）
+- 台账从未有「工厂原厂 rkgame 加载同一 kof96 ROM 成功进入游戏」的对照结论。
+  PROJECT-MEMORY 仅 7467 行留了**待办**「原厂对照：确认工厂打开 000.dat 时的 fread 形态」。
+- 本地 `build/000/kof96.zip` 是 22 B 占位符、`golden/sdcard_min` 无 neogeo.zip（BIOS）
+  ⇒ 真实 ROM 仅在用户 SD 卡上，本地无法复现。
+- ⇒ 唯一能一锤定音的实验 = **工厂原厂 `rkgame.bak` 加载同一 kof96**：
+  · 工厂同样崩在 `NeoClearScreen/*NeoPalette==NULL` ⇒ 我方 1:1，问题在 ROM 数据/BIOS/环境，非我的 bug；
+  · 工厂不崩 ⇒ 差异在我方环境回调或 core 交互（需带探针对拍）。
