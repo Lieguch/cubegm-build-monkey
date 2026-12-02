@@ -8,26 +8,42 @@
 #include "globals.h"
 #include "proto.h"
 
-void progress(char *param_1,gh_u4 param_2)
+/* ★★★ R342 根修（第 29 轮真机「街机 ROM 加载停 0.00%」铁证根因）：
+ *   Ghidra 把 fbalpha 进度回调的第 1 参（double 增量，走 VFP d0 寄存器）
+ *   错误渲染成 `char* param_1`，并把真正的 d0 增量渲染成**未初始化局部 `double in_d0`**。
+ *   后果：`progress_stepcount = in_d0 + progress_stepcount` 的浮点加法被编译器整段 DCE
+ *   （我方 progress 反汇编无任何 vadd.f64），进度百分比永不增长 ⇒ 恒 0.00%。
+ *
+ *   【工厂铁证 · tool/factory_t1.txt `===== progress =====` 指令 6-8】
+ *       6: vldr d16, [r4]        ; 读 progress_stepcount（工厂按 double 存）
+ *       7: vadd.f64 d16, d0, d16 ; d0 = 第 1 参 double 增量（VFP 寄存器，非 r0）
+ *       8: vstr d16, [r4]        ; 写回
+ *   【权威签名 · librertro/fbalpha 上游 burn.h（本次联网取回源码逐字核对）】
+ *       INT32 (__cdecl *BurnExtProgressUpdateCallback)(double dProgress, const TCHAR* pszText, bool bAbs);
+ *   还原：第 1 参 = double（d0），第 2 参 = char*（r0），第 3 参 bAbs（r1）——工厂未使用。
+ *   progress_stepcount 仍是 8 字节全局（工厂按 double 位存储），此处用 union 位重解释累加，
+ *   不改 auto-generate 的类型系统（globals.h 的 undefined8 与 factory_image.S 的 .size 0x8 保持不动）。
+ */
+void progress(double dProgress,char *pszText)
 
 {
-  gh_u4 uVar1;
-  double in_d0;
   char acStack_120 [260];
+  union { double d; gh_u8 u; } step;
   
-  progress_stepcount = in_d0 + progress_stepcount;
-  uVar1 = (gh_u4)((gh_ulonglong)progress_stepcount >> 0x20);
-  if (*param_1 == '\0') {
-    RARCH_LOG("    %2.2f%%\n",param_2,SUB84(progress_stepcount,0),uVar1);
-    sprintf(acStack_120,"    %2.2f%%",progress_stepcount_blob._0_4_,progress_stepcount_blob._4_4_);
+  step.u = progress_stepcount;       /* 读回当前（double 的 8 字节位模式） */
+  step.d = step.d + dProgress;       /* 累加增量 = 工厂 vadd.f64 */
+  progress_stepcount = step.u;       /* 写回 */
+  if (*pszText == '\0') {
+    RARCH_LOG("    %2.2f%%\n",step.d);
+    sprintf(acStack_120,"    %2.2f%%",step.d);
   }
-  else if (in_d0 == 0.0) {
-    RARCH_LOG("00 Loading %s\n",param_1);
-    sprintf(acStack_120,"Loading %s        ",param_1);
+  else if (dProgress == 0.0) {
+    RARCH_LOG("00 Loading %s\n",pszText);
+    sprintf(acStack_120,"Loading %s        ",pszText);
   }
   else {
-    RARCH_LOG("01 %s: %2.2f%%\n",param_1,SUB84(progress_stepcount,0),uVar1);
-    sprintf(acStack_120,"Loading: %2.2f%%",progress_stepcount_blob._0_4_,progress_stepcount_blob._4_4_);
+    RARCH_LOG("01 %s: %2.2f%%\n",pszText,step.d);
+    sprintf(acStack_120,"Loading: %2.2f%%",step.d);
   }
   OutRect._16_4_ = 0x500;
   OutRect._20_4_ = 0x2d0;

@@ -14798,3 +14798,48 @@ diag 只是诊断件，不影响交付；下次跑 diag 一并取证。
 ### 产物
 `report/devqemu/ibx/devqemu.log`（sha256 `ec0b9ea0…`）+ `report/devqemu/ibx/diag_diag/`（7 个文件）。
 
+
+---
+
+## R342 · 第 29 轮真机「街机 0.00% 后重启」根因（铁证闭环）
+
+### 现场（两份有效日志，其余被写风暴破坏）
+- `_sdcard_drop/真机验收日志/29/`：`trace.log`(58091 行) + `trace1.log`(72524 行) 完整；
+  `crash.txt`(SIGSEGV) + `crash1.txt`(SIGABRT) 可读；其余（frames.bin/maps/proc 等）被写风暴破坏。
+- 两次均为：`kof96.zip`（街机 000，fbalpha2012 core）→ core `dlopen`/`retro_load_game` 完成后
+  首帧崩溃 → icube 看门狗 ≤2s 重拉 → 用户断电取卡。
+
+### ★ 根因 A（确证）：`progress` 进度回调第 1 参被 Ghidra 错标成 char*，进度恒 0.00%
+- 工厂铁证 `tool/factory_t1.txt` `===== progress =====` 指令 6-8：
+  `vldr d16,[r4]` / `vadd.f64 d16,d0,d16` / `vstr d16,[r4]` ⇒ 第 1 参是 **double（VFP d0）**。
+- 权威签名 `librertro/fbalpha` 上游 `burn.h`（本轮联网取回源码逐字核对）：
+  `INT32 (__cdecl *BurnExtProgressUpdateCallback)(double dProgress, const TCHAR* pszText, bool bAbs);`
+- 我方反汇编 `005c8920 ldrd r2,r3,[r0]`（读 stepcount）、**全文无 vadd.f64** ⇒
+  `progress_stepcount = in_d0 + progress_stepcount` 因 `in_d0` 未初始化被编译器整段 DCE ⇒ 永 0.00%。
+- 修复：`src/proprietary/misc/FUN_00029b44_progress.c` 还原签名
+  `void progress(double dProgress, char *pszText)`，用 union 重解释 8 字节全局累加；
+  删除 `in_d0`；同步 `src/compat/proto.h` 原型。
+
+### ★ 根因 B（确证）：崩溃落在原厂 core `NeoClearScreen`，`*NeoPalette == NULL`
+- crash.txt：`signal=11 si_addr=0x3ffc pc=0xb1e81ab4 lr=0xb1ea7d10`；
+  core 基址 0xb1a99000 ⇒ pc 偏移 0x3e8ab4 = `_Z14NeoClearScreenv`，lr 偏移 0x40ed10 = `_Z8NeoFramev`。
+- `NeoClearScreen` 反汇编：`ldr r1,[r3,#0xffc]` 处 `r3 = *NeoPalette + 0x3000`，`si_addr=0x3ffc` ⇒ `*NeoPalette == 0`。
+- `NeoPalette` 仅由 `NeoSetPalette`（读 `NeoPaletteData[nNeoPaletteBank]`）赋值，
+  其调用点 `neogeoReset+0x248` / `NeoScan+0x840`；`NeoFrame` 仅当 `pBurnDraw!=0` 且看门狗条件才 reset。
+- ★ 关键事实：core 是**原厂闭源 .so**（红线不动），不是我方产物。`crash.txt` 的 pc 全程在原厂 core 内、
+  r0-r12 均在 core 数据段/堆；「我方二进制未产生 crash」+「crash1 SIGABRT 落在 libc read+0x74（音频线程）」
+  ⇒ 崩溃发生在 core 内部，非我方 ELF。与 R340 已修 zip 分支（`run_game` 内 `strupr/GetFilenameExt` 栈垃圾）不同源。
+
+### 存疑（记录，不阻断）：`progress` 非 core 崩溃的直接因
+- 我方 progress 返回 `r0` 的取值经 `ProgressUpdated(0x18a8c4)` 尾部 `bx r3` 透传给 core 的
+  `NeoDecodeSprites`（唯一检查 `r0` 的调用点 0x3e88bc 后无 `cmp r0`）——实测 9 个
+  `BurnUpdateProgress` 调用点无一检查返回值中止加载 ⇒ progress 签名错只是「0.00%」的真因，
+  **不直接**造成 core 内 `NeoPalette` 为空。
+- `NeoPalette` 为空的**唯一确证路径**需在其赋值链（`NeoSetPalette` 调用的 `nNeoPaletteBank` /
+  `NeoPaletteData[]`）上取证，但这属原厂闭源 core 内部，用 QEMU 用户态无法复现真机 DDR/DRM；
+  下一步按「禁止猜测」纪律，需在真机加探针或换 `CGM_DIAG_TRACE` 抓 core 内 `retro_run` 参数。
+
+### 待办（单线，不并行）
+1. 本地重编译 progress 修复版（`build/rkgame.diag` + `build/rkgame.rebuilt.elf`），跑门禁，产 sha256。
+2. 真机第 30 轮：若 progress 修复后仍崩溃且 crash.txt 仍落在 `NeoClearScreen`，
+   则根因在 core 与前端交互（`progress` 的 bAbs/返回语义或 serial 状态），需带探针复测。

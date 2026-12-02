@@ -185,7 +185,7 @@ extern void mui_recent(void);  /* R267：原 K&R 空参 → 精确原型（形�
 extern void mui_shoucang(void);  /* R267：原 K&R 空参 → 精确原型（形参取自定义；编译器从此校验实参个数） */
 extern void blockcopy(int *param_1,int *param_2);
 extern void draw_state_select(int param_1,int param_2,int param_3);
-extern void progress(char *param_1,gh_u4 param_2);
+extern void progress(double dProgress,char *pszText);  /* R342：第 1 参是 double(d0) 非 char*；bAbs(r1) 工厂未用 */
 extern void spi_memcpy(void);  /* R267：原 K&R 空参 → 精确原型（形参取自定义；编译器从此校验实参个数） */
 extern void InitScr(void);  /* R267：原 K&R 空参 → 精确原型（形参取自定义；编译器从此校验实参个数） */
 extern gh_u4 GetJoystickConfig(void *param_1,gh_u4 param_2,gh_u4 param_3,gh_u4 param_4);
