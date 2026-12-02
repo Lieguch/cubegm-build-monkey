@@ -33,8 +33,19 @@ gh_u4 run_game(char *param_1, ...)   /* R284：变参原型（工厂 mui_run_gam
        280: `str r2,[r8]`        ⇒ ZIP_BUF_SIZE = unc_size
      【回退】还原 `gh_u1 local_158[0x130]` + `size_t local_30` + 原始两行即可。 */
   ze_t local_158;
-  char acStack_154 [4];
-  char acStack_150 [288];
+  /* ★★★ R340 根修（28 轮「zip ROM 显示 0.00% 后重启」根因）：Ghidra 把 ZIPENTRY 内部
+   * 指针 sp-0x154（= 缓冲+4 = ZIPENTRY.name）导出成**独立数组** `acStack_154[4]`
+   * ⇒ `strupr(acStack_154)` / `GetFilenameExt(acStack_154)` 操作的是**另一块未初始化栈
+   * 垃圾**而非刚被 GetZipItemA(0) 填好的条目名 ⇒ 越界写 / strcpy 溢出 / GetCoreIndex 查错。
+   * 【工厂真相 · tool/factory_t1.txt run_game 指令 136-141】
+   *   136: `add sl, sp, #28`   = ZIPENTRY(sp+24) + 4 = **ze.name**
+   *   139: `bl @strupr`        ⇐ r0 = sl = ze.name
+   *   141: `bl @GetFilenameExt` ⇐ r0 = sl = ze.name
+   * 只在 zip 分支执行 ⇒ MD .bin 直读不受影响 ⇒ 完全吻合「只有 zip 崩」。
+   * 同函数 Filetype==0x800 分支的 "/game.cfg" 拼接是同族缺陷（acStack_154/acStack_150 =
+   * buf+4/buf+8 的内部指针），一并根修；两数组已删除。
+   * 【回退】还原两处实参为 `acStack_154` 即可（会退回栈垃圾 UB）。 */
+  char * const ze_name = (char *)&local_158 + 4;
   
   ZIP_BUF = (void *)0x0;
   ZIP_BUF_SIZE = 0;
@@ -58,8 +69,8 @@ gh_u4 run_game(char *param_1, ...)   /* R284：变参原型（工厂 mui_run_gam
       GetZipItemA(iVar3,0xffffffff,(ZIPENTRY *)&local_158);   /* R284：ZIPENTRY* cast（304B 缓冲） */
       iVar4 = GetZipItemA(iVar3,0,(ZIPENTRY *)&local_158);   /* R284：同上 */
       if (iVar4 == 0) {
-        strupr(acStack_154);
-        pcVar1 = (char *)GetFilenameExt(acStack_154);
+        strupr(ze_name);                              /* R340：= 工厂 strupr(sl=ze+4) */
+        pcVar1 = (char *)GetFilenameExt(ze_name);     /* R340：= 工厂 GetFilenameExt(sl=ze+4) */
         strcpy(acStack_160,pcVar1);
         if (1 < (int)local_158._0_4_) {   /* R305：count = ZIPENTRY+0（工厂 ldr fp,[sp,#24]）；工厂 cmp fp,#1; ble ⇒ count>1 走 FBA 分支 */
           Filetype = Filetype | 1;
@@ -146,10 +157,13 @@ LAB_002b7664:
     }
     extract_basepath((char *)&local_158,param_1,100);
     sVar5 = strlen((char *)&local_158);
-    builtin_strncpy((char *)((int)&local_158 + sVar5),"/gam",4);
-    builtin_strncpy(acStack_154 + sVar5,"e.cf",4);
-    (acStack_150 + sVar5)[0] = 'g';
-    (acStack_150 + sVar5)[1] = '\0';
+    /* R340 同族修复：拼 "/game.cfg"。Ghidra 把同一缓冲的内部指针拆成三块
+     *   (sp-0x158) / acStack_154(=buf+4) / acStack_150(=buf+8) ⇒ 独立数组后写到了栈外。
+     * 工厂语义 = 在 basepath 末尾追加 "/gam" "e.cf" 'g' '\0' 共 10 字节。 */
+    builtin_strncpy((char *)&local_158 + sVar5,"/gam",4);
+    builtin_strncpy((char *)&local_158 + sVar5 + 4,"e.cf",4);
+    ((char *)&local_158)[sVar5 + 8] = 'g';
+    ((char *)&local_158)[sVar5 + 9] = '\0';
     get_items_from_file((char *)&local_158,items);
   }
   Core_Load(param_1,DAT_003b0278 + iVar2 * 0x44);

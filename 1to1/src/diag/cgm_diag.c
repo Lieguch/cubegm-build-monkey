@@ -624,6 +624,26 @@ extern void cgm_kernel_periodic(void) __attribute__((weak));
 static void cgm_tick(void)
 {
     unsigned m = g_ms;
+    /* ★★★ R335（街机整机重启取证）：每 1s 强制 flush 一次 trace 缓冲。
+     * 背景：第 26 轮整机重启后 trace 停在 93080ms——64KB 缓冲里的尾部事件
+     * （按键/街机进入）随断电丢失 ⇒ 街机现场无 trace。
+     * 每 1s flush ⇒ 断电最多丢 1s（60 次/分钟 syscall，远低于原写风暴 1.1万/分）。
+     * ★★★ R340（28 轮盲区根修）：flush 之后必须 **fdatasync**。
+     * 铁证：28 轮 diag 产物不含本段（reset 回 R334 丢了 R335），trace 止于 OpenZipU
+     * 的 fseek(EOCD)；26 轮 crash.txt **0 字节** = on_crash 被调用但内容只在 vfat page
+     * cache。机制：rkgame 崩 ⇒ icube v1.3 看门狗 ≤2s 内 killall+execl 重拉 rkgame
+     * （反编译已核对，非整机 reboot）⇒ 用户断电取卡 ⇒ page cache 全丢。
+     * 只 write 不 fdatasync 仍会丢 ⇒ 这里补 fdatasync。 */
+    {
+        static unsigned g_last_flush;
+        if ((int)(m - g_last_flush) >= 1000) {
+            g_last_flush = m;
+            if (g_logbuf_len) {
+                cgm_log_flush();
+                sc3(SYS_fdatasync, g_logfd, 0, 0);
+            }
+        }
+    }
     /* ★★★★★ R303：cadence 改为**有符号差**（32 位回绕安全），且不再用
      *   `g_last_snap = m + 1`。旧写法让下一次 `m - g_last_snap` = -1 ⇒
      *   无符号下溢成 4.29e9 ⇒ **每个 instrument 调用都触发一次快照**
@@ -898,6 +918,10 @@ static void on_crash(int sig, siginfo_t *si, void *uc_)
         wstr(fd, "=== END CRASH ===\n");
         sys_close(fd);
     }
+    /* R340：先 sync 再死 —— 否则 trace.log/crash.txt 只在 vfat page cache 里，
+     * 进程死后 icube ≤2s 重拉 rkgame、用户断电取卡 ⇒ 26 轮 crash.txt 0 字节的直接原因。
+     * raw syscall，异步安全。 */
+    sc3(SYS_sync, 0, 0, 0);
     /* 走默认动作：保留原始退出码语义（SIGSEGV ⇒ 139） */
     sc4(SYS_rt_sigaction, sig, 0, 0, 8);
     sc3(SYS_tgkill, (long)sc3(SYS_getpid, 0, 0, 0), (long)sc3(SYS_gettid, 0, 0, 0), sig);
@@ -916,6 +940,7 @@ static void on_timer_sig(int sig, siginfo_t *si, void *uc)
     cgm_log_flush();
     wraw(g_logfd, b, (unsigned)n);
     cgm_log_flush();
+    sc3(SYS_sync, 0, 0, 0);                             /* R340：转发前 page cache 落盘 */
     sc4(SYS_rt_sigaction, sig, 0, 0, 8);                 /* 恢复默认动作 */
     sc3(SYS_tgkill, (long)sc3(SYS_getpid, 0, 0, 0),
         (long)sc3(SYS_gettid, 0, 0, 0), sig);            /* 重发给自己 */
@@ -992,6 +1017,7 @@ void cgm_lifecycle(const char *ev, int code)
     if (g_logfd >= 0) { cgm_log_put(buf, (unsigned)n); }
     /* ★ R332：退出/异常时把缓冲日志强制落盘，避免 64KB 缓冲里的尾部证据丢失 */
     cgm_log_flush();
+    sc3(SYS_sync, 0, 0, 0);   /* R340：page cache 也落盘 */
     if (g_framefd >= 0 && (!ev[0] || ev[0] != 'X')) { sc3(SYS_lseek, g_framefd, 0, 0); dump_ring(g_framefd); }
 }
 

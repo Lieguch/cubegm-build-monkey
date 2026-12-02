@@ -533,6 +533,13 @@ static void ks_watchdog(FILE *out)
     __real_closedir(d);
 }
 
+/* ★ R335：KS 内存快照直读（只用于 __real_* 已在 wrap 列表中的符号：open/read/close/fopen/fclose） */
+FILE *__real_fopen(const char *, const char *);
+int   __real_fclose(FILE *);
+int   __real_open(const char *, int, ...);
+ssize_t __real_read(int, void *, size_t);
+int   __real_close(int);
+
 void cgm_kernel_periodic(void)
 {
     if (g_ks_busy) return;
@@ -569,8 +576,77 @@ void cgm_kernel_periodic(void)
         s1 = (unsigned)cgm_sram_size(1);
     }
 #endif
-    LOG("KS", "seq=%u sd_total=%lu sd_free=%lu sd_avail=%lu shm_hb=%u shm_delta=%u statfs=%d sram0=%u sram1=%u",
-        ++g_ks_seq, total_b, free_b, avail_b, hb, d, sfr, s0, s1);
+    /* ★★★ R335（街机整机重启取证）：进程内存快照进 KS 行（每 2s）。
+     * 第 23/26 轮街机在 retro_load_game 后 ~2.2s 整机重启（crash.txt 0 字节 =
+     * 非应用 SIGSEGV），怀疑内核 OOM kill。此前 KS 无内存字段 ⇒ 无法判定。
+     * mt/mf/ma = /proc/meminfo MemTotal/MemFree/MemAvailable（kB），
+     * rss = /proc/self/statm resident × 4（kB）。只走已 wrap 的 __real_* 符号，
+     * 自己解析（无 fgets/strncmp 的 __real_ 版本）。 */
+    unsigned mt = 0, mf = 0, ma = 0, rss = 0;
+    {
+        static const char kMT[10] = {'M','e','m','T','o','t','a','l',':',0};
+        static const char kMF[9]  = {'M','e','m','F','r','e','e',':',0};
+        static const char kMA[14] = {'M','e','m','A','v','a','i','l','a','b','l','e',':',0};
+        char buf[3072]; int bufn = 0;
+        int mi = __real_open("/proc/meminfo", 0 /* O_RDONLY */);
+        if (mi >= 0) {
+            bufn = (int)__real_read(mi, buf, sizeof buf - 1);
+            if (bufn > 0) buf[bufn] = 0; else bufn = 0;
+            __real_close(mi);
+        }
+        if (bufn > 0) {
+            for (int i = 0; i + 9 < bufn; ) {
+                /* 找行首匹配三个键之一 */
+                int hit = 0; const char *kp = 0; int kl = 0;
+                if (i == 0 || buf[i - 1] == '\n') {
+                    if (!kp && kl == 0) { /* 占位，下一句真比较 */ }
+                    int j = 0;
+                    while (kMT[j] && i + j < bufn && buf[i + j] == kMT[j]) j++;
+                    if (kMT[j] == 0) { hit = 1; kp = kMT; kl = 9; }
+                    if (!hit) {
+                        j = 0;
+                        while (kMF[j] && i + j < bufn && buf[i + j] == kMF[j]) j++;
+                        if (kMF[j] == 0) { hit = 1; kp = kMF; kl = 8; }
+                    }
+                    if (!hit) {
+                        j = 0;
+                        while (kMA[j] && i + j < bufn && buf[i + j] == kMA[j]) j++;
+                        if (kMA[j] == 0) { hit = 1; kp = kMA; kl = 13; }
+                    }
+                }
+                if (hit) {
+                    int x = i + kl; unsigned v = 0;
+                    while (x < bufn && (buf[x] == ' ' || buf[x] == '\t')) x++;
+                    while (x < bufn && buf[x] >= '0' && buf[x] <= '9') { v = v * 10u + (unsigned)(buf[x] - '0'); x++; }
+                    if (kp == kMT) mt = v;
+                    else if (kp == kMF) mf = v;
+                    else if (kp == kMA) ma = v;
+                    /* 跳到行尾 */
+                    while (i < bufn && buf[i] != '\n') i++;
+                    i++;
+                } else {
+                    i++;
+                }
+            }
+        }
+        int sf = __real_open("/proc/self/statm", 0);
+        if (sf >= 0) {
+            int n2 = (int)__real_read(sf, buf, 64);
+            if (n2 > 0) {
+                buf[n2] = 0;
+                int x = 0;
+                while (x < n2 && buf[x] != ' ') x++;          /* 跳过 size */
+                if (x < n2 && buf[x] == ' ') {
+                    x++;
+                    while (x < n2 && buf[x] >= '0' && buf[x] <= '9') { rss = rss * 10u + (unsigned)(buf[x] - '0'); x++; }
+                    rss *= 4u;                                /* 页 4 kB */
+                }
+            }
+            __real_close(sf);
+        }
+    }
+    LOG("KS", "seq=%u sd_total=%lu sd_free=%lu sd_avail=%lu shm_hb=%u shm_delta=%u statfs=%d sram0=%u sram1=%u mt=%u mf=%u ma=%u rss=%u",
+        ++g_ks_seq, total_b, free_b, avail_b, hb, d, sfr, s0, s1, mt, mf, ma, rss);
     if (hb_ok) { g_shm_last = hb; g_shm_have = 1; }
     g_ks_busy = 0;
 }
