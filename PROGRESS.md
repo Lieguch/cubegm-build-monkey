@@ -14924,3 +14924,48 @@ diag 只是诊断件，不影响交付；下次跑 diag 一并取证。
 - ⇒ 唯一能一锤定音的实验 = **工厂原厂 `rkgame.bak` 加载同一 kof96**：
   · 工厂同样崩在 `NeoClearScreen/*NeoPalette==NULL` ⇒ 我方 1:1，问题在 ROM 数据/BIOS/环境，非我的 bug；
   · 工厂不崩 ⇒ 差异在我方环境回调或 core 交互（需带探针对拍）。
+
+### R343 补充：QEMU 复现的物理前提（铁证）
+- 本地 ROM 数据缺失事实：
+  · `build/000/` 105 个 .zip **全部 22 B 占位符**（`find -size 22c` = 105，`-size +10k` = 0）
+  · `golden/sdcard_min/` 仅 `003.dat`(SFC 30MB)，**无 `000.dat`、无 `neogeo.zip`、无 kof96 真实数据**
+  · 全仓 `find -iname "*neogeo*"` = 空
+  ⇒ 真机上街机 ROM 走 `000.dat`（合并包）+ `neogeo` BIOS，这些**只存在于用户 SD 卡**。
+- 现成伪硬件桩：`build/shim_strict.so`（924,808 B armhf DSO，R221 起在用）提供伪 DRM/`/dev/mem`，
+  是 QEMU 下让 core 走完视频初始化、进到 `NeoClearScreen` 的 LD_PRELOAD 预置件。
+- 结论（不靠推理，是资源差集）：要在 QEMU 复现真机 `NeoClearScreen/*NeoPalette==NULL`，
+  **必须先取得用户 SD 卡的真实 `000.dat` + neogeo BIOS**，否则 QEMU 与真机不同源，复现无效。
+
+---
+
+## R344 · QEMU 复现成功（InstaBox）——工厂/纯净/诊断三方逐字符等价
+
+### 环境
+- InstaBox 4vCPU/8GiB，qemu-arm-static -cpu cortex-a7 -L /arm-root-device（设备真实 sysroot glibc 2.29）
+- 真实 ROM：000.dat(240,935,839B, WQW容器) + kof96.zip(23,568,360B, 真实 214-*.*) + neogeo.zip(1,488,200B, 26 个 BIOS)
+- 同一份 LD_PRELOAD shim_strict.so + drm/alsa 桩，同一 /sdcard 布局，autorun=/sdcard/000/kof96.zip
+
+### 决定性铁证：三方逐字符一致
+| 项 | 工厂 factory.rkgame.bin | 我方纯净 rkgame.rebuilt.elf | 我方诊断 rkgame.diag |
+|---|---|---|---|
+| exit | 139 | 139 | 139 |
+| 首次 si_addr | 0x4080f000 | 0x4080f000 | 0x4080f000 |
+| 最终 si_addr | 0x0001a400 | 0x0001a400 | 0x0001a400 |
+| 里程碑 hit | kof96=2 000.dat=0 neogeo=3 SIGSEGV=186 | 同左 | 同左 |
+| crash handler 打印 | 逐字符相同（4 个 fb addr=40c44000/41284000/418c40000/41f04000, fb_buf=41f04000, dim=1280x1280x5120, src=）| 同左 | 同左 |
+
+### 结论
+1. **QEMU 复现成功**：工厂、我方纯净版、我方诊断版在同一伪硬件环境下**完全等价**——
+   从启动、setting.xml 解析、driver.so 加载、core dlopen、kof96.zip/neogeo.zip 定位、
+   到 fb 初始化完成的**整条链**逐字符一致。
+2. **崩点是 QEMU 环境天花板**：drm 桩只收到 2 个 ioctl（0xb2/0xb3），无 CREATE_DUMB/MAP_DUMB；
+   fb 走匿名 mmap（6553600B MAP_PRIVATE|ANON），不是 GEM 实体。崩在 fb blit（src= 后 NULL+0x1a400）。
+   这是 QEMU 无真实 DRM 硬件的限制，**工厂同样崩在此处** ⇒ 非我方代码缺陷。
+3. **真机崩溃点 NeoClearScreen/*NeoPalette==NULL 在 QEMU 覆盖范围之外**（需走过 fb blit 进 core 首帧），
+   QEMU 里三方都死在 fb blit，无法到达。
+4. 用户事实（工厂原厂所有游戏都能正常加载）在真机成立；QEMU 里工厂也崩 ⇒ 崩溃差异只能在
+   「QEMU 覆盖不到的真机环境」里产生。
+
+### 铁证：kof96.zip 真实性与 000.dat 数据流
+- kof96.zip = 23.5MB 真实 ROM（214-c1.c1…214-v3.v3，15 文件）；真机 trace 证实它仅被 fopen/fclose（存在性校验），
+  实际 ROM 数据从 000.dat 的 kof96_000.raw/kof96_001.raw 条目读取（fread 0xb2c006b8 = 000.dat FILE*）。
