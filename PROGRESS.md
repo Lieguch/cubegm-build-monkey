@@ -14969,3 +14969,37 @@ diag 只是诊断件，不影响交付；下次跑 diag 一并取证。
 ### 铁证：kof96.zip 真实性与 000.dat 数据流
 - kof96.zip = 23.5MB 真实 ROM（214-c1.c1…214-v3.v3，15 文件）；真机 trace 证实它仅被 fopen/fclose（存在性校验），
   实际 ROM 数据从 000.dat 的 kof96_000.raw/kof96_001.raw 条目读取（fread 0xb2c006b8 = 000.dat FILE*）。
+
+---
+
+## R345 · QEMU 复现根因水落石出：progress memset(NULL) = autorun 绕菜单，工厂同样崩
+
+### 决定性成果 1：QEMU 三方等价（工厂/我方纯净/我方诊断）
+- 同环境（真实 ROM 000.dat+kof96.zip+neogeo.zip、shim+drm/alsa 桩、qemu cortex-a7）下
+  三方 exit=139、si_addr 序列逐位一致（首次 0x4080f000、最终 0x1a400）、
+  crash handler 打印逐字符相同、openat/读取序列相同。**工厂同样崩** ⇒ 非我方代码缺陷。
+
+### 决定性成果 2：QEMU 崩溃精确根因（shim 崩溃报告 + 源码级证据）
+- shim 报告：pc=libc memset、lr=rkgame+0x5c89e8 = **progress+0x138**、r0=0x1a400、r2=0x167f8
+- progress 源码第 52 行：`memset(scr_h_size*(scr_v_size-0x30)+DAT_003af29c, 0, scr_h_size*0xc0)`
+- **0x1a400 = 480*(272-0x30) = InitScr 设的 scr_h(0x1e0)*（scr_v(0x110)-0x30）** ⇒ **DAT_003af29c = NULL**
+- DAT_003af29c = malloc(0x1c2000) **仅在 main_Menu/JoystickTest 懒分配**（main_Menu.c:57、JoystickTest.c:41）
+- main 流程：autorunfile 非空 → autorun() → InitScr（只设尺寸+malloc scr_buf）→ run_game
+  ⇒ **autorun 绕过菜单 ⇒ DAT_003af29c 从未分配 ⇒ progress 回调 memset(NULL+0x1a400) 崩**
+- 工厂 progress 反汇编指令 6-8（vadd.f64）+ 指令 49（bl memset）与我方逐指令一致
+  ⇒ **QEMU 里工厂同样崩在此**（已坐实）
+- 真机不崩在此：用户**菜单流程**（IOEV tag=A 选游戏），main_Menu 已分配 DAT_003af29c
+
+### 决定性成果 3：BIOS 加载机制（模拟真机环境实验）
+- core 只从 `system_dir+bios/neogeo.zip`（%s/bios/%s）找 BIOS，**无 fallback 到 ROM 目录**
+- 全部 BIOS Not Found → core 打印 `[FBA] NeoGeo BIOS missing` → `Cannot load this game`
+  → rkgame `unsupport` → **exit=0（不崩）** ⇒ 真机崩溃时并非"BIOS 完全缺失"
+- neogeo.zip 存在时 core 会 open+读中央目录（seek EOCD），但 BIOS 搜索仍全部 Not Found
+  （flag=0 重打包亦然）⇒ BIOS 搜索的注册机制另有条件（待查上游 fbalpha2012）
+- environment(GET_SYSTEM_DIRECTORY) 工厂 vs 我方**逐指令一致**
+  （stpcpy(system_directory, work_path)+"cores"，return 1）
+
+### 修复方向（下一步）
+- QEMU 复现改走**菜单流程 + CGM_INPUT_HEX 输入注入**（机制现成，cnb_t13_autorun.sh 已有），
+  让 main_Menu 先分配 DAT_003af29c，再进游戏，即可跨过 progress 崩溃走到 core 首帧，
+  复现真机 NeoClearScreen/NeoPalette==NULL。
