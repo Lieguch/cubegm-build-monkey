@@ -14680,3 +14680,59 @@ SoundClose.c、Mp3DecodeLoop.c、gpsp_unzip.c、mui_type.c、mui_search.c、mui_
 1. 加载街机 zip ROM（000/*.zip）与 SFC zip ROM（002/*.zip）：**不再重启、正常进入游戏**
 2. 游戏内存档/读档正常（R334 SRAM 成果不受影响）
 3. trace 有 zip 解压记录、无越界崩
+
+---
+
+## R340（2026-12-02）：zip ROM「0.00% 后重启」根修 —— Ghidra 重叠栈别名
+
+### 现场全量取证（28 轮 trace.log 44361 行）
+- 流程正常至列表：MD langrisser SRAM 读写正常（saves/003/*.srm wb/rb）；街机 000 / SFC 002
+  缩略图 `OpenZipU(000.dat|002.dat)` 全部成功（EOCD 1028B 读取 OK）。
+- 38262 `IOEV K a=0x20`（运行键）→ 38297 `fopen 002.dat r+b` → `fseek END` → `ftell` →
+  `fseek(213232545)`=读 EOCD → **日志终止**：无 fread、无 dlopen core、无 crash.txt。
+- 「0.00%」= `progress()` 的 `"Loading: %2.2f%%"`（Load_Proc2 进度条）⇒ 已进入 Core_Load 之后的加载流程。
+
+### 日志为何断在此（仪器盲区，三重铁证）
+1. R332 的 64KB 缓冲只在 ≥56KB / 轮转 / 信号路径 write；R335 的「每秒 flush」在 commit 0bec0670，
+   **被 reset 回 R334 时丢弃** ⇒ 28 轮 diag 产物不含它（我上一轮称其「虚报」是错的，已纠正）。
+2. write 只进 vfat page cache：26 轮 crash.txt **存在但 0 字节** = on_crash 被调用（进程确实
+   SIGSEGV）但内容未落盘。
+3. 重启机制（icube v1.3 反编译 `/d/output/rkgame/icube_analysis/c/00_rkgame_ALL.c:45-66`，已核对）：
+   心跳 shm[1] 停 ⇒ ≤2s 内 `system("killall rkgame")` + `execl(rkgame)` **重拉进程**（非整机 reboot）
+   ⇒ 用户断电取卡 ⇒ page cache 全丢。
+
+### 根因（工厂机器码 vs 我方源码）
+| | 工厂 `tool/factory_t1.txt` | 我方 R334~R339 源码 |
+|---|---|---|
+| run_game | 136 `add sl,sp,#28` = ZIPENTRY(sp+24)+4 = **ze.name** → 139 `strupr(sl)` → 141 `GetFilenameExt(sl)` | `strupr(acStack_154)` / `GetFilenameExt(acStack_154)` |
+| FilePreEmu | 124 `add sl,sp,#12` = ZIPENTRY(sp+8)+4 = **ze.name** → 126 `strupr(sl)` → 128 `GetFilenameExt(sl)` | `strupr(auStack_154)` / `GetFilenameExt(auStack_154)` |
+
+Ghidra 把 ZIPENTRY 内部指针 sp-0x154（= 缓冲+4）导出成**独立数组** ⇒ 我方对另一块**未初始化栈
+垃圾** strupr（越界写）→ GetFilenameExt(垃圾)（无 '.' 时返回 NULL）→ `strcpy(dst, NULL)`（历史
+crash.txt `si_addr=0` 的来源）→ GetCoreIndex 查错 core。**只在 zip 分支执行** ⇒ MD .bin 直读不崩。
+同族：run_game `Filetype==0x800` 分支 `/game.cfg` 拼接（acStack_154/acStack_150 = buf+4/buf+8）一并根修。
+
+### 修复
+- `run_game.c` / `FilePreEmu.c`：`char * const ze_name = (char *)&local_158 + 4;` 作 strupr/GetFilenameExt 实参。
+- 仪器：合入 R335（cgm_diag.h + KS 内存采样）；每秒 flush 后 **fdatasync**；崩溃/退出/转发信号路径 flush 后 **sync()**。
+- 门禁：`tools/lint_stack_alias.py`（从未被写入的栈缓冲被当 C 字符串读 ⇒ FAIL）接入 link_full.sh；
+  三向自测 `tools/_lint_stack_alias_selftest.py`（正向 PASS / 两处退回归 FAIL / 还原 PASS）全 OK。
+- 首版门禁自测暴露**假阴性**（正则 `[acu]Stack_` 匹配不到 `acStack_`）⇒ 修正后才接入，未放行假绿。
+
+### 验证
+- 本机：214/214 编译成功；link_full rc=0 全门禁 PASS；build_diag rc=0，65 wrap 符号自检 PASS。
+- `dyn_audit` A7 报 `GLIBC_2.17`（clock_gettime）：R339 CI 产物同样存在、设备 libc=2.29（env.txt）、
+  28 轮真机运行 6 分钟 ⇒ 实证可用；属门禁按工厂 2.7 上限的过严口径，非本轮引入、非阻断，未改。
+
+### 第 29 轮验收判据（用户上机）
+1. 街机 000 与 SFC 002 的 zip ROM：**不再 0.00% 重启，正常进入游戏**
+2. MD SRAM 存档读写不受影响
+3. 诊断版：若仍崩，trace.log 尾部应含 run_game 路径 + crash.txt 非空（含 pc/lr/call chain）
+
+### CI 验证（R340）
+- push 自动触发 run `46776431393`（bbd2389109）success + 手动 dispatch run `46776445398` success，双 job 全过。
+- 产物：upgrade = `7bd92b1f`，diag = `6748faa6`（产物内 sha256 声明与实测一致）
+- diag 构建日志：新「Ghidra 重叠栈别名」门禁入链、65 wrap 符号自检 PASS、9 符号诊断门禁 PASS、
+  产物自检 0 项失败。
+- 交付目录已同步 latest_upgrade/latest_diag；R339 旧版归档 `_archive/r339-pre-r340/`
+  （7a470c40 / 04fb8272）。回滚：`git checkout f1910301`。
