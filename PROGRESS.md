@@ -15042,3 +15042,37 @@ diag 只是诊断件，不影响交付；下次跑 diag 一并取证。
 1. 符号化 0x4080f02c 崩点的 pc/lr（shim 报告有寄存器）；
 2. 最新构建重跑菜单模式（排除旧构建因素）；
 3. 对拍 shim SFC 应答器对 +0x2C 访问宽度的覆盖（fake_mem.c SIGSEGV 处理器）。
+
+---
+
+## R347 · 方向 A 第 1–3 步完成：QEMU 菜单复现分歧域收敛定案
+
+### 第 1 步 ✓ 最终死点机器级定位
+- shim 报告：`pc=0x005ca618 = mui_setting+0x148`，故障指令 `0xe1d100b4 = ldrsb r1,[r1,#4]`，
+  r1 来自 `[pc-4]=0xe5951000 = ldr r1,[r5,#0]`，r5=0x003af294。
+- `DAT_003af294` = mui_setting 的 setting.raw 资源指针（FUN_0002b2b4_mui_setting.c:62/190/303…）。
+- ⇒ 链条：`mui_LoadUIResource(&DAT_003af294,"setting.raw")` 的 OpenZipU/FindZip 失败
+  → DAT_003af294 保持 NULL → mui_setting+0x148 读 NULL+4 崩。
+
+### 第 2 步 ✓ 最新构建同形（排除旧构建因素）
+- 最新交付版 sha `7f890ff9…`（R343 progress 修复版）菜单模式：
+  ui_cn.zip 行为 = **3 次 open × 1 次 3313B 尾窗读 × close**，与旧 diag 逐位一致。
+
+### 第 3 步 ✓ SFC 应答器 +0x2C 覆盖正常（排除）
+- fake_mem.c:1102 注释明载覆盖 `sfc_init+0x6c = ldrh r1,[r0,#0x2c]`；
+- strace 实测 0x4080f000 / 0x4080f02c 两次 SIGSEGV 均被应答、进程存活继续跑。
+- ⇒ **SFC+0x2C 非崩点**；真崩点=资源指针 NULL（第 1 步链条）。
+
+### 决定性对称铁证（ZIP 链无分歧，定案）
+- **工厂 vs 我方 vs 最新版，三方对 ui_cn.zip 行为逐位一致**：
+  各 3 次 open，每次仅 1 次 `read(文件尾-3313, 3313)` 后即 close——
+  **中央目录解析链两侧都未继续** ⇒ OpenZipU 在沙箱同形失败。
+- 原因（机制级，unzip.cpp:2916 注释 + seed 回读铁证）：SearchCentralDir 的 EOCD 签名
+  比对用**全局 key2[0..7]**（非 PK 字面量）；沙箱 KEY2_SEED 值 ≠ 真机 SFC 装配后的 key2 真值
+  ⇒ 窗口读发生但签名链未走通，两侧同形。
+- **结论：不是复刻缺陷，是沙箱 key2 环境属性**（九·补二定案的正确延伸）。
+
+### 下一步（唯一正路）
+- 从**真机日志**取 key2 现值（CGM_KEY2_PROBE / shim 打印 `key2 @0x3E190C 现值`），
+  用真值替换 KEY2_SEED → OpenZipU 在沙箱按真机同值工作 → 菜单可走到游戏列表 →
+  选 kof96 → 复现 core 首帧（R29/30 的 NeoClearScreen 现场）。
