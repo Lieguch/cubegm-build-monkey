@@ -15003,3 +15003,42 @@ diag 只是诊断件，不影响交付；下次跑 diag 一并取证。
 - QEMU 复现改走**菜单流程 + CGM_INPUT_HEX 输入注入**（机制现成，cnb_t13_autorun.sh 已有），
   让 main_Menu 先分配 DAT_003af29c，再进游戏，即可跨过 progress 崩溃走到 core 首帧，
   复现真机 NeoClearScreen/NeoPalette==NULL。
+
+---
+
+## R346 · 方向 A 执行成功：菜单注入复现框架打通，捕获我方真崩点（SFC+0x2C）
+
+### 框架突破（复现手段升级）
+- `CGM_INPUT_HEX + CGM_INPUT_FILL=65536 + CGM_KEY2_SEED=1 + CGM_USB_VID=20bc/PID=5500/VER=0111`
+  （t13 同款）让两侧在 QEMU 走**真菜单流程**，越过 R345 的 autorun progress memset 天花板。
+- 环境：InstaBox，原厂 setting.xml（autorun 清空）。
+
+### 铁证 1：工厂菜单模式崩点 = 台账九·补二已定案环境缺口（复现一致）
+- 工厂 exit=139，`pc=0x2b3c8 / si_addr=0x4`，紧随 `find ui.cfg in ui_cn.zip fail`
+  ⇒ 与 PROGRESS.md:409 定案逐位一致（沙箱 key2 缺失 → 工厂 find fail 后崩，我方正确工厂失败）。
+
+### 铁证 2：ui_cn.zip 的 ZIP 读序列两侧逐条一致（ZIP 链 1:1 无分歧）
+- 工厂：`open O_RDWR=4 → fstat → llseek(4947968) → read(3313)=3313 → llseek(4951281) → close`
+- 我方：**同序列逐条一致**（fd=7）。SearchCentralDir 窗口读 0x404 循环、EOCD 定位两侧同形。
+- font.ttf 的 `read(0x43b92008, 1839104)` 大读**排除缺陷**：`mmap2(1843200)` 精确覆盖
+  （mui_InitFont 正常读字体），mmap ≥ read+8，无越界。
+
+### 铁证 3：我方真崩点首次捕获（全新现场）
+- 时序（strace）：SFC 仿真区第一次 SIGSEGV `si_code=2 si_addr=0x4080f000`
+  （shim PROT_NONE 预期应答 ✓）→ **第二次 `SIGSEGV si_code=2 si_addr=0x4080f02c`（SFC base+0x2C，shim 未接住）**
+  → 最终死 `mui_setting+0x148 ← mui_LoadUIResource+0x130 / si_addr=0x4`。
+- `0x4080f000+0x2C` 与台账 §9.1 `sfc_init+0x6c 读 SFC 寄存器 +0x2C` 逐位同款
+  （R171b/R224 曾定案"MMIO 访存宽度被编译器窄化"并修过）。
+- **本轮被测 = 旧诊断版（build=Dec 2 2026 07:31:36）**，后续修复是否在位待最新构建复测。
+- 崩点与我方源码 `mui_LoadUIResource` 第 44 行 `UnzipItem` 返回值被丢弃同域（缺陷链候选）。
+
+### 结论（分层）
+- **已实测**：菜单注入框架可复现两侧；ZIP 链（OpenZipU/SearchCentralDir/EOCD 定位）两侧逐条 1:1；
+  我方真崩点 = SFC+0x2C 二次 SIGSEGV 未被应答 → mui_setting NULL+4。
+- **与"SFC 也是这样"吻合**：SFC 寄存器访问是菜单/游戏共用路径。
+- **待复测**：最新构建（非 12/2 旧 diag）在菜单模式下 0x4080f02c 崩是否仍在。
+
+### 下一步
+1. 符号化 0x4080f02c 崩点的 pc/lr（shim 报告有寄存器）；
+2. 最新构建重跑菜单模式（排除旧构建因素）；
+3. 对拍 shim SFC 应答器对 +0x2C 访问宽度的覆盖（fake_mem.c SIGSEGV 处理器）。
