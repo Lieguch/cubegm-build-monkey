@@ -14856,3 +14856,36 @@ diag 只是诊断件，不影响交付；下次跑 diag 一并取证。
 - 编译命令：`zig cc -c -Os -w -target arm-linux-gnueabihf.2.7 -mfloat-abi=hard -mfpu=neon -fno-stack-protector FUN_00029b44_progress.c`。
 - 结论：签名 `double dProgress, char* pszText` 正确，浮点累加已 1:1 回归，`0.00%` 根因的修复在机器码层被证实。
 - 剩余：整链重编（diag + rebuilt）产出物放到真机第 30 轮；core 内 `NeoPalette` 空的崩溃链仍需带探针取证（未坐实，见上）。
+
+### R342 整链重编（InstaBox zig 0.16.0，产物投放第 30 轮）
+- 构建链（与 CI build-upgrade/build-diag 命令**逐条一致**）：
+  1. `link_audit.sh` 编译 216 专有函数对象（含 cgm_sram_persist/cgm_evdev_gamepad）rc=0，重复定义 0 / MISSING 0。
+  2. `build_upstream.sh build/upstream`：stb/mxml/mp3/libiconv 25 对象。
+  3. `link_full.sh build/rkgame.rebuilt.elf` rc=0（升级版交付，全门禁 PASS）。
+  4. `build_diag.sh build/rkgame.diag` rc=0（诊断版，9 关键符号在场，产物自检 0 失败）。
+- 环境：InstaBox `test`，`ziglang==0.16.0` + `arm-linux-gnueabihf-objcopy/objdump` + `pyelftools`；
+  本地 `cache_tc/bootlin63.tar.bz2`（63MB）流式上传 → 解压 `--strip-components=1` 对齐脚本期望目录名 `bootlin63`。
+- 产物 sha256（本地与云端一致）：
+  | 文件 | sha256 |
+  |---|---|
+  | rkgame.rebuilt.elf | `7f890ff9dd6103b40bd765aed22ca4efc6ed6fed7cad0d7279f0f225771c5c74` |
+  | rkgame.diag | `f8351710da1d1025887c05373c072588c0fa6bf678949a0c3c782bc93e8eb80c` |
+- ★ 修复铁证（产物内 progress 反汇编，与工厂 `tool/factory_t1.txt` 6/7/8/12/16 逐条对齐）：
+  | 工厂 | 新产物（upgrade @0x4f4c24） |
+  |---|---|
+  | `vldr d16,[r4]` | `vldr d16,[r0]` |
+  | `vadd.f64 d16,d0,d16` | `vadd.f64 d16,d0,d16` |
+  | `vstr d16,[r4]` | `vstr d16,[r0]` |
+  | `vcmp.f64 d0,#0.0` | `vcmp.f64 d0,#0` |
+  | `vmrs APSR_nzcv,fpscr` | `vmrs apsr_nzcv,fpscr` |
+  （修复前 diag 产物 @0x005c8920 是 `ldrd r2,r3,[r0]`，零 VFP ⇒ vadd 被 DCE ⇒ 恒 0.00%）
+- 投放：旧产物归档 `_archive/r341-pre-r342/`（7bd92b1f / 6748faa6）；新产物写入
+  `_sdcard_drop/latest_upgrade/` 与 `latest_diag/`（含 .sha256 声明）。
+- 第 30 轮验收判据（用户上机）：
+  1. 街机 000 的 kof96.zip 不再卡 0.00%，正常进入游戏；
+  2. 若仍崩，diag 的 crash.txt 应仍为 `NeoClearScreen/*NeoPalette==NULL`（progress 只修 0.00%，不修 core 内崩溃链）。
+
+### 门禁补充证据（本轮 InstaBox 重编暴露的打包缺口，已修）
+- `link_full.sh` 的「体量覆盖门禁」需 `ledger/size_short_exempt.tsv`（`mxmlEntityGetName` R106 已带证据豁免：
+  工厂跳转表 51 指令 vs 我方 -Os 比较链 21 指令，语义等价）。首轮打包按 git 内容漏掉 `ledger/`（git 未跟踪）
+  ⇒ 门禁误报 FAIL；补传 ledger 后 rc=0。
