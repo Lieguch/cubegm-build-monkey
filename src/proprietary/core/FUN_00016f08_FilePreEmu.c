@@ -31,7 +31,17 @@ gh_u4 FilePreEmu(char *param_1)
    *   ⇒ 工厂语义 = `ZIP_BUF_SIZE = unc_size; ZIP_BUF = malloc(unc_size + 0x10);`
    * 【回退】还原 `gh_u1 local_158[0x130]` + `int local_30` + 原始两行即可。 */
   ze_t local_158;
-  gh_u1 auStack_154 [292];
+  /* ★★★ R340 根修（28 轮「zip ROM 显示 0.00% 后重启」根因）：Ghidra 把 ZIPENTRY
+   * 内部指针 sp-0x154（= 缓冲+4 = ZIPENTRY.name）导出成**独立数组** `gh_u1 auStack_154[292]`
+   * ⇒ `strupr(auStack_154)` / `GetFilenameExt(auStack_154)` 操作的是**另一块未初始化栈垃圾**
+   * 而非刚被 GetZipItemA(0) 填好的条目名 ⇒ 越界写 / strcpy 溢出 / GetCoreIndex 查错 core。
+   * 【工厂真相 · tool/factory_t1.txt FilePreEmu 指令 124-128】
+   *   124: `add sl, sp, #12`   = ZIPENTRY(sp+8) + 4 = **ze.name**
+   *   126: `bl @strupr`        ⇐ r0 = sl = ze.name
+   *   128: `bl @GetFilenameExt` ⇐ r0 = sl = ze.name
+   * 修复 = 用 `&local_158 + 4`（ZIPENTRY.name）作实参。只在 zip 分支执行 ⇒ MD .bin 直读不受影响。
+   * 【回退】还原 `gh_u1 auStack_154[292]` 声明与两处实参即可（会退回栈垃圾 UB）。 */
+  char * const ze_name = (char *)&local_158 + 4;
   
   pcVar1 = (char *)GetFilenameExt(param_1);
   /* ★★★ 2026-10-04（第 132 轮）T09 根修：`(ze + 184)` 是 **Ghidra 重建的错误基址**。
@@ -117,8 +127,8 @@ gh_u4 FilePreEmu(char *param_1)
           iVar4 = GetZipItemA(iVar3,0,(ZIPENTRY *)&local_158);   /* R284：同上 */
           RARCH_LOG("FilePreEmu: GetZipItemA0 result=%d\n",iVar4);
           if (iVar4 == 0) {
-            strupr(auStack_154);
-            pcVar1 = (char *)GetFilenameExt(auStack_154);
+            strupr(ze_name);                              /* R340：= 工厂 strupr(sl=ze+4) */
+            pcVar1 = (char *)GetFilenameExt(ze_name);     /* R340：= 工厂 GetFilenameExt(sl=ze+4) */
             strcpy((char *)&FilenameExt,pcVar1);
             strupr((char *)&FilenameExt);
             RARCH_LOG("FilenameExt %s\n",(char *)&FilenameExt);

@@ -450,6 +450,17 @@ if [ -f "$ROOT/tools/lint_const_args.py" ]; then
     fi
 fi
 
+# ★★★ 2026-12-02（R340）：**「Ghidra 重叠栈别名」门禁**（源码级，秒级）。
+#   真机实证（26/27/28 轮 zip ROM 0.00% 后重启）：工厂 `add sl,sp,#28`（=ZIPENTRY+4=ze.name）
+#   被 Ghidra 导出成独立数组 `acStack_154[4]` ⇒ 重建源码 `strupr(acStack_154)` 对栈垃圾越界写。
+#   符号/几何/体量/立即数门禁全看不见它（是栈别名，不是符号/常量）。自测：tools/_lint_stack_alias_selftest.py。
+if [ -f "$ROOT/tools/lint_stack_alias.py" ]; then
+    if ! $PY "$(winpath "$ROOT/tools/lint_stack_alias.py")"; then
+        echo "★★ Ghidra 重叠栈别名门禁 FAIL —— 先修源码再链接" >&2
+        exit 14
+    fi
+fi
+
 # ★★★ 2026-09-22（GAP 16.76）：**MMIO 访存宽度门禁**。
 #   真机实证：`sfc_init` 读 SFC 寄存器时 SIGBUS —— 工厂是 `ldr`（32 位），
 #   我们被**编译器**把 `g_sfc_reg[0xb] & 0xffff` 窄化成了 `ldrh`（16 位）。
