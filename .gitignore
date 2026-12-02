@@ -19,3 +19,7 @@ golden/sdcard_min/cores/mame2000/
 
 # 项目专属 PAT（勿提交，明文）
 .pat
+
+# ★ R341：InstaBox 上传暂存（196 MB，绝不入库）
+build/_ibx_stage/
+build/_tmp/

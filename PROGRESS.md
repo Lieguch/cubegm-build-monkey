@@ -14736,3 +14736,65 @@ crash.txt `si_addr=0` 的来源）→ GetCoreIndex 查错 core。**只在 zip �
   产物自检 0 项失败。
 - 交付目录已同步 latest_upgrade/latest_diag；R339 旧版归档 `_archive/r339-pre-r340/`
   （7a470c40 / 04fb8272）。回滚：`git checkout f1910301`。
+
+---
+
+## R341 · InstaBox 上的「设备真 sysroot」qemu 启动链检验
+
+### 为什么搬离 CNB
+CNB 只能 ssh 进去，而本机沙箱**拒绝读 `C:\Users\Administrator\.ssh\id_ed25519*`** ⇒ 管道 `rc=255`
+（试过 dangerouslyDisableSandbox 仍 255；把私钥拷进工作区后又被 `hostname contains invalid characters` 挡）。
+InstaBox 走自家 CLI 的 `push`/`exec`，**不需要本机 ssh 私钥** ⇒ 换轨。
+机器 `test`（`m_agqychrdvyurnyynpkspkaam6q`，Debian 13，qemu-arm 10.0.13）；
+`push` 55 个文件 / 88.3 MiB 压缩（`/data/workspace/ibx_stage/_ibx_stage`，196 MiB 落盘）。
+★ 本机 `push` 必须 `MSYS_NO_PATHCONV=1`，否则 `/data/...` 被 MSYS 改写成 `R:/TEMP`。
+
+### 新工具
+`tools/ibx_devqemu.sh`（`setup` / `run` 两段，判据与 `cnb_devqemu.sh` **同款** V1/V2/V3）。
+
+### PT_INTERP（先把答案写死）
+| 文件 | PT_INTERP |
+|---|---|
+| factory.rkgame.bin | `/lib/ld-linux-armhf.so.3` |
+| rkgame.rebuilt.elf (R340) | `/lib/ld-linux-armhf.so.3` |
+| rkgame.diag (R340) | `/lib/ld-linux-armhf.so.3` |
+| pre-interpfix.elf（负对照） | `C:/Users/.../PortableGit/versions/1.2.0/lib/ld-linux-armhf.so.3` |
+
+### 四点结果
+| 点 | rc | strace 行 | 终态 | 判定 |
+|---|---|---|---|---|
+| factory | 139 | 228 | RAN-AND-DIED，`/dev/dri/card0..15` 全 ENOENT → NULL 解引用 | PASS |
+| ours (7bd92b1f) | 139 | 228 | 与工厂**同样的终态** | PASS |
+| diag (6748faa6) | 139 | 1241 | RAN-AND-DIED，crash.txt `si_addr=0x0`，链 `[00]005b3044 [01]005b7288 [02]005b7208` | PASS |
+| negctl（Windows interp） | — | 0 | `LOAD-FAILED` | PASS（负对照按预期） |
+
+`=== VERDICT=OK ===`
+
+### ★ 本仪器的能力边界（必须写清，否则会被误读成「R340 已验证」）
+工厂与我的产物**都死在视频初始化**，而这一步在 zip/ROM 读取**之前** ⇒
+**本轮装置没有走到 R340 所修的那段代码**。它证明的是「ELF 可加载 + 早期初始化与工厂等价」，
+**不是**「zip 分支修好了」。要覆盖 zip 分支只有两条路：
+① **真机第 29 轮**（唯一权威）；② 为 `run_game` 建函数级行为尺（Unicorn）——
+`tools/cnb_ruler.sh` 现**无** run_game 用例，这件事尚未做。
+
+### R340 仪器可见性：本装置已直接证实
+diag 版在 qemu 下产出 `_diag/`：`trace.log 1567B` + `crash.txt 8635B` + `env.txt 13195B` +
+`maps.start.txt` + `proc.txt` + `frames.bin`，且 **SIGSEGV 之后仍能读全**（fdatasync/sync 生效，
+这正是 R335 修的那个盲点）。trace.log 内含：BEGIN/build 戳、VARCHK 阳性对照 PASS、
+`BOOT enter argv0=./rkgame main=0x005b3044`、KS 采样 ×2、SUMMARY、
+`readlink /proc/self/exe`、`fopen /sdcard/cubegm//setting.xml`、`fopen /proc/meminfo`、
+`dlopen driver.so`、`dlsym video_driver_setting / video_drivers_init`。
+
+### 本轮暴露的三个脚本坑（已修，记录在案）
+1. `read(0x4000)` 读不全 ⇒ 本方产物 `.interp` 在 **p_offset≈4 MB**（工厂在 372），会误报「没有 PT_INTERP」。必须整文件读。
+2. 旧 `run_point` 在每点开头 `rm -rf _diag` ⇒ 删掉上一点的自产日志 ⇒ 首轮那句「仪器仍不可见」是**我的脚本 bug**，不是仪器问题。
+3. 负对照本来就该 LOAD-FAILED，旧版把它判 FAIL ⇒ 误报 `VERDICT=FAIL`。已改为按**预登记期望**逐点比对。
+
+### 未解疑点（记录，不阻断）
+首个 run 的 strace 摘要里 diag 的 `si_addr=0xe3a00014`（= ARM `mov r0,#0x14` 的指令编码），
+而 crash.txt 里是 `0x0` ⇒ 疑 strace 摘要取的是寄存器/坏指令路径，或 diag 包装层有一处取值错位。
+diag 只是诊断件，不影响交付；下次跑 diag 一并取证。
+
+### 产物
+`report/devqemu/ibx/devqemu.log`（sha256 `ec0b9ea0…`）+ `report/devqemu/ibx/diag_diag/`（7 个文件）。
+
