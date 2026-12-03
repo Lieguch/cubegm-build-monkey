@@ -15415,3 +15415,27 @@ B. **沙箱抓精确 pc**（零真机依赖）：qemu -g 1234 + gdb 断 SIGSEGV�
    但 guest_shim.so 已在卡上——是 icube 二进制里 dlopen，还是另有启动脚本？）。
 3. **4 文件损坏根治**：diag 所有一次性 dump 后加 fsync（env/frames/maps/proc）+ 崩溃 handler 里 fsync；
    与 R355c 待办合并，diag 重编时一次性做。
+
+---
+
+## R357 · 质询"为何 shim 不可达还验收"——流程纪律错误（认领+纠正）
+
+### 错误定性（诚实认领）
+- 我交付 R355 验收包时**未核验真机 shim 加载机制**，就把"QEMU -E LD_PRELOAD 注入"等价成"真机也能注入"。
+- 铁证：icube.sh 只 export LD_LIBRARY_PATH 无 LD_PRELOAD；icube 是 ELF（7f454c46）内部启动 rkgame；
+  rkgame(copy) 脚本 exec rkgame.bin 也无 LD_PRELOAD；guest_shim.so 是 LD_PRELOAD 预加载库，
+  无人设 LD_PRELOAD ⇒ 永不加载 ⇒ shim_key2.log 不产生是必然。
+- 第30轮 trace.log 的 [shim] 行/shim_key2.log 落盘 = **只在 QEMU 沙箱成立，真机零复现**。
+
+### 纪律（写入"不要重复"）
+- **QEMU 环境项 ≠ 真机环境项**：qemu-arm-static 的 -E LD_PRELOAD 是宿主转发参数，真机无等价物。
+  任何依赖 LD_PRELOAD/shim 的方案，交付真机前必须先核验真机启动链有对应注入点；否则走 diag 探针通道。
+
+### 纠正（已执行，R356）
+- **放弃 shim 通道，改走 diag 探针**：cgm_probe_zip 按真机可达（第31轮 23 条 ZIPOPEN 铁证），
+  已扩 key2 打印 16B→28B。key2[16..27] 真值改由 diag 重编版抓取，不再依赖 shim。
+
+### 下一步（唯一动作）
+1. diag 重编（cgm_probe_zip 28B 生效，InstaBox 冷却恢复后）；
+2. 拷卡单文件 rkgame → 验收 → trace.log ZIPOPEN 行给 key2[0..27] 28B；
+3. 真值更新 cgm_key2_truth → 沙箱全链 → core 首帧复现。
