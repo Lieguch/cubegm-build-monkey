@@ -15492,3 +15492,26 @@ B. **沙箱抓精确 pc**（零真机依赖）：qemu -g 1234 + gdb 断 SIGSEGV�
 ### 纪律（写入"不要重复"）
 - 会话内 cloud 算力操作前**必须先读 ~/.config/instabox/ 下 key 文件确认主机**，
   不得沿用上次会话的硬编码密钥（不同项目/主线对应不同 key 与主机）。
+
+---
+
+## R360 · R358/R356 修复已验证进产物并交付（本机 zig 重编成功）
+
+### 产物（本机 zig 0.16.0 + bootlin63 sysroot 重编）
+- `build/rkgame.diag_r358`（sha256 8f0fbba3f8e0334b，5,557,264 B），RC=0、0 项失败。
+- 已同步到 `_sdcard_drop/latest_diag/rkgame.diag`（旧版存 .bak_31）。
+- 交付目录 `build/_r358_deliver/rkgame`。
+
+### 验证铁证（进产物）
+| 检查 | 结果 |
+|---|---|
+| build 门禁 | RC=0，PASS (0 项失败)，interp=/lib/ld-linux-armhf.so.3，无宿主路径 |
+| R356 key2 28B 探针 | 产物含 `key2[0..27]`=1，`key2[0..15]` 残留=0 |
+| cgm_probe_zip 符号 | =1（真机可达通道，23 条 ZIPOPEN 铁证前提） |
+| R358 fdatasync | 6 处 `sc3(SYS_fdatasync,...)`（1 处 R340 原 + 5 处 R358 新），`__NR_fdatasync`=148 定义在位 |
+| 依赖 | libc/libz/libdl/libm/libpthread/libstdc++/libgcc_s（与交付版一致） |
+
+### 下一步（唯一物理动作）
+- 用户拷 `build/_r358_deliver/rkgame` → SD 卡 /sdcard/cubegm/rkgame（单文件）；
+- 下次验收 trace.log 的 ZIPOPEN 行直接给 key2[0..27] 28B 真值（不再是 16B）；
+- 4 个 dump 文件（env/maps/frames/proc）+ crash.txt 落盘有 fdatasync 兜底，不再因掉电损坏。
