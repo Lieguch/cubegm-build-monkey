@@ -15179,3 +15179,33 @@ B. **沙箱抓精确 pc**（零真机依赖）：qemu -g 1234 + gdb 断 SIGSEGV�
 1. 用户下次真机验收（换卡）→ 抓 key2[0..27] 28B 真值（唯一物理动作）；
 2. 真值到手 → 更新 cgm_key2_truth → 重跑沙箱菜单链 → root.dat 解析成功 →
    游戏列表 → 选 kof96 → **复现 core 首帧 NeoClearScreen**。
+
+---
+
+## R352 · root.dat 分歧特征精确捕获：沙箱 central_pos 定位失败（seek 全到文件尾）
+
+### 代码判定（[25..27] 排除）
+- unzip.cpp:3230 文件名 XOR：`k2p = key2 + 0x18; fn[fi] ^= *k2p;` —— **单字节 key2[24]，
+  [25..27] 不参与任何解析路径** ⇒ root.dat 崩因与其无关，收敛到 central_pos/SFC 装配状态。
+- 真机第 3 轮指纹 `ZIPNAME got=908ccb868382 = 明文^0xE5` 再次印证 0xE5 ✓。
+
+### 真机成功路径形态（trace.log:2183 起，金标准）
+- ZIPOPEN root.dat hz 非空 → FindZipItem("fileinfo.txt")：
+  每条目 `fseek(CD偏移 724825 起、每条 +53)×2 + fread(名长 7B)`，
+  got=明文名（000.raw/001.raw/…），**idx=9 命中 fileinfo.txt cmp=0**；
+- 命中后 fseek(6516/6558 抖动) → fread 16384 × N（16KB 块提取 fileinfo.txt 内容）→ 菜单列表。
+
+### 沙箱崩前形态（strace，与我方/工厂同形）
+- root.dat open 后：**13 次 `_llseek(6,0,725382)`（全部=文件尾）+ read×8（4096 块）→ SIGSEGV NULL**。
+- **无一条 seek 到 CD 偏移 724825** ⇒ `pos_in_central_dir` 从未被正确设置——
+  SearchCentralDir 返回的 central_pos 错为文件尾（uSizeFile），或 unzOpenInternal 的
+  EOCD/CD 头解析未走通。
+- 真机 EOCD 真位置 = 0xb1170（724336，距尾 1046B，首窗 1028 读不到、第二窗命中），
+  而 sandbox seek 恒 = uSizeFile 本身 ⇒ `uSizeFile-uBackRead` 计算路径未执行
+  ⇒ 更像 LUFILE 层（lufseek/luftell 的 SEEK_END 语义）或 SearchCentralDir 首窗判定分歧。
+
+### 下一步（零真机依赖）
+- 对拍沙箱 SearchCentralDir 的窗口序列：在 strace 中统计 seek 偏移分布
+  （若全部=uSizeFile ⇒ luftell 返回值/SEEK_END 语义分歧；若递减但命中错位 ⇒ 签名比对分歧）；
+- LUFILE 层单变量：检查 lufopen 的文件大小获取方式（fstat vs seek_end）
+  与设备 stdio 2.29 的 ftell 行为差异。
