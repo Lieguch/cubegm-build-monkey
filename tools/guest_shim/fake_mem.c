@@ -1193,14 +1193,18 @@ static void sfc_fault(int sig, siginfo_t *si, void *vctx)
              *   （`JSONDecodeError: Invalid control character`），而 CI 仍报 success
              *   ⇒ **三个场景静默失去判定**。
              *   ⇒ 一律用**可打印的十六进制文本**表达字节值（下面已是纯 ASCII）。 */
-            note("[shim] key2 @0x3E190C 现值[0..15] = %02x %02x %02x %02x %02x %02x %02x %02x"
-                 " %02x %02x %02x %02x %02x %02x %02x %02x"
-                 "（已 seed 期望 = 50 4b 05 06 50 4b 07 08 | 50 4b 03 04 50 4b 01 02；"
-                 "未 seed 时 key2 在 BSS，期望全 0；[16..27] 恒 0 ⇒ key2[0x18] XOR 恒等）\n",
+            /* ★ R350：探针扩到 28B 全量——真机下次验收一次抓全 [25..27] 真值 */
+            note("[shim] key2 @0x3E190C 现值[0..27] = "
+                 "%02x%02x%02x%02x %02x%02x%02x%02x %02x%02x%02x%02x %02x%02x%02x%02x"
+                 " %02x%02x%02x%02x %02x%02x%02x%02x %02x%02x%02x%02x"
+                 "（seed 期望 = 504b0506 57515701 504b0102 57515702 | 504b0304 504b0102 E5 000000）\n",
                  (unsigned)k2p[0], (unsigned)k2p[1], (unsigned)k2p[2], (unsigned)k2p[3],
                  (unsigned)k2p[4], (unsigned)k2p[5], (unsigned)k2p[6], (unsigned)k2p[7],
                  (unsigned)k2p[8], (unsigned)k2p[9], (unsigned)k2p[10], (unsigned)k2p[11],
-                 (unsigned)k2p[12], (unsigned)k2p[13], (unsigned)k2p[14], (unsigned)k2p[15]);
+                 (unsigned)k2p[12], (unsigned)k2p[13], (unsigned)k2p[14], (unsigned)k2p[15],
+                 (unsigned)k2p[16], (unsigned)k2p[17], (unsigned)k2p[18], (unsigned)k2p[19],
+                 (unsigned)k2p[20], (unsigned)k2p[21], (unsigned)k2p[22], (unsigned)k2p[23],
+                 (unsigned)k2p[24], (unsigned)k2p[25], (unsigned)k2p[26], (unsigned)k2p[27]);
         }
         note("[shim] ★ 真崩溃 @0x%08lx 不在设备页 (base=%p) pc=0x%08lx lr=0x%08lx sp=0x%08lx\n",
              addr, (void *)g_sfc_base,
