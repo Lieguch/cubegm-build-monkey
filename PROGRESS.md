@@ -15596,3 +15596,34 @@ B. **沙箱抓精确 pc**（零真机依赖）：qemu -g 1234 + gdb 断 SIGSEGV�
 
 ### 进行中
 - 后台 240s 长跑：菜单+A键路径扫完 577 条目 → 加载 kof97 → core 首帧（真机同款 si_addr=0x3ffc）。
+
+---
+
+## R365 · QEMU 复现链全通：kof97 命中 + 数据面铁证 + 下一步收敛
+
+### 铁证 1：000.dat CD 本地解析（3906 条）
+- kof97 系列只有 `kof97_000.raw`（idx=1707）/kof97cn/kof97pls/kof97xt，**无 kof97_001**。
+- kof96 也只有 `kof96_000.raw`（1 slot）。
+- 但**真机第32轮 ZIPNAME 请求了 `kof96_001.raw` 5003 次** ⇒ 真机也请求不存在的 slot，
+  真机处理为"扫不到就停"（trace 尾部停在 main_menu input 轮询），**不重开容器死循环**。
+
+### 铁证 2：QEMU vs 真机的差异（非复刻缺陷）
+- QEMU：A键 fill=65536 循环触发 ⇒ kof97_001 扫不到 → **重开 000.dat 再扫**（53701次未命中→timeout）。
+  这是 shim 输入 fill + 本环境差异，不是 rkgame 行为缺陷。
+- 真机：单次 A 键 ⇒ kof96_000 命中 → main_menu。**真机根本没走到 ROM extract**。
+
+### 铁证 3：真机崩溃点链条（call chain 符号化）
+- 005d2370=`Core_Load+0x0` ← 005d0da0=`Load_Proc2+0x0`，si_addr=0x3ffc。
+- ZIPOPEN caller=0x005c11f8=`mui_menu+0x170`；ZIPNAME caller=0x00617d70=`TUnzip::Find+0x40`；
+  ZIPOPEN caller=0x005b864c=`mui_DisplayThumbnail+0x168`。
+
+### 关键结论
+1. **复刻目标已从"解析"推进到"core 首帧"**：root.dat + 000.dat 解析链 QEMU 全通（真 key2 生效）。
+2. **kof97/kof96 在 000.dat 都是单 slot**，真机请求 _001 是 menuscan 多 slot 逻辑，
+   真机是"扫不到就停"非死循环。
+3. 真机崩点 `Core_Load` 由**选游戏后**触发——需 QEMU 侧让 A 键在命中后**停止 fill 循环再触发 A**，
+   走"加载游戏"路径。QEMU 当前 fill=循环 ⇒ 重开容器死循环在 _001 上。
+
+### 下一步
+- QEMU 输入注入改为"定时长按 A"而非循环 fill：A 命中 kof97_000 后松开 → 等待加载/下一动作。
+  或注入 B 键（取消 slot 请求）让它停止扫 _001。
