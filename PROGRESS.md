@@ -15209,3 +15209,29 @@ B. **沙箱抓精确 pc**（零真机依赖）：qemu -g 1234 + gdb 断 SIGSEGV�
   （若全部=uSizeFile ⇒ luftell 返回值/SEEK_END 语义分歧；若递减但命中错位 ⇒ 签名比对分歧）；
 - LUFILE 层单变量：检查 lufopen 的文件大小获取方式（fstat vs seek_end）
   与设备 stdio 2.29 的 ftell 行为差异。
+
+---
+
+## R353 · SearchCentralDir 本地模拟正确；沙箱运行期行为与公式不符 → 需运行期探针
+
+### 本地模拟（root.dat 真实字节 + 真值 key2，逐行复刻 unzip.cpp 公式）
+- 首窗：seek=724354、uReadSize=1028；窗内 i=1006 命中 key2[4..7]（WQW\1）
+- **返回 central_pos=725360（0xb1170）= 真值 ✓**
+- 更正：0xb1170 = 725360（前轮误算 724336）；EOCD 紧贴 CD 末尾，`central_pos == offset+size` 校验 PASS
+- 724992 处 4 字节 = `00000800`（非签名，非命中点）
+
+### 沙箱运行期实测（strace，与公式矛盾）
+| | 公式预测 | 沙箱实测 |
+|---|---|---|
+| 首窗 seek | 724354 | **724992** |
+| 首窗 read | 1028 | **390** |
+| 后续 | CD 头→逐条目 +53 递增（真机形态） | seek(724992)×7 → seek(725382)×13 → SIGSEGV NULL |
+
+- read 长度 390 ⇒ 运行期 `uReadSize=390` ⇒ `uBackRead=390`（公式 4+1024=1028 不符）
+- ⇒ **运行期 uSizeFile 或 key2 窗口扫描存在本地模拟无法复现的差异**
+  （静态读数全部正确：uSizeFile=725382、key2 真值已 seed、EOCD 真位置 725360）
+
+### 下一步（唯一手段：运行期探针）
+- 给 SearchCentralDir 加 CGM 诊断打点（R261 基建 `-DCGM_DIAG_TRACE_ZIP` 风格）：
+  打 uSizeFile / uBackRead / uReadSize / central_pos 返回值，
+  重编 diag 跑 root.dat——一次拿到运行期四值，与静态推演 diff 定位分歧指令。
