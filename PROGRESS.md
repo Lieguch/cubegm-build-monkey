@@ -15126,3 +15126,31 @@ openat("/sdcard/root.dat", O_RDWR) = -1 errno=2 (No such file or directory)
 1. 符号化我方 root.dat 解析调用链（0x5c11f8 对应我方函数，诊断版符号表）；
 2. 对拍工厂 root.dat 解析路径反汇编（tool/factory_t1.txt，找 0x5c11f8 附近函数表/回调注册）；
 3. NULL 函数指针 = 某回调表未注册/注册偏移错——沿调用链定位注册点与工厂对拍。
+
+---
+
+## R350 · key2[24]=0xE5 本地铁证 + root.dat 两侧对称定案
+
+### key2[24] 取证（本地计算，非假设）
+- 003.dat（WQW 容器，343 条）全 CD 密文名 XOR 0xE5 = 真实游戏名：
+  - 条目0（29B）→ `92 Barcelona Olympics_000.raw`
+  - 条目2（22B）→ `Action 52 in 1_000.raw`
+  - 尾部 `_000.raw` hex=5f3030302e726177 逐字节吻合
+- ⇒ **key2[24] = 0xE5**（WQW 文件名 XOR 密钥，unzip.cpp:3230 `k2p = key2 + 0x18`）。
+- cgm_key2_truth 已更新（[24]=0xE5 本地铁证；[25..27] 无证据保持 0）。
+
+### root.dat 解析：两侧逐位对称（非复刻分歧）
+| | 我方（最新版） | 工厂 |
+|---|---|---|
+| root.dat 段 read | ×8 | ×8 |
+| close | 无（崩在解析内部） | 无 |
+| 崩点 | SIGSEGV si_addr=NULL（pc=0 全零） | 同形 |
+
+- **key2[0..24] 全真值后两侧仍同形崩** ⇒ 剩余未知 = key2[25..27] 或 root.dat 解析依赖的
+  其他 SFC 装配状态（沙箱 SFC 应答器未覆盖的写入）。
+
+### 下一步（两条路）
+A. **真机补探针**（物理动作，最权威）：key2 探针扩展打印 [0..27] 28B 全量，
+   下次真机验收抓取——一次补全 [25..27] 真值。
+B. **沙箱抓精确 pc**（零真机依赖）：qemu -g 1234 + gdb 断 SIGSEGV，
+   拿 root.dat 解析崩点的精确指令地址（此前 gdb 四连败是 SFC 应答场景，本崩点干净可试）。

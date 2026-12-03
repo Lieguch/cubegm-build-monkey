@@ -315,7 +315,9 @@ static const unsigned char cgm_key2_truth[28] = {
     0x57, 0x51, 0x57, 0x02,   /* [12..15] WQW\2             —— 真机真值 */
     0x50, 0x4b, 0x03, 0x04,   /* [16..19] PK\3\4  LFH —— 假设（R170 约束） */
     0x50, 0x4b, 0x01, 0x02,   /* [20..23] PK\1\2  CD  —— 假设（R170 约束） */
-    0x00, 0x00, 0x00, 0x00    /* [24..27] 无证据，置 0 */
+    0xE5, 0x00, 0x00, 0x00    /* [24]     WQW 文件名 XOR 密钥 —— 本地铁证
+     *   （R350：003.dat 全 CD 反推——条目0 XOR 0xE5="92 Barcelona Olympics_000.raw"、
+     *    条目2="Action 52 in 1_000.raw"，343 条一致；[25..27] 无证据置 0） */
 };
 
 static void key2_assert(void)
