@@ -15569,3 +15569,30 @@ B. **沙箱抓精确 pc**（零真机依赖）：qemu -g 1234 + gdb 断 SIGSEGV�
 
 ### 产物
 - 后台重编 rkgame.diag_r363（task 7fsvYJ）。
+
+---
+
+## R364 · QEMU 复现突破：真 key2 让 root.dat + 000.dat 双 WQW 容器都解析成功
+
+### 铁证（gmail 主机 QEMU，R363 产物 + 真值 shim）
+| 容器 | 修复前 | 修复后（R363+真key2）|
+|---|---|---|
+| root.dat | `ZIPOPEN hz=0`（解析失败，复现不了游戏列表）| **`hz=0x0062aa08` 成功**（第32轮真机同款）|
+| 000/000.dat | `hz=0` | **`hz=0x457018d0` 成功** |
+| key2[0..27] | 错值（[20..23]=PK\1\2）| `504b0506 57515701 504b0102 57515702 504b0304 57515703 e5 000000`（与真机真值逐字节一致）|
+
+### 按键注入验证通过
+- A 键注入后 trace 出现 `ZIPNAME want="kof97_000.raw" got="..."` 逐条扫描 000.dat（idx 575+），
+  证明菜单正确响应 A 键 → 选中游戏 → FindZipItem 正在 WQW 容器里线性查找。
+
+### autorun 路径被 DRM 桩库挡住
+- setting.xml `<autorun file="kof97_000.raw">` 启动后程序在 DRM 初始化（`open drm!`/`rotate degree`）
+  后正常退出（exit=0）——gmail 的三桩 DRM 非真 DRM，autorun 全屏路径走不通。已回退 autorun。
+
+### R363 修复确认进产物
+- frames.bin dump_ring 调用点 = **0**（写风暴元凶取消）
+- proc.txt fflush+fileno+fsync 就位（QEMU 产物 8,266B）
+- env.txt 13,691B / maps.start.txt 6,110B 完整；shim_key2.log 189B 产生
+
+### 进行中
+- 后台 240s 长跑：菜单+A键路径扫完 577 条目 → 加载 kof97 → core 首帧（真机同款 si_addr=0x3ffc）。
