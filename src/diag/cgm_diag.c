@@ -859,7 +859,10 @@ static void on_crash(int sig, siginfo_t *si, void *uc_)
          *   frames.bin 0 字节。把脆弱段（解引用 ucontext）挪到最后，是最小代价换取
          *   "下次一定有调用链"。 */
         dump_callchain(fd);
-        if (g_framefd >= 0) { sc3(SYS_lseek, g_framefd, 0, 0); dump_ring(g_framefd); sc3(SYS_fdatasync, g_framefd, 0, 0); }
+        /* ★ R363（2026-12-03）：取消 frames.bin 崩溃时 dump（用户"取消无用日志"）。
+         *   根因：dump_ring 一次写 786KB 环形 enter/exit，crash handler 里长时间阻塞，
+         *   icube 看门狗 ≤2s killall → 半写 → FAT 目录项/数据簇不一致 → 用户反复报"写坏"。
+         *   内容冗余：调用链 + last events 已由 crash.txt 完整覆盖，frames.bin 无用。 */
         wstr(fd, "--- /proc/self/maps ---\n");
         { int s = sys_open("/proc/self/maps", 0x0000, 0);
           if (s >= 0) { char t[4096]; long k; while ((k = sc3(SYS_read, s, (long)t, (long)sizeof(t))) > 0) wraw(fd, t, (unsigned)k); sys_close(s); } }
@@ -1025,7 +1028,7 @@ void cgm_lifecycle(const char *ev, int code)
     /* ★ R332：退出/异常时把缓冲日志强制落盘，避免 64KB 缓冲里的尾部证据丢失 */
     cgm_log_flush();
     sc3(SYS_sync, 0, 0, 0);   /* R340：page cache 也落盘 */
-    if (g_framefd >= 0 && (!ev[0] || ev[0] != 'X')) { sc3(SYS_lseek, g_framefd, 0, 0); dump_ring(g_framefd); sc3(SYS_fdatasync, g_framefd, 0, 0); }
+    /* ★ R363：frames.bin 生命周期 dump 也取消（与崩溃 handler 同理，786KB 写风暴元凶） */
 }
 
 /* cgm_tick 需要被外面调用（--wrap 的 io 事件里） */

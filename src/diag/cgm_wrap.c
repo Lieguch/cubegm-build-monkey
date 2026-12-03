@@ -143,6 +143,8 @@ FILE *__wrap_fopen64(const char *p, const char *m)
     return f;
 }
 int __real_fclose(FILE *);
+int __real_fileno(FILE *);
+int __real_fsync(int);
 int __wrap_fclose(FILE *f)
 {
     int r = __real_fclose(f);
@@ -666,6 +668,13 @@ void cgm_kernel_boot(void)
         ks_copy("/proc/loadavg",       out, "loadavg");
         ks_copy("/proc/cmdline",       out, "kernel cmdline");
         ks_copy("/proc/self/environ",  out, "self environ");
+        /* ★ R363（2026-12-03）：proc.txt 写后必须 fsync。
+         *   铁证：第 32 轮 proc.txt(3.1K) 仍被判损坏——它是 stdio fopen 写、
+         *   无 fsync，内容只在 page cache，掉电即坏（去年已修 env/maps，
+         *   漏了这个）。fileno+fsync 确保数据簇/目录项落盘。 */
+        __real_fflush(out);
+        int _pfd = __real_fileno(out);
+        if (_pfd >= 0) __real_fsync(_pfd);
         __real_fclose(out);
     }
     g_ks_busy = 0;

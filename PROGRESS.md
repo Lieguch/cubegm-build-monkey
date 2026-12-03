@@ -15544,3 +15544,28 @@ B. **沙箱抓精确 pc**（零真机依赖）：qemu -g 1234 + gdb 断 SIGSEGV�
 ### 结论
 - R358 产物**可运行**、诊断仪正常、dump 文件完整落盘——编译/链接/启动三层验证通过。
 - 掉电保护与 key2 探针的"运行时行为"需**真机验收**证实（QEMU 无对应场景）。
+
+---
+
+## R362/R363 · key2 全 28B 真值抓到（证伪"四槽对称"）+ frames.bin 取消 + proc.txt fsync
+
+### R362：key2 真值（第 32 轮真机 18 条 ZIPOPEN 全一致，铁证）
+- key2[0..27] = `504b0506 57515701 504b0102 57515702 | 504b0304 57515703 | e5 000000`
+- **[16..19]=PK\3\4 恒定、[20..23]=WQW\3 恒定**，**非对称**（不是 R354 猜的"四槽对称"）。
+  [20..23] 之前一直错填 PK\1\2 ⇒ root.dat(LFH=WQW\3) CheckCoherency 比对失败 ⇒ 沙箱复现不了游戏列表。
+- 已修：cgm_key2_truth[20..23] 改 WQW\3；删除 R355f 的动态改写（它是错误假设的补救，被真值证伪）。
+
+### R362b：rkgame.log 揭示——R358 诊断版在真机已完整过 root.dat
+- `wqw_parse: 10 entries (cd_offset=724825)` → `wqw_extract: fileinfo.txt 2373964B` →
+  `game_list_load: total 19347 games` → `main_menu: entering interactive menu loop`（DRM ready=1）。
+- ⇒ 崩溃仍在**选游戏后 → core 首帧**（crash.txt callchain 005d2370=Core_Load+0x0, si_addr=0x3ffc）。
+
+### R363：日志精简（用户"取消无用日志"）+ proc.txt 落盘
+| 动作 | 依据 |
+|---|---|
+| 取消 frames.bin 崩溃/lifecycle 两处 dump_ring | 786KB 环形 enter/exit，crash.txt 的 call chain+last events 已完整覆盖（冗余）；崩溃时半写是 SD 写坏元凶 |
+| proc.txt 补 fflush+fsync | 第 32 轮 proc.txt(3.1K) 仍损坏——stdio 无 fsync，去年修 env/maps 漏了它 |
+| (设备 rkgame.log 472KB) | 非当前产物（rkgame.log/RK-I 字符串计数=0），历史遗留 38 session，用户点名删除 |
+
+### 产物
+- 后台重编 rkgame.diag_r363（task 7fsvYJ）。
