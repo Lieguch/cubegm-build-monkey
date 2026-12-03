@@ -2079,6 +2079,10 @@ static void key2log_write(const char *buf, unsigned int n)
     long fd = syscall(__NR_openat, (long)-100, path, (long)0x441, (long)0666);
     if (fd < 0) return;
     syscall(__NR_write, (long)fd, buf, (long)n);
+    /* ★ R355e：fdatasync——设备崩溃/重启时也保证这行已在介质上
+     *   （R332 只修了 diag 侧写风暴 werr=0；用户报的"复制失败"在 SD→PC 环节，
+     *    设备侧落盘可靠性是另一个未修环节，此处对本文件兜底） */
+    syscall(__NR_fdatasync, (long)fd);
     syscall(__NR_close, (long)fd);
 }
 
