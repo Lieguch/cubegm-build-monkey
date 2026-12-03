@@ -15106,3 +15106,23 @@ openat("/sdcard/root.dat", O_RDWR) = -1 errno=2 (No such file or directory)
 ### 里程碑意义
 - QEMU 沙箱首次走通「菜单初始化全链」（ui 资源 3 份 + 字体 + 手柄配置 + 控制器库），
   距「游戏列表 → 选 kof96 → core 首帧」只剩 root.dat 一个物理输入。
+
+---
+
+## R349 · root.dat 铺入沙箱：OpenZipU 中央目录解析已启动，新崩点=解析路径 NULL 函数指针
+
+### 铺入与推进（strace 铁证）
+- root.dat（725,382B，WQW\x03 容器，真机 SD 卡原样）铺入 /sdcard/root.dat。
+- OpenZipU(root.dat) 打开成功并**开始中央目录解析**：read ×7（390×1 + 4096×6）+ llseek(文件尾 725382) ×13。
+- 崩点：`llseek(6,0,725382) 后、下次 read 前 → SIGSEGV {si_code=1, si_addr=NULL}`，
+  **pc=0、全寄存器=0 = NULL 函数指针调用**（非数据空指针）。
+- 真机 root.dat ZIPOPEN 成功（trace.log:2183，caller=0x5c11f8，hz 非空）⇒ 差异在此解析路径。
+
+### 里程碑
+- 沙箱菜单链：ui 资源 3 份 + font + 手柄配置 + 控制器库 + **root.dat 打开并解析**——
+  距游戏列表仅剩 root.dat 解析内部这一处 NULL 函数指针。
+
+### 下一步
+1. 符号化我方 root.dat 解析调用链（0x5c11f8 对应我方函数，诊断版符号表）；
+2. 对拍工厂 root.dat 解析路径反汇编（tool/factory_t1.txt，找 0x5c11f8 附近函数表/回调注册）；
+3. NULL 函数指针 = 某回调表未注册/注册偏移错——沿调用链定位注册点与工厂对拍。
