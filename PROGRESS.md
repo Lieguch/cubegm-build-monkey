@@ -15076,3 +15076,33 @@ diag 只是诊断件，不影响交付；下次跑 diag 一并取证。
 - 从**真机日志**取 key2 现值（CGM_KEY2_PROBE / shim 打印 `key2 @0x3E190C 现值`），
   用真值替换 KEY2_SEED → OpenZipU 在沙箱按真机同值工作 → 菜单可走到游戏列表 →
   选 kof96 → 复现 core 首帧（R29/30 的 NeoClearScreen 现场）。
+
+---
+
+## R348 · 真机 key2 真值喂沙箱成功：菜单链推进 6 步，阻断点=root.dat 文件缺失（物理数据）
+
+### 修复 1（shim 仪器缺陷）：key2 双份硬编码覆写（已修）
+- 真机真值（第 30 轮 trace.log:87 ZIPOPEN 探针）：`key2[0..15]=504b0506 57515701 504b0102 57515702`。
+- 旧 shim 两处独立表（constructor seed 16B + key2_assert re-assert 24B，值=PK\5\6 PK\7\8…）
+  互相覆写 ⇒ 真值写入后被 re-assert 打回旧值（回读铁证）。
+- **修法**：提为文件级单一事实源 `cgm_key2_truth[28]`（seed 与 re-assert 共用）；
+  [16..23]=PK\3\4/PK\1\2（R170 期已证约束，显式登记为未实测假设）；[24..27]=0 无证据。
+
+### 修复 2 效果（strace 铁证，单变量前后对照）
+| 阶段 | 旧 seed | 真值 seed |
+|---|---|---|
+| ui_cn.zip | 3 open × 仅 3313B 尾窗读（同形失败） | **中央目录全读出现**（3313+4096+12288×2+4096×2），3 资源加载成功 |
+| 新到达 | — | **font.ttf → menu.log → joystick.zip → controller_db.txt → root.dat** |
+
+### 当前唯一阻断（铁证）
+```
+openat("/sdcard/root.dat", O_RDWR) = -1 errno=2 (No such file or directory)
+--- SIGSEGV {si_code=1, si_addr=NULL} ---（pc=0、全寄存器=0 = NULL 句柄函数指针调用）
+```
+- **root.dat（真机 SD 卡根目录的游戏列表容器）未铺入沙箱**——我们只有 000.dat/kof96.zip/neogeo.zip。
+- 真机 root.dat ZIPOPEN 成功（trace.log:2183，caller=0x5c11f8，hz 非空）。
+- ⇒ **需要用户物理拷贝真机 `/sdcard/root.dat`** 到 `_sdcard_drop/真机验收日志/30/`（与其他 ROM 同目录）。
+
+### 里程碑意义
+- QEMU 沙箱首次走通「菜单初始化全链」（ui 资源 3 份 + 字体 + 手柄配置 + 控制器库），
+  距「游戏列表 → 选 kof96 → core 首帧」只剩 root.dat 一个物理输入。

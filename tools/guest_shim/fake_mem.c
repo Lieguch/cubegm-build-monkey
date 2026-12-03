@@ -303,26 +303,27 @@ static int g_key2_hook, g_key2_hook_logged, g_key2_hits;
  *   否则 zig/cc 报 "call to undeclared function 'note'"（实测就是这个错）。 */
 static void note(const char *fmt, ...);
 
+/* ★★ R348（2026-12-03）：key2 真值表 = **单一事实源**（seed 与 re-assert 共用，
+ *   消除旧版"两处各写一份、互相覆写"的分叉——真机真值来自第 30 轮 trace.log:87 的
+ *   ZIPOPEN 探针：key2[0..15]=504b050657515701504b010257515702）。
+ *   [16..27]：真机日志无探针记录。按 R170 期已证约束填标准签名
+ *   （[16..19]=PK\3\4 LFH / [20..23]=PK\1\2 CD）——【未实测假设，单变量实验登记】。 */
+static const unsigned char cgm_key2_truth[28] = {
+    0x50, 0x4b, 0x05, 0x06,   /* [0..3]   PK\5\6  EOCD      —— 真机真值 */
+    0x57, 0x51, 0x57, 0x01,   /* [4..7]   WQW\1             —— 真机真值 */
+    0x50, 0x4b, 0x01, 0x02,   /* [8..11]  PK\1\2  中央目录  —— 真机真值 */
+    0x57, 0x51, 0x57, 0x02,   /* [12..15] WQW\2             —— 真机真值 */
+    0x50, 0x4b, 0x03, 0x04,   /* [16..19] PK\3\4  LFH —— 假设（R170 约束） */
+    0x50, 0x4b, 0x01, 0x02,   /* [20..23] PK\1\2  CD  —— 假设（R170 约束） */
+    0x00, 0x00, 0x00, 0x00    /* [24..27] 无证据，置 0 */
+};
+
 static void key2_assert(void)
 {
-    /* ★ R170 扩到 24B：工场两处 magic 校验都比对 key2 槽位——
-     *   · GCFI CD magic（0x113c4-0x113f0）：key2[12..15]（"PK\1\2"）与 key2[8..11]（"PK\3\4"）；
-     *   · CoherencyHeader LFH magic（0x11a64-0x11a84）：key2[20..23] 与 key2[16..19]
-     *     （同一 GOT 槽 -0x1b4 取 key2 指针，对象偏移 #20 / #16）。
-     *   只注入 16B 时 LFH 校验必然 BADZIPFILE ⇒ unzOpenCurrentFile fail ⇒ find 仍 fail。
-     *   [24..27] 保持 0（key2[0x18]=0x18 偏移=24 ⇒ filename XOR key 恒等）。 */
-    static const unsigned char sig[24] = {
-        'P', 'K', 0x05, 0x06,   /* [0..3]   EOCD 签名（unzlocal_SearchCentralDir 用） */
-        'P', 'K', 0x07, 0x08,   /* [4..7]   EOCD 第二签名 */
-        'P', 'K', 0x03, 0x04,   /* [8..11]  LFH 签名（GCFI magic 第二比较对象） */
-        'P', 'K', 0x01, 0x02,   /* [12..15] CD 签名（GCFI magic 第一比较对象） */
-        'P', 'K', 0x03, 0x04,   /* [16..19] LFH 签名（CoherencyHeader magic 第二比较对象） */
-        'P', 'K', 0x01, 0x02,   /* [20..23] CD 签名（CoherencyHeader magic 第一比较对象） */
-    };
     volatile unsigned char *p = (volatile unsigned char *)(unsigned long)0x003E190Cu;
     int i;
-    for (i = 0; i < 24; i++) {
-        p[i] = sig[i];
+    for (i = 0; i < 28; i++) {
+        p[i] = cgm_key2_truth[i];
     }
 }
 
@@ -1555,22 +1556,31 @@ __attribute__((constructor)) static void shim_poison_stack(void)
              *   两个字面量 `PK\x05\x06`（EoCD）与 **`PK\x07\x08`**（spanned）。
              *   本开关上一版写的是 `PK\x06\x06` ⇒ 注入的字节本身就不可能是签名 ⇒
              *   场景 B「注入后行为毫无变化」**是错的注入值造成的假阴性**，不能作为归因依据。 */
-            static const unsigned char sig[16] = {
-                'P', 'K', 0x05, 0x06, 'P', 'K', 0x07, 0x08,
-                'P', 'K', 0x03, 0x04, 'P', 'K', 0x01, 0x02
-            };
+            /* ★★ R348（2026-12-03）：seed 值替换为**真机 ZIPOPEN 探针实录的真值**——
+             *   真机第 30 轮 trace.log:87 等多处：
+             *     `ZIPOPEN ... key2[0..15]=504b050657515701504b010257515702`
+             *   即 [0..3]=PK\5\6(EOCD) [4..7]=WQW\1 [8..11]=PK\1\2(中央目录签名) [12..15]=WQW\2。
+             *   旧 seed（PK\5\6 PK\7\8 PK\3\4 PK\1\2）与真机在 [4..15] 全部不同
+             *   ⇒ 三方（工厂/我方/最新版）在 QEMU 对 ui_cn.zip 逐位同形失败（R347 定案）。
+             *   [16..27]：真机日志无探针记录。按 R170 期已证约束填标准签名
+             *   （[16..19]=PK\3\4 LFH / [20..23]=PK\1\2 CD，CheckCurrentFileCoherencyHeader
+             *   的 uMagic 比对二者任一命中即过）——【未实测假设，单变量实验登记】；
+             *   若 LFH 校验仍失败 ⇒ [16..27] 真值须真机补探针取证。 */
+            /* 复用文件级单一事实源 cgm_key2_truth（R348）——不再本地重写一份 */
             volatile unsigned char *p = (volatile unsigned char *)(unsigned long)0x003E190Cu;
             int i;
-            for (i = 0; i < 16; i++) {
-                p[i] = sig[i];
+            for (i = 0; i < 28; i++) {
+                p[i] = cgm_key2_truth[i];
             }
             g_key2_seeded = 1;
             /* ★ 回读校验：证明"写到了我们以为的地址上"（而不是写到某块无关的可写内存）。
              *   若这里读回的不是 PK 值，说明 0x3E190C 在运行期并非 key2 所在 ⇒ 注入无效。 */
-            note("[shim] key2 seeded @0x3E190C = PK\\x05\\x06 PK\\x07\\x08 PK\\x03\\x04 PK\\x01\\x02"
-                 "  回读=%02x %02x %02x %02x %02x %02x %02x %02x（场景 B：让 ui_cn.zip 可打开）\n",
+            note("[shim] key2 seeded @0x3E190C（真机真值 28B，R348）"
+                 "  回读=%02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x\n",
                  (unsigned)p[0], (unsigned)p[1], (unsigned)p[2], (unsigned)p[3],
-                 (unsigned)p[4], (unsigned)p[5], (unsigned)p[6], (unsigned)p[7]);
+                 (unsigned)p[4], (unsigned)p[5], (unsigned)p[6], (unsigned)p[7],
+                 (unsigned)p[8], (unsigned)p[9], (unsigned)p[10], (unsigned)p[11],
+                 (unsigned)p[12], (unsigned)p[13], (unsigned)p[14], (unsigned)p[15]);
         }
     }
 
