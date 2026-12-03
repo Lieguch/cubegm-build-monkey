@@ -1082,9 +1082,24 @@ void cgm_probe_zip(const char *path, void *handle, const void *retaddr)
 {
     if (g_lvl <= CGM_LVL_OFF || g_logfd < 0) return;
     char k[64];
-    hexn(k, key2, 16, 16);
-    cgm_putline("ZIPOPEN", "path=%s hz=%p caller=%p key2[0..15]=%s",
+    /* ★ R356（2026-12-03）：key2 打印从 16B 扩到 28B 全量。
+     *   铁证：真机第 31 轮 trace.log 有 23 条 ZIPOPEN 行（本探针是真机可达），
+     *   但只打 [0..15]；而 key2[16..27]（LFH 签名槽 + 文件名 XOR 密钥）正是
+     *   root.dat（WQW 容器）能否解析的真值来源——这个真机真值从未被抓过。
+     *   shim 的 key2log 通道在真机不可达（启动链 icube.sh 无 LD_PRELOAD），
+     *   故扩此探针是唯一真机可达的抓取通道。 */
+    hexn(k, key2, 28, 28);
+    cgm_putline("ZIPOPEN", "path=%s hz=%p caller=%p key2[0..27]=%s",
                 path ? path : "(null)", handle, retaddr, k);
+}
+
+void cgm_probe_scd(unsigned long uSizeFile, unsigned long uBackRead,
+                   unsigned int uReadSize, unsigned long central_pos,
+                   unsigned long tag)
+{
+    if (g_lvl <= CGM_LVL_OFF || g_logfd < 0) return;
+    cgm_putline("SCD", "tag=%lx uSizeFile=%lu uBackRead=%lu uReadSize=%u central_pos=%lu",
+                tag, uSizeFile, uBackRead, uReadSize, central_pos);
 }
 
 void cgm_probe_cmp(int idx, const char *got, int gotlen,

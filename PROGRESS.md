@@ -15375,3 +15375,43 @@ B. **沙箱抓精确 pc**（零真机依赖）：qemu -g 1234 + gdb 断 SIGSEGV�
 2. diag SUMMARY 的 `werr=N errno=M`——若 N>0 ⇒ 设备写盘仍有失败（R332 修复证伪）；
 3. **用户明确记录**：本次哪些文件复制失败、现象（拷不出/拷出损坏/设备卡死/复制时重启）——
    这是校准"复制环节根因"的唯一真数据，我方台账从未有过。
+
+---
+
+## R356 · 第31轮真机全量分析定案：崩溃=core首帧(复刻范围未修)；shim未加载；4文件=FAT32掉电损坏
+
+### 铁证 1：崩溃仍在 core 首帧（复刻范围内，与29/30轮一致）
+- crash.txt `call chain [00] 005d2370=Core_Load+0x0 [01] 005d0da0=Load_Proc2+0x0`；
+  last events 全是 joystick_input(005cfef8) 反复 ENTER/EXIT；`si_addr=0x00003ffc`。
+- ⇒ 与第29/30轮逐位一致 = core 首帧 NeoClearScreen 的 NeoPalette==NULL 崩溃。
+- **复刻范围内的 core 集成缺陷，QEMU 尚未复现到 core 首帧（被 key2[16..27] 挡在 root.dat）**。
+
+### 铁证 2：shim 未加载（用户质询"无shim_key2.log"成立）
+- crash.txt `/proc/self/maps` 里**没有 guest_shim.so**（逐段核对，只有 driver.so/libemu_fbalpha2012.so/libc…）。
+- 启动链铁证：L:/cubegm/icube.sh 只有 `export LD_LIBRARY_PATH=...; /mnt/sdcard/cubegm/icube &`，
+  **没有 LD_PRELOAD** ⇒ 交付的 guest_shim.so 虽在卡上（945,520B sha24710596），从未被 dl 加载。
+- ⇒ shim_key2.log 不产生是必然。我方不知道真机 LD_PRELOAD 注入点，QEMU 里 -E LD_PRELOAD 与真机启动链不等价。
+
+### 铁证 3：4文件损坏 = FAT32 掉电损坏（联网权威铁证）
+- L:/ 有 FOUND.000(8 CHK)/FOUND.001(3)/FOUND.002(3) 三批 CHK 碎片 = chkdsk 三次恢复坏簇。
+- 4 文件 env.txt(6.9K)/frames.bin(786K)/maps.start.txt(3.2K)/proc.txt(3.3K) 均为 diag 启动早期
+  （level=3）一次性 dump /proc/* （cgm_dump_env/cgm_dump_maps/dump_ring），**写后无 fsync**。
+- 联网铁证（Raspberry Pi WP/CSDN/moltbook）：FAT 写入非原子（数据簇+FAT表+目录项三页），
+  掉电即坏；无 f_sync/fsync ⇒ 损坏窗口=分钟级；这些正是"有大小但 chkdsk 判损坏"的机制。
+- trace.log(7.1MB)/crash.txt(8.3K) 幸存 = 大文件 O_APPEND + R332 64KB 缓冲批写，掉电时已落盘；
+  4 个小文件 = 早期一次性写完即 close 无 fsync，掉电时在 page cache 未刷 ⇒ 坏。
+
+### 铁证 4：真机 key2[0..15] 真值（23 条 ZIPOPEN 全一致）
+- `504b050657515701504b010257515702`（与我 seed 完全一致，R348 已用）。
+- **key2[16..27] 仍未知**：真机 trace 的 ZIPOPEN 探针（cgm_probe_zip）只打 16B。
+
+### 已修（本轮）
+- cgm_diag.c `cgm_probe_zip` 探针 key2 打印 16B→**28B 全量**（真机唯一可达通道：23条ZIPOPEN证明其可达；
+  shim 通道真机不可达）。
+
+### 下一步（一次性，不再反复）
+1. **diag 重编**（cgm_probe_zip 28B 生效）——被 bootlin sysroot 缺失阻塞；InstaBox 10 分钟后可唤醒。
+2. **shim 注入点待真机确认**：用户需告知真机如何启动 rkgame（icube.sh 无 LD_PRELOAD，
+   但 guest_shim.so 已在卡上——是 icube 二进制里 dlopen，还是另有启动脚本？）。
+3. **4 文件损坏根治**：diag 所有一次性 dump 后加 fsync（env/frames/maps/proc）+ 崩溃 handler 里 fsync；
+   与 R355c 待办合并，diag 重编时一次性做。
