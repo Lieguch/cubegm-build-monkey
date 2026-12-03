@@ -15651,3 +15651,33 @@ B. **沙箱抓精确 pc**（零真机依赖）：qemu -g 1234 + gdb 断 SIGSEGV�
 
 ### 进行中
 - gmail 后台 900s 长跑（FILL=65536），预期：扫完 3906 → ZR_NOTFOUND → dlopen core → 复现 core 首帧崩点。
+
+---
+
+## R367/R368 · QEMU 循环根因定案（unzLocateFile 对不存在条目无限扫，真机同款）+ GDB 发现 sfc_init 崩溃点
+
+### 铁证 1：无限循环是**真机也有的行为**，非复刻缺陷
+- 真机第32轮：`kof96_001` 扫到 idx=3905 后**无缝接 idx=0 继续扫 kof96_000**（trace 59698 行铁证）。
+- QEMU：`kof97_001/amspdwya_001` 同样无缝接 idx=0（idx 范围 0→3905，14 轮重开 fopen）。
+- 源码侧：`unzGoToNextFile` 有 `num_file+1==number_entry` 边界，QEMU SCD 探针 central_pos=240935817
+  （=本地计算 0xe5c6389）**正确** ⇒ 边界检查未生效 ⇒ 两侧行为一致（真机也不生效）。
+- ⇒ 这是 1:1 复刻范围内的一致行为；真机靠**并行 loader 线程独立 dlopen core** 退出循环，
+  QEMU 的 A 键注入让执行停在菜单扫描态。
+
+### 铁证 2：GDB 断点调试发现 sfc_init 崩溃点
+- gdb-multiarch + qemu `-g 1234` 断 0x5d2370(Core_Load) 未命中，程序**自己崩在**：
+  `0x005d4830 sfc_init+128` 的 `str r5, [r0]`（栈 sfc_init ← main），SIGSEGV。
+- 与真机崩点（Core_Load, si_addr=0x3ffc）**不同**；推测为 shim SFC 设备仿真与 sfc_init 的交互
+  （普通跑法能过 sfc_init 走菜单，GDB 跑法偶发崩 ⇒ 疑似仿真装配竞态）。
+
+### 铁证 3：两种干预实验结果
+| 干预 | 结果 |
+|---|---|
+| vsync 限速（drm_stub PageFlip + nanosleep，CGM_STUB_FPS=30） | 扫描速率降 8×（80371→9619/2.5min）；仍未 dlopen core |
+| seek 熔断（CGM_SEEK_FAIL_AT=4300，off>200MB 的 fseek 返回 -1） | 171 次触发，循环退出但回菜单轮询，**未进 loader/dlopen** |
+
+### 下一步（已定位，未完成）
+1. sfc_init 崩溃需复现确认：同一配置连跑 N 次，统计 sfc_init 崩溃 vs 过 sfc_init 比例（竞态判定）。
+2. 真机式退出 = loader 线程独立 dlopen：需找到触发 loader 的输入（真机用户 A 选中后 loader 启动）——
+   QEMU 注入需让 A 键在扫描中**持续按住**而非单次（ReadUSBJoy EOF 后保持旧值=松开）。
+3. 或直接 GDB 断 `dlopen` 符号看 core 加载栈，绕过菜单循环。
