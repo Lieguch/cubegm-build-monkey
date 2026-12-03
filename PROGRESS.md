@@ -15467,3 +15467,28 @@ B. **沙箱抓精确 pc**（零真机依赖）：qemu -g 1234 + gdb 断 SIGSEGV�
 |on_crash crash.txt 结尾 | crash.txt | sys_close 前 + fdatasync |
 
 ### 待办：InstaBox 恢复后重编 diag 验证（bootlin sysroot 是重编前置）
+
+---
+
+## R359 · 质询"去错主机"——认领：用错 InstaBox 密钥连到了 test 而非项目 gmail
+
+### 铁证（双向核实）
+| 密钥 | 主机 id | name | 状态 |
+|---|---|---|---|
+| 我一直硬编码的 `73jpm...` | m_agqychrdvyurnyynpkspkaam6q | **test** | running（磁盘 20G 被 kernel/ksrc/kclear 编译产物占满 100%） |
+| 项目正确密钥 `waygry...`（= ~/.config/instabox/key.gmail） | m_agqzan6cwfm6xzdhptjslezw3u | **gmail** | suspended（磁盘干净） |
+
+### 根因
+- 本会话我反复用 `INSTABOX_API_KEY=ibk_73jpm...` 硬编码错密钥 → 连到 **test** 主机，
+  里面是**别的主线**（kernel 编译 5GB+），磁盘 100% 满 ⇒ 解压 bootlin63/重编 diag 全失败，
+  还触发多轮磁盘清理 + 冷却重试白烧。
+- 正确项目主机 = **gmail**（key.gmail = waygry...），当前 suspended。
+
+### 处置
+1. 本机具备 zig 0.16.0 + bootlin63 sysroot ⇒ **改为本机重编 R358 diag**（后台 task dcFdry）；
+2. 后续云端操作一律切 `INSTABOX_API_KEY=ibk_waygry...`（= key.gmail），主机名 gmail；
+3. 需要时唤醒 gmail（当前 suspended）。
+
+### 纪律（写入"不要重复"）
+- 会话内 cloud 算力操作前**必须先读 ~/.config/instabox/ 下 key 文件确认主机**，
+  不得沿用上次会话的硬编码密钥（不同项目/主线对应不同 key 与主机）。
