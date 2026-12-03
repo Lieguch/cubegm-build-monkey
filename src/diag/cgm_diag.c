@@ -409,6 +409,11 @@ static void cgm_dump_env(void)
         if (environ) for (int i = 0; environ[i] && i < 400; i++) { wstr(fd, environ[i]); wstr(fd, "\n"); }
         wstr(fd, "\n");
     }
+    /* ★ R358（2026-12-03）：env.txt 写后必须 fdatasync。
+     *   铁证：第 31 轮 env.txt(6.9K) 是启动早期一次性 dump，写后仅 page cache；
+     *   进程被 icube 看门狗 killall 重拉 + 用户断电 ⇒ FAT 数据簇/目录项未落盘 ⇒ chkdsk 判损坏
+     *   （L:/ 出现 FOUND.000/.001/.002 三批 CHK）。trace.log 幸存恰因 R340 已补 fdatasync。 */
+    sc3(SYS_fdatasync, fd, 0, 0);
     sys_close(fd);
 }
 static void cgm_dump_maps(const char *dst)
@@ -416,6 +421,7 @@ static void cgm_dump_maps(const char *dst)
     int fd = sys_open(dst, 0x0001 | 0x0040 | 0x0200, 0644);
     if (fd < 0) return;
     dump_proc("/proc/self/maps", fd, "");
+    sc3(SYS_fdatasync, fd, 0, 0);   /* R358：maps.start.txt 一次性 dump 后落盘（同 env.txt） */
     sys_close(fd);
 }
 
@@ -853,7 +859,7 @@ static void on_crash(int sig, siginfo_t *si, void *uc_)
          *   frames.bin 0 字节。把脆弱段（解引用 ucontext）挪到最后，是最小代价换取
          *   "下次一定有调用链"。 */
         dump_callchain(fd);
-        if (g_framefd >= 0) { sc3(SYS_lseek, g_framefd, 0, 0); dump_ring(g_framefd); }
+        if (g_framefd >= 0) { sc3(SYS_lseek, g_framefd, 0, 0); dump_ring(g_framefd); sc3(SYS_fdatasync, g_framefd, 0, 0); }
         wstr(fd, "--- /proc/self/maps ---\n");
         { int s = sys_open("/proc/self/maps", 0x0000, 0);
           if (s >= 0) { char t[4096]; long k; while ((k = sc3(SYS_read, s, (long)t, (long)sizeof(t))) > 0) wraw(fd, t, (unsigned)k); sys_close(s); } }
@@ -916,6 +922,7 @@ static void on_crash(int sig, siginfo_t *si, void *uc_)
             }
         }
         wstr(fd, "=== END CRASH ===\n");
+        sc3(SYS_fdatasync, fd, 0, 0);   /* R358：crash.txt 自身落盘（原仅有全局 SYS_sync） */
         sys_close(fd);
     }
     /* R340：先 sync 再死 —— 否则 trace.log/crash.txt 只在 vfat page cache 里，
@@ -1018,7 +1025,7 @@ void cgm_lifecycle(const char *ev, int code)
     /* ★ R332：退出/异常时把缓冲日志强制落盘，避免 64KB 缓冲里的尾部证据丢失 */
     cgm_log_flush();
     sc3(SYS_sync, 0, 0, 0);   /* R340：page cache 也落盘 */
-    if (g_framefd >= 0 && (!ev[0] || ev[0] != 'X')) { sc3(SYS_lseek, g_framefd, 0, 0); dump_ring(g_framefd); }
+    if (g_framefd >= 0 && (!ev[0] || ev[0] != 'X')) { sc3(SYS_lseek, g_framefd, 0, 0); dump_ring(g_framefd); sc3(SYS_fdatasync, g_framefd, 0, 0); }
 }
 
 /* cgm_tick 需要被外面调用（--wrap 的 io 事件里） */

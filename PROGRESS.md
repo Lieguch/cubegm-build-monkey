@@ -15439,3 +15439,31 @@ B. **沙箱抓精确 pc**（零真机依赖）：qemu -g 1234 + gdb 断 SIGSEGV�
 1. diag 重编（cgm_probe_zip 28B 生效，InstaBox 冷却恢复后）；
 2. 拷卡单文件 rkgame → 验收 → trace.log ZIPOPEN 行给 key2[0..27] 28B；
 3. 真值更新 cgm_key2_truth → 沙箱全链 → core 首帧复现。
+
+---
+
+## R358 · 写风暴"日志写坏"根修：4 个一次性 dump 文件补齐 fdatasync（诊断仪侧，非 rkgame 侧）
+
+### 联网铁证（Raspberry Pi 官方 WP / CSDN / moltbook 一致）
+- FAT 写入**非原子**：追加文件 = 数据簇 + FAT 表 + 目录项三页，任一步掉电即不一致；
+  无 f_sync/fsync ⇒ 损坏窗口分钟级；写后 page cache 未刷即断电 ⇒ 「有大小但 chkdsk 判损坏」。
+- L:/ 三批 FOUND.000/.001/.002 CHK 碎片 = chkdsk 二次恢复坏簇的铁证。
+
+### 根因（铁证，源码级）
+- 4 个损坏文件全部是**启动早期一次性 dump 后 `sys_close` 无 fdatasync**：
+  env.txt(6.9K)→cgm_dump_env、maps.start.txt(3.2K)→cgm_dump_maps、frames.bin(786K)→dump_ring。
+  （proc.txt 是旧版名，现无此写入点；曾与 maps 同族一次性 dump。）
+- 它们**不在 R332 写风暴路径**（只写一次），也**没被 R340 的 trace.log fdatasync 覆盖**。
+- trace.log(7.1MB)/crash.txt(8.3K) 幸存 = 恰因 R340 已给 trace.log 补了每 1s fdatasync、
+  崩溃 handler 已 `SYS_sync`。
+
+### 修复（5 处，全部 sc3(SYS_fdatasync,...)，与 R340 同形态）
+| 位置 | 文件 | 动作 |
+|---|---|---|
+|cgm_dump_env 结尾 | env.txt | sys_close 前 + fdatasync |
+|cgm_dump_maps 结尾 | maps.start.txt | + fdatasync |
+|on_crash frames 段 | frames.bin | dump_ring 后 + fdatasync |
+|cgm_lifecycle frames 段 | frames.bin | dump_ring 后 + fdatasync |
+|on_crash crash.txt 结尾 | crash.txt | sys_close 前 + fdatasync |
+
+### 待办：InstaBox 恢复后重编 diag 验证（bootlin sysroot 是重编前置）
