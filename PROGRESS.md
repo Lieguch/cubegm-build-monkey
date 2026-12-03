@@ -15281,3 +15281,18 @@ B. **沙箱抓精确 pc**（零真机依赖）：qemu -g 1234 + gdb 断 SIGSEGV�
 - 用户下次真机验收：替换 /sdcard/cubegm/guest_shim.so → 正常跑一次 → 拷日志 →
   诊断日志直接给出 `key2 现值[0..27]` 28B 真值。
 - 真值到手 → 更新 cgm_key2_truth → 沙箱全链（root.dat→游戏列表→选 kof96）→ 复现 core 首帧。
+
+---
+
+## R355b · 真机操作卡定稿（回应用户质询：文件地址/rkgame 版本要说清）
+
+交付包 `build/_r355_deliver/`（3 个文件，拷卡即用）：
+| 文件 | 大小 | sha256(前16) | 拷到 SD 卡 |
+|---|---|---|---|
+| guest_shim.so | 944,580 | 1911cb7f786d1c8e | /sdcard/cubegm/guest_shim.so（覆盖；原文件改名 .bak 备用） |
+| rkgame（=第 30 轮同款诊断版 rkgame.diag） | — | f8351710da1d1025 | /sdcard/cubegm/rkgame（覆盖） |
+| 部署说明.txt | — | — | （不上卡，给人看） |
+
+- 28B 打印在 **shim 侧**（每次 open zip 的 re-assert 行 + 崩溃现场），**不依赖崩溃、不依赖换 rkgame 版本**；
+  rkgame 用第 30 轮同款诊断版即可（沙箱已实测 28B 行输出）。
+- 红线确认：只覆盖我方诊断仪/shim；原厂文件、root.dat 不动；拔卡即回退。
