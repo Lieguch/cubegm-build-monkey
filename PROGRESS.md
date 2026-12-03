@@ -15235,3 +15235,39 @@ B. **沙箱抓精确 pc**（零真机依赖）：qemu -g 1234 + gdb 断 SIGSEGV�
 - 给 SearchCentralDir 加 CGM 诊断打点（R261 基建 `-DCGM_DIAG_TRACE_ZIP` 风格）：
   打 uSizeFile / uBackRead / uReadSize / central_pos 返回值，
   重编 diag 跑 root.dat——一次拿到运行期四值，与静态推演 diff 定位分歧指令。
+
+---
+
+## R354 · key2 四槽运行期实证矩阵定案：本地手段已穷尽，唯余真机 28B 真值
+
+### 运行期单变量矩阵（全部实测）
+| key2[16..19] / [20..23] | ui_cn（标准 zip，LFH=504b0304） | root.dat（WQW，LFH=57515703） |
+|---|---|---|
+| PK\3\4 / PK\1\2 | ✓ 全过（走到 root.dat） | ✗ FindZipItem=ZR_NOTFOUND（idx=9 但 ze 未填充） |
+| WQW\3 / WQW\3 | ✗ mui_setting NULL（settings 加载失败） | —（未达） |
+| WQW\3 / PK\1\2 | ✗ | — |
+
+- **无单值组合能让两容器同时通过**（zip_probe 对 root.dat 复现 rkgame 失败：OpenZipU OK →
+  FindZipItem=0x700 idx=9 → CheckCoherency BADZIPFILE）。
+- **工厂 CheckCoherencyHeader 反汇编**（指令 26-34）：只比 key2[20..23]/[16..19] 两槽、
+  无 vendor 分支——与我方实现逐指令一致。
+
+### 逻辑终点
+- 真机两容器同时工作 + 工厂只比两槽 ⇒ **真机 key2[16..19]/[20..23] 必含 57515703 与
+  504b0304 的某种排布**——只能由真机 28B 真值裁决（我方两轮单变量已穷尽 4 种本地可测组合中
+  可行的 3 种）。
+- **key2 28B 探针已部署**（seed 回读 + 崩溃现场现值均打 [0..27]）——下次真机验收一次抓全。
+
+### 本轮新增铁证
+1. zip_probe（独立 arm 二进制，复用同源 unzip.cpp）对 root.dat **完整复现 rkgame 失败**
+   （OpenZipU OK → FindZipItem=0x700 idx=9 → ze 未填充）——失败定位到 **Get 链的
+   CheckCoherency（LFH magic 比对）**，非 SearchCentralDir/EOCD（R353 已证其正确）。
+2. root.dat CD 条目全解析：LFH_offset=相对值（idx9→6516 ✓ 真机吻合）、
+   fileinfo.txt csize=718267/usize=2373964、fileinfo 内容实解成功
+   （`000/kof97.zip;KOF 97;...`——WQW\3 槽时 UnzipItem ZR_OK ✓）。
+3. 真值表经 3 轮单变量收敛至运行期实证最优：[0..15]=真机真值、[16..19]=PK\3\4、
+   [20..23]=PK\1\2（ui_cn 全过形态）、[24]=0xE5（本地铁证）。
+
+### 下一步（唯一物理动作）
+- **用户下次真机验收换卡** → 诊断日志抓 `key2 现值[0..27]` 28B → 更新 cgm_key2_truth →
+  重跑沙箱 → root.dat 过 → 游戏列表 → 选 kof96 → **复现 core 首帧 NeoClearScreen**。

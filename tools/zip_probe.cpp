@@ -13,7 +13,14 @@ typedef char TCHAR;
 typedef DWORD ZRESULT;   /* unzip.cpp:typedef DWORD ZRESULT */
 
 /* ---- 工厂镜像符号替身（asm 标签绑到 unzip.cpp 期望的符号名）---- */
-unsigned char key2[28] = {0};   /* unzip.cpp:2901 extern 声明 → 此处定义 */
+unsigned char key2[28] = {
+    0x50,0x4b,0x05,0x06, 0x57,0x51,0x57,0x01,
+    0x50,0x4b,0x01,0x02, 0x57,0x51,0x57,0x02,
+    0x50,0x4b,0x03,0x04, 0x57,0x51,0x57,0x03, 0xE5,0,0,0};   /* R354 四槽对称真值表 */
+
+/* zip_probe 补：unzip.cpp 的 extern 符号定义 */
+ZRESULT lasterrorU = (ZRESULT)0;
+
 static ZRESULT zopenerror_impl __asm__("_ZL10zopenerror") = (ZRESULT)0;
 static unsigned long ucrc32_impl(unsigned long crc, const unsigned char *buf, unsigned int len) __asm__("ucrc32");
 static unsigned long ucrc32_impl(unsigned long crc, const unsigned char *buf, unsigned int len) {
