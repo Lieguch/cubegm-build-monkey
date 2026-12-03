@@ -23,13 +23,17 @@ R355 交付：key2 28B 真值抓取（真机操作卡）
 【验收操作：与第 30 轮完全一致】
   插卡 → 上电 → 菜单选任意一个街机游戏（如 kof96）→ 等待崩溃/重启 → 关机。
 
-【拷回日志：3 个文件 → D:/output/rkgame-1to1/_sdcard_drop/真机验收日志/31/】
+【拷回日志：核心只需 1 个文件（新增，最抗写风暴/崩溃）】
+  /sdcard/cubegm/_diag/shim_key2.log   ★ 优先，O_APPEND 直写 syscall，崩溃安全
+  （每行 = K2B28 + key2 全 28B hex；有它即可闭环，其他日志可选）
+
+  其余照旧（能拷则拷，丢了不影响）：
   /sdcard/cubegm/_diag/trace.log
   /sdcard/cubegm/_diag/crash.txt（若有）
-  /sdcard/cubegm/debug.log（若有）
 
-【我要看的一行（trace.log 里，每次打开 zip 都会打印，怎么跑都丢不了）】
-  [shim] key2 re-assert on open(...) -> 28B[0..27]=XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX
-  （第 30 轮里 28B 只打了前 8B；这一版全量打印，一次抓全 key2[16..27]。）
+【为什么 28B 行不再走 stderr】
+  第 30 轮日志里没有任何 [shim] 行 ⇒ 真机 stderr 不可达（用户质询"写风暴/日志复制"后复核确认）。
+  本版 key2 行**双写**：stderr 照旧 + /sdcard/cubegm/_diag/shim_key2.log（open/write/close 直写 syscall，
+  每次 open zip 一行，运行几秒即落盘，不依赖崩溃、不依赖 trace.log 的 ring 缓冲 flush）。
 
 ================================================================

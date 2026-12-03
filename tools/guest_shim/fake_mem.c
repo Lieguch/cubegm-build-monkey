@@ -301,6 +301,7 @@ static int g_key2_hook, g_key2_hook_logged, g_key2_hits;
 
 /* ★ 本段位于 `note` 的正式定义（更靠后）之前 ⇒ 必须先给前置声明，
  *   否则 zig/cc 报 "call to undeclared function 'note'"（实测就是这个错）。 */
+static void key2log_write(const char *buf, unsigned int n);
 static void note(const char *fmt, ...);
 
 /* ★★ R348（2026-12-03）：key2 真值表 = **单一事实源**（seed 与 re-assert 共用，
@@ -372,9 +373,31 @@ static void key2_hook_try(const char *path)
     g_key2_hits++;
     if (g_key2_hook_logged < 6) {
         volatile unsigned char *p = (volatile unsigned char *)(unsigned long)0x003E190Cu;
-        note("[shim] key2 re-assert on open(%s) -> 回读=%02x %02x %02x %02x %02x %02x %02x %02x\n",
-             path, (unsigned)p[0], (unsigned)p[1], (unsigned)p[2], (unsigned)p[3],
-             (unsigned)p[4], (unsigned)p[5], (unsigned)p[6], (unsigned)p[7]);
+        /* ★ R355：扩到 28B 全量——每次 open zip 即打印，不依赖崩溃；真机抓 [25..27] 唯一通道
+         *   ★ R355c：同时写 _diag/shim_key2.log（真机 stderr 不可达，见 key2log_write 注释） */
+        {
+            char kb[160]; unsigned int kn = 0;
+            const char *h = "0123456789abcdef";
+            static const char hdr[] = "K2B28 ";
+            int qi;
+            for (qi = 0; qi < (int)sizeof(hdr)-1; qi++) kb[kn++] = hdr[qi];
+            for (qi = 0; qi < 28; qi++) {
+                kb[kn++] = h[(p[qi] >> 4) & 15];
+                kb[kn++] = h[p[qi] & 15];
+            }
+            kb[kn++] = '\n';
+            key2log_write(kb, kn);
+            note("[shim] key2 re-assert on open(%s) -> 28B[0..27]="
+                 "%02x%02x%02x%02x %02x%02x%02x%02x %02x%02x%02x%02x %02x%02x%02x%02x"
+                 " %02x%02x%02x%02x %02x%02x%02x%02x %02x%02x%02x%02x\n",
+                 path, (unsigned)p[0], (unsigned)p[1], (unsigned)p[2], (unsigned)p[3],
+                 (unsigned)p[4], (unsigned)p[5], (unsigned)p[6], (unsigned)p[7],
+                 (unsigned)p[8], (unsigned)p[9], (unsigned)p[10], (unsigned)p[11],
+                 (unsigned)p[12], (unsigned)p[13], (unsigned)p[14], (unsigned)p[15],
+                 (unsigned)p[16], (unsigned)p[17], (unsigned)p[18], (unsigned)p[19],
+                 (unsigned)p[20], (unsigned)p[21], (unsigned)p[22], (unsigned)p[23],
+                 (unsigned)p[24], (unsigned)p[25], (unsigned)p[26], (unsigned)p[27]);
+        }
         g_key2_hook_logged++;
     }
 }
@@ -891,6 +914,7 @@ static int           g_key2_seeded;
 
 /* 前置声明（定义在后面的段落里）*/
 static void note(const char *fmt, ...);
+static void key2log_write(const char *buf, unsigned int n);
 static void sfc_seed(void *p, size_t len);
 
 static void sfc_dev_prepare(void)
@@ -2042,6 +2066,20 @@ static void raw_write(const char *p, unsigned int n)
         p += w;
         n -= (unsigned int)w;
     }
+}
+
+/* ★★ R355c：真机 stderr 不可达（第 30 轮日志无任何 [shim] 行）⇒ key2 真值行
+ *   **同时追加写文件** /sdcard/cubegm/_diag/shim_key2.log（O_APPEND 直写 syscall，
+ *   不经 stdio、崩溃安全）。每次 open+write+close：开销 15 次/会话，最抗重启。 */
+static void key2log_write(const char *buf, unsigned int n)
+{
+    /* "/sdcard/cubegm/_diag/shim_key2.log" */
+    static const char path[] = "/sdcard/cubegm/_diag/shim_key2.log";
+    /* ARM EABI：无 open，用 openat(AT_FDCWD=-100)；O_WRONLY|O_CREAT|O_APPEND=0x441 */
+    long fd = syscall(__NR_openat, (long)-100, path, (long)0x441, (long)0666);
+    if (fd < 0) return;
+    syscall(__NR_write, (long)fd, buf, (long)n);
+    syscall(__NR_close, (long)fd);
 }
 
 static void raw_pad(int count, char c)
