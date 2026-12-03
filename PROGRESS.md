@@ -15271,3 +15271,13 @@ B. **沙箱抓精确 pc**（零真机依赖）：qemu -g 1234 + gdb 断 SIGSEGV�
 ### 下一步（唯一物理动作）
 - **用户下次真机验收换卡** → 诊断日志抓 `key2 现值[0..27]` 28B → 更新 cgm_key2_truth →
   重跑沙箱 → root.dat 过 → 游戏列表 → 选 kof96 → **复现 core 首帧 NeoClearScreen**。
+
+---
+
+## R355 · 28B 探针 shim 交付包就绪（唯一物理动作已前置到用户）
+
+- `build/_r355_deliver/guest_shim.so`（944,140 B，sha256 51caa204…，glibc 2.29 钉版，沙箱实测同一二进制）
+  + `部署说明.txt`（拷卡位置 / 验收流程不变 / 我要抓的一行 / 红线确认）。
+- 用户下次真机验收：替换 /sdcard/cubegm/guest_shim.so → 正常跑一次 → 拷日志 →
+  诊断日志直接给出 `key2 现值[0..27]` 28B 真值。
+- 真值到手 → 更新 cgm_key2_truth → 沙箱全链（root.dat→游戏列表→选 kof96）→ 复现 core 首帧。

@@ -1,0 +1,19 @@
+== R355 交付：key2 28B 探针版 guest_shim（sha256 51caa204...，944,140 B）==
+目的：下次真机验收时，诊断日志抓取 key2[0..27] 全 28B 真机真值（root.dat 游戏列表解析的最后缺块）。
+
+== 拷卡（3 个文件，全部进 SD 卡 /sdcard/cubegm/）==
+1. guest_shim.so  → /sdcard/cubegm/guest_shim.so   （替换原 shim，本文件）
+2. rkgame.rebuilt.elf（若卡上仍是旧诊断版则跳过，验收按原流程）→ /sdcard/cubegm/rkgame
+3. root.dat 已在卡上（无需动作）
+
+== 验收操作（与既往验收完全一致，无需新流程）==
+上电 → 菜单任选一游戏运行 → 等待崩溃/重启 → 关机拷日志。
+
+== 我要看的东西（拷回 _sdcard_drop/真机验收日志/31/ 即可）==
+stderr / menu.log / crash.txt 里这一行：
+  [shim] key2 @0x3E190C 现值[0..27] = XXXXXXXX XXXXXXXX XXXXXXXX XXXXXXXX XXXXXXXX XXXXXXXX XXXXXXXX
+（28B 真值 = root.dat 解析的最后一个未知量；真机 ZIPOPEN 探针也会在每次 open zip 时打印 key2[0..15]。）
+
+== 红线确认 ==
+· 只替换 /sdcard/cubegm/guest_shim.so（我方自有诊断仪），原厂 rkgame / driver.so / cores / autorun 一律不动。
+· 若验收中途异常，直接拔卡即回退（原 shim 备份在卡上改名即可恢复）。
