@@ -15515,3 +15515,32 @@ B. **沙箱抓精确 pc**（零真机依赖）：qemu -g 1234 + gdb 断 SIGSEGV�
 - 用户拷 `build/_r358_deliver/rkgame` → SD 卡 /sdcard/cubegm/rkgame（单文件）；
 - 下次验收 trace.log 的 ZIPOPEN 行直接给 key2[0..27] 28B 真值（不再是 16B）；
 - 4 个 dump 文件（env/maps/frames/proc）+ crash.txt 落盘有 fdatasync 兜底，不再因掉电损坏。
+
+---
+
+## R361 · R358 产物在正确主机 gmail 的 QEMU 首跑验证（回应"产物是否 QEMU 测过"）
+
+### 质询答复（诚实）
+- R360 只做了本机 zig 编译 + 符号验证，**未 QEMU 测试**。本轮补上：切正确密钥 waygry 唤醒
+  gmail 主机（R359 定案的 rkgame 项目历史算力环境），QEMU 首跑 R358 产物。
+
+### QEMU 运行铁证（gmail 主机）
+| 项 | 结果 |
+|---|---|
+| 产物确认 | trace.log 首行 `build=Dec 3 2026 18:03:28` = 本机重编的 R358 产物（非旧版） |
+| 诊断仪启动 | VARCHK 自证 PASS、KS 行、BOOT 行全部打印 |
+| env.txt | **13,684 B 完整落盘**（对比真机第 31 轮同名 6,955 B 损坏） |
+| maps.start.txt | **6,110 B 完整落盘** |
+| 崩溃点 | pc=0x005ba618 = mui_do_file_list+0xfc，lr=0x003b24a4（数据段地址） |
+
+### 诚实边界（QEMU 验证的局限，不夸大）
+1. **fdatasync 的掉电保护在 QEMU 无法验证**——QEMU 是干净退出（signal 处理），没有真机的
+   "icube 看门狗 killall+用户掉电"场景；env.txt/maps 完整落盘只能证明"写入路径正常"，
+   不能证明"掉电不坏"（那是需要真机/断电测试才能证实的，项目铁律：实测才下结论）。
+2. **key2 28B 探针（R356）未在 QEMU 触发到**——本次 BOOT 后即崩在 mui_do_file_list（gmail 的
+   /sdcard/000 是 R307-R312 旧布局 + 旧 key2 seed，非当前验收布局），还没走到 OpenZipU 打印
+   ZIPOPEN 的环节。但 key2[0..27] 已字节级确认进产物（R360 铁证）。
+
+### 结论
+- R358 产物**可运行**、诊断仪正常、dump 文件完整落盘——编译/链接/启动三层验证通过。
+- 掉电保护与 key2 探针的"运行时行为"需**真机验收**证实（QEMU 无对应场景）。
