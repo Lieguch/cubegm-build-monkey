@@ -15882,3 +15882,34 @@ QEMU 现实：`Load firmware.upk fail!` 打印后 **exited normally** ⇒ Update
 - R373 commit `31626a98` 已上 CNB master（跨 agent 交接通道可用）。
 - 带 token 的 `cnbpush` remote 已即时移除（安全）。
 - GitHub push 需用户侧更新 token 权限（卡点，非本地可解）。
+
+---
+
+## R374 · GitHub 推送通道根因实测（三条硬证据，非推断）
+
+### 当轮实验矩阵
+| 实验 | 结果 | 含义 |
+|---|---|---|
+| `GET api.github.com/user`（remote URL 内 token `ghp_bApc…`） | **401 Bad credentials** | 旧 token 确实失效（用户提示应验：我用的不是新 token） |
+| `git ls-remote`（走系统代理） | **CONNECT tunnel failed 502** | 代理（127.0.0.1:4663 隧道）对 github.com smart-HTTP 502 |
+| `git -c http.proxy= ls-remote`（绕代理直连） | **Could not connect github.com:443** | 本机直连 github.com 443 不通 |
+| `curl --resolve api.github.com:443:20.205.243.168`（直连） | **200** | api.github.com 真实 IP 直连通（绕代理可行） |
+
+### 凭据盘点（全空）
+- remote URL 内嵌 token：`ghp_bApc…`（401）
+- `~/.git-credentials`：不存在
+- `GH_TOKEN`/`GITHUB_TOKEN` 环境变量：无
+- credential manager（helper `manager`）：无 GitHub 条目（fill 回复"未找到有效登录凭证"）
+- `!cnb git-credential` helper：提示 `cnb login --host github.com`（CNB 域名通道，非 GitHub PAT）
+
+### 可用/不可用通道结论
+| 通道 | 状态 |
+|---|---|
+| CNB HTTPS token push | ✅ **已在用**（master=01444d0a，R373/R373b 已上） |
+| GitHub REST API + `--resolve` 直连 | 通道可达（200），**缺有效 token** |
+| GitHub smart-HTTP（git push） | ❌ 502/直连不通双杀 |
+
+### 待用户输入（关键路径，本地不可解）
+**新 classic PAT（scope=`repo`+`workflow`）**。拿到后即时路径：
+Contents API 逐文件推 或 Git Data API，全部 `--resolve api.github.com:443:20.205.243.168` 直连。
+（用户 MEMORY.md 已实证配方：bash 直调 curl、`cat x.json | curl -d @-`。）
