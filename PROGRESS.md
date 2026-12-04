@@ -15976,3 +15976,25 @@ Contents API 逐文件推 或 Git Data API，全部 `--resolve api.github.com:44
 - autorun 被 spi_driver_init()==0 挡（shim SFC 仿真应答 CRC32=0000 不符原厂）：375c/375d/375e(×3) 均 BOOT 即退；375b 时序偶发可过。
 - gdb `return 1` 受 debug 信息限制失败；内存 patch（`movs r0,#1; bx lr`）执行成功（bp1 命中+patch）但程序后续仍在 firmware.upk 后退出（spi 之外还有拦路点，未定位到 MAIN）。
 - ⇒ QEMU 复现 core 不出帧需先解决 SPI 环境链（`UpdateROM`/`ShareMemCreat` 之后的拦路点），列为 QEMU 侧独立任务。
+
+---
+
+## R376 · 日志体系澄清（用户质询“即 diag 又 rkgame.log 怎么安排的”）+ 安排认领
+
+### 三层日志事实（铁证，非编排）
+| 层 | 文件 | 归属 | 写什么 | 谁消费 |
+|---|---|---|---|---|
+| 1 原厂机制 | `menu.log` | **复刻版保留的原厂功能**（LoadMenuLog/SaveMenuLog，444B） | 光标/收藏/recent 持久化 | behav_capture 主判据 |
+| 2 复刻版业务日志 | `rkgame.log` | **我们 rebuild 自写**（RARCH_LOG；设备日志头 `rkgame v1.7.0 (rebuild)`） | 启动/config/UI/menu 业务语义 | stage_sd_round5.py:93 要求随卡发我 |
+| 3 诊断仪 | `_diag/trace.log`+`crash.txt`+`env.txt`+`maps` | cgm_diag（编进 rkgame.diag） | IO/DL/ring/maps/崩点 | 主证据源 |
+
+原始依据：`tools/behav_capture.sh:14,22`（menu.log 才是真机日志名，rkgame.log 仅兼容兜底——**指采集判据主次**）；`tools/stage_sd_round5.py:93`（rkgame.log = 应用自己的日志，RARCH_LOG 写在那里）。
+
+### 认领（安排失误）
+- 33 轮第一轮“选中→retro_load_game→不出帧”的**业务语义**本应由 rkgame.log 承载，而它**被设备重启 truncate 丢了**（K 盘现存仅两轮后 42 秒）。
+- 前序轮次我把 rkgame.log 定为“兜底”后**没有盯它的健壮性缺口**（重启丢日志）——这是安排失误：应在第一阶段就要求日志 append 或双文件轮转。
+- 所幸“core 不出帧”的定性不依赖它（trace 的 dlopen/retro_/无帧事件链已足够，见 R375）。
+
+### 修正安排（本轮起）
+1. 真机采集清单：`rkgame.log` 与 `_diag/` **同级必采**（已有 stage 脚本要求，本周起执行）。
+2. 复刻侧待办（诊断设施，不触及 1:1 判据）：rkgame.log 写打开模式 `w`→`a`（append，重启不丢）；若写入点在 rebuild 日志模块，随 R364 一起改。
