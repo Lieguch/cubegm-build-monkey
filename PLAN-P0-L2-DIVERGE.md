@@ -176,3 +176,25 @@ progress(2) · xmp3_FDCT32(6) · _mxml_entity_cb · mxmlEntityGetValue · output
 ### 下一步待办
 - 定位 fba core retro_load_game 为何提前 return（未到 246e20）：需 GDB 断 246e20 与各 return 分支，或用真机下轮诊断日志（trace 加 fba core 内 fopen/fread 路径）。
 - 关键嫌疑：retro_game_info.path=fileName（全局 .bss 0x3e1198）传给 fba core 后，core 内部 fopen path 失败或 ROM 数据不足。
+
+---
+
+## 2026-12-04（第九轮）
+### 完成事项
+- 全面排查复刻侧调度/甄别逻辑（逐条对齐工厂，铁证）：
+  - default_core_list Filetype 映射表 100 条 = 工厂零差异。
+  - 所有 *_Load.c 的 game_blob 填充（Snes/TGB/prosystem/stella/NES/GBC/VRT/Pico 传 data/size；FBA/PCSX/Gpsp 传 path+0）与工厂一致。
+  - environment 全 case 返回值与工厂一致（case 9/0x1f 的 "cores"/"saves" 拼接+写回已正确实现）。
+  - core_path 表、dlopen 顺序、retro_is_support 判定、注册链全部对齐。
+- **定位真机 33 轮"不出帧"根因 = 游戏列表加载缺陷**：
+  - 真机 rkgame.log 铁证：`P1-3: TYPE bucket 000 local=0 → no game (empty), stay`。
+  - 原厂数据 fileinfo_decoded.txt 有 8514 个 "000/"（街机）条目，但复刻版判定桶 000 为空。
+
+### 新发现与决策
+- **版本错配发现**：真机跑的是 `rkgame v1.7.0 (rebuild, wqw diag)`，源码在 `D:/output/cnb-rkgame-final/rkgame-rebuild/`，**不在当前 `rkgame-1to1/` 工作区**（后者是 v1.42 基线）。
+- **根因**：v1.7.0 的 `game_list_parse_csv`（game_list.c:138）解析 fileinfo.txt 后，`game_list_dir_index(0,0)` 返回 -1（桶 000 空）。而原数据 20648 行（8514 街机）只解析出 19347 entries，dir 字段匹配失败。
+- **决策**：当前 `rkgame-1to1` 工作区**不含** game_list.c（这是 cnb-rkgame-final 工作区的代码）。修复需在 `cnb-rkgame-final/rkgame-rebuild/` 工作区进行。
+
+### 下一步待办
+- 在 `cnb-rkgame-final/rkgame-rebuild/src/game_list.c` 定位 parse_csv 为何 20648→19347、且 dir 字段 "000" 匹配失败。
+- 嫌疑：字段分隔符 `strtok_r(copy, ";,")` 把游戏名里的逗号当分隔符导致字段错位；或 path 字段含绝对路径前缀。
