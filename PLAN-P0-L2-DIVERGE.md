@@ -109,3 +109,33 @@ progress(2) · xmp3_FDCT32(6) · _mxml_entity_cb · mxmlEntityGetValue · output
 ### 下一步待办
 - QEMU：让 autorun 路径也分配 DAT_003af29c（临时在 autorun/InitScr 补画布分配，或用 gdb 手动 malloc 后 set DAT_003af29c），绕过后再看 DrawFrame 是否被 core 回调。
 - 更优方案：QEMU 改走 main_Menu 路径（清空 autorun），观察菜单进入后游戏的完整链路（与真机一致）。
+
+---
+
+## 2026-12-04（第五轮）
+### 完成事项
+- gdb 手动分配画布 DAT_003af29c + 宽高，promise 回调首次被 core 真正驱动（mame2000 的 osd_display_loading_rom_message → readroms → init_machine → run_game → retro_load_game 完整回溯）。
+- 定位二次崩溃：progress → mui_outputxy_t → stbtt_ScaleForPixelHeight(font)，font 全局(0x3bc41c) 未初始化（autorun 路径跳过 mui_InitFont）。
+
+### 新发现与决策
+- **决策（卡点处理）**：停止 gdb 手动逐全局 set（那是"造假环境"而非复现真机，会陷入无限补全局的绕圈）。正确方向 = QEMU 清空 autorun 走 main_Menu 菜单路径（mui_InitFont + 画布 + 字库自然初始化），与真机进入游戏方式一致。
+- **铁证**：autorun 直进游戏路径缺少 main_Menu 的三大初始化（DAT_003af29c 画布 / font 字体 / mui_InitFont 字库），真机从菜单进入才有这些。1941.zip 在 QEMU 走 mame2000 core（非真机 33 轮的 fba）。
+
+### 下一步待办
+- QEMU 清 autorun 走 main_Menu，观察菜单是否渲染 → 从菜单进入游戏 → DrawFrame 是否被 core 回调（与真机 33 轮对齐）。
+- 真机（用户侧）：拷新诊断版，D/V/A 打点放开覆盖游戏期。
+
+---
+
+## 2026-12-04（第六轮）
+### 完成事项
+- QEMU 菜单路径完全打通：main → main_Menu(0x5cc380) → mui_InitFont(0x5bc3c4,字体加载) → mui_menu(0x5c1088,菜单交互) 完整回溯成立。
+- stdout 铁证：drmstub SetPlane_geom 05000000 02d00000（=1280×720）+ PageFlip 持续翻屏 = 菜单正常渲染，无崩溃。
+
+### 新发现与决策
+- 判定：QEMU 需要在菜单交互态模拟按键选择游戏，才能继续复现"从菜单进游戏→FBA_Load→retro_run→DrawFrame"的完整真机链路。
+- 结论：画布/字体/菜单三大初始化在 main_Menu 路径下全部正常（与真机一致）；之前 autorun 直进崩溃纯粹是跳过了 main_Menu 的环境前置缺失。
+
+### 下一步待办
+- QEMU：在菜单交互态注入按键（A=进入 arcade 类→选游戏→run_game），或直接 gdb 在 mui_menu 返回后 set 选中游戏列表，驱动进入 1941 游戏，断 DrawFrame(0x5d03a0) 判定 core 是否回 video_refresh。
+- 真机（用户侧）：拷新诊断版，D/V/A 打点放开覆盖游戏期。
