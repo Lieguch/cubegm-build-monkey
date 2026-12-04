@@ -409,6 +409,11 @@ static void cgm_dump_env(void)
         if (environ) for (int i = 0; environ[i] && i < 400; i++) { wstr(fd, environ[i]); wstr(fd, "\n"); }
         wstr(fd, "\n");
     }
+    /* ★ R358（2026-12-03）：env.txt 写后必须 fdatasync。
+     *   铁证：第 31 轮 env.txt(6.9K) 是启动早期一次性 dump，写后仅 page cache；
+     *   进程被 icube 看门狗 killall 重拉 + 用户断电 ⇒ FAT 数据簇/目录项未落盘 ⇒ chkdsk 判损坏
+     *   （L:/ 出现 FOUND.000/.001/.002 三批 CHK）。trace.log 幸存恰因 R340 已补 fdatasync。 */
+    sc3(SYS_fdatasync, fd, 0, 0);
     sys_close(fd);
 }
 static void cgm_dump_maps(const char *dst)
@@ -416,6 +421,7 @@ static void cgm_dump_maps(const char *dst)
     int fd = sys_open(dst, 0x0001 | 0x0040 | 0x0200, 0644);
     if (fd < 0) return;
     dump_proc("/proc/self/maps", fd, "");
+    sc3(SYS_fdatasync, fd, 0, 0);   /* R358：maps.start.txt 一次性 dump 后落盘（同 env.txt） */
     sys_close(fd);
 }
 
@@ -853,7 +859,10 @@ static void on_crash(int sig, siginfo_t *si, void *uc_)
          *   frames.bin 0 字节。把脆弱段（解引用 ucontext）挪到最后，是最小代价换取
          *   "下次一定有调用链"。 */
         dump_callchain(fd);
-        if (g_framefd >= 0) { sc3(SYS_lseek, g_framefd, 0, 0); dump_ring(g_framefd); }
+        /* ★ R363（2026-12-03）：取消 frames.bin 崩溃时 dump（用户"取消无用日志"）。
+         *   根因：dump_ring 一次写 786KB 环形 enter/exit，crash handler 里长时间阻塞，
+         *   icube 看门狗 ≤2s killall → 半写 → FAT 目录项/数据簇不一致 → 用户反复报"写坏"。
+         *   内容冗余：调用链 + last events 已由 crash.txt 完整覆盖，frames.bin 无用。 */
         wstr(fd, "--- /proc/self/maps ---\n");
         { int s = sys_open("/proc/self/maps", 0x0000, 0);
           if (s >= 0) { char t[4096]; long k; while ((k = sc3(SYS_read, s, (long)t, (long)sizeof(t))) > 0) wraw(fd, t, (unsigned)k); sys_close(s); } }
@@ -916,6 +925,7 @@ static void on_crash(int sig, siginfo_t *si, void *uc_)
             }
         }
         wstr(fd, "=== END CRASH ===\n");
+        sc3(SYS_fdatasync, fd, 0, 0);   /* R358：crash.txt 自身落盘（原仅有全局 SYS_sync） */
         sys_close(fd);
     }
     /* R340：先 sync 再死 —— 否则 trace.log/crash.txt 只在 vfat page cache 里，
@@ -1018,7 +1028,7 @@ void cgm_lifecycle(const char *ev, int code)
     /* ★ R332：退出/异常时把缓冲日志强制落盘，避免 64KB 缓冲里的尾部证据丢失 */
     cgm_log_flush();
     sc3(SYS_sync, 0, 0, 0);   /* R340：page cache 也落盘 */
-    if (g_framefd >= 0 && (!ev[0] || ev[0] != 'X')) { sc3(SYS_lseek, g_framefd, 0, 0); dump_ring(g_framefd); }
+    /* ★ R363：frames.bin 生命周期 dump 也取消（与崩溃 handler 同理，786KB 写风暴元凶） */
 }
 
 /* cgm_tick 需要被外面调用（--wrap 的 io 事件里） */
@@ -1082,9 +1092,24 @@ void cgm_probe_zip(const char *path, void *handle, const void *retaddr)
 {
     if (g_lvl <= CGM_LVL_OFF || g_logfd < 0) return;
     char k[64];
-    hexn(k, key2, 16, 16);
-    cgm_putline("ZIPOPEN", "path=%s hz=%p caller=%p key2[0..15]=%s",
+    /* ★ R356（2026-12-03）：key2 打印从 16B 扩到 28B 全量。
+     *   铁证：真机第 31 轮 trace.log 有 23 条 ZIPOPEN 行（本探针是真机可达），
+     *   但只打 [0..15]；而 key2[16..27]（LFH 签名槽 + 文件名 XOR 密钥）正是
+     *   root.dat（WQW 容器）能否解析的真值来源——这个真机真值从未被抓过。
+     *   shim 的 key2log 通道在真机不可达（启动链 icube.sh 无 LD_PRELOAD），
+     *   故扩此探针是唯一真机可达的抓取通道。 */
+    hexn(k, key2, 28, 28);
+    cgm_putline("ZIPOPEN", "path=%s hz=%p caller=%p key2[0..27]=%s",
                 path ? path : "(null)", handle, retaddr, k);
+}
+
+void cgm_probe_scd(unsigned long uSizeFile, unsigned long uBackRead,
+                   unsigned int uReadSize, unsigned long central_pos,
+                   unsigned long tag)
+{
+    if (g_lvl <= CGM_LVL_OFF || g_logfd < 0) return;
+    cgm_putline("SCD", "tag=%lx uSizeFile=%lu uBackRead=%lu uReadSize=%u central_pos=%lu",
+                tag, uSizeFile, uBackRead, uReadSize, central_pos);
 }
 
 void cgm_probe_cmp(int idx, const char *got, int gotlen,

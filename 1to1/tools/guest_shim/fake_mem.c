@@ -301,28 +301,35 @@ static int g_key2_hook, g_key2_hook_logged, g_key2_hits;
 
 /* ★ 本段位于 `note` 的正式定义（更靠后）之前 ⇒ 必须先给前置声明，
  *   否则 zig/cc 报 "call to undeclared function 'note'"（实测就是这个错）。 */
+static void key2log_write(const char *buf, unsigned int n);
 static void note(const char *fmt, ...);
+
+/* ★★ R348（2026-12-03）：key2 真值表 = **单一事实源**（seed 与 re-assert 共用，
+ *   消除旧版"两处各写一份、互相覆写"的分叉——真机真值来自第 30 轮 trace.log:87 的
+ *   ZIPOPEN 探针：key2[0..15]=504b050657515701504b010257515702）。
+ *   [16..27]：真机日志无探针记录。按 R170 期已证约束填标准签名
+ *   （[16..19]=PK\3\4 LFH / [20..23]=PK\1\2 CD）——【未实测假设，单变量实验登记】。 */
+static const unsigned char cgm_key2_truth[28] = {
+    0x50, 0x4b, 0x05, 0x06,   /* [0..3]   PK\5\6  EOCD      —— 真机真值 */
+    0x57, 0x51, 0x57, 0x01,   /* [4..7]   WQW\1             —— 真机真值 */
+    0x50, 0x4b, 0x01, 0x02,   /* [8..11]  PK\1\2  中央目录  —— 真机真值 */
+    0x57, 0x51, 0x57, 0x02,   /* [12..15] WQW\2             —— 真机真值 */
+    0x50, 0x4b, 0x03, 0x04,   /* [16..19] PK\3\4  LFH 标准签名 —— 真机真值（第32轮 ZIPOPEN 铁证） */
+    0x57, 0x51, 0x57, 0x03,   /* [20..23] WQW\3 —— ★ 真机真值（第32轮 key2[0..27]=504b0506 57515701
+     *   504b0102 57515702 504b0304 57515703 e5 000000）。
+     *   ★ R354 的"四槽对称"假设被真机证伪：真机是【非对称】——[16..19]=PK\3\4（标准 zip LFH 比对）
+     *   与 [20..23]=WQW\3（WQW 容器 LFH 比对）各管一路，CheckCoherencyGet 里两个槽分别比对。
+     *   此前 [20..23] 一直填 PK\1\2 ⇒ root.dat（LFH=WQW\3）比对失败 ⇒ ZR_NOTFOUND。 */
+    0xE5, 0x00, 0x00, 0x00    /* [24]     WQW 文件名 XOR 密钥 —— 真机真值（第32轮=0xE5，本地铁证同）
+     *   [25..27]=00 0000（真机真值） */
+};
 
 static void key2_assert(void)
 {
-    /* ★ R170 扩到 24B：工场两处 magic 校验都比对 key2 槽位——
-     *   · GCFI CD magic（0x113c4-0x113f0）：key2[12..15]（"PK\1\2"）与 key2[8..11]（"PK\3\4"）；
-     *   · CoherencyHeader LFH magic（0x11a64-0x11a84）：key2[20..23] 与 key2[16..19]
-     *     （同一 GOT 槽 -0x1b4 取 key2 指针，对象偏移 #20 / #16）。
-     *   只注入 16B 时 LFH 校验必然 BADZIPFILE ⇒ unzOpenCurrentFile fail ⇒ find 仍 fail。
-     *   [24..27] 保持 0（key2[0x18]=0x18 偏移=24 ⇒ filename XOR key 恒等）。 */
-    static const unsigned char sig[24] = {
-        'P', 'K', 0x05, 0x06,   /* [0..3]   EOCD 签名（unzlocal_SearchCentralDir 用） */
-        'P', 'K', 0x07, 0x08,   /* [4..7]   EOCD 第二签名 */
-        'P', 'K', 0x03, 0x04,   /* [8..11]  LFH 签名（GCFI magic 第二比较对象） */
-        'P', 'K', 0x01, 0x02,   /* [12..15] CD 签名（GCFI magic 第一比较对象） */
-        'P', 'K', 0x03, 0x04,   /* [16..19] LFH 签名（CoherencyHeader magic 第二比较对象） */
-        'P', 'K', 0x01, 0x02,   /* [20..23] CD 签名（CoherencyHeader magic 第一比较对象） */
-    };
     volatile unsigned char *p = (volatile unsigned char *)(unsigned long)0x003E190Cu;
     int i;
-    for (i = 0; i < 24; i++) {
-        p[i] = sig[i];
+    for (i = 0; i < 28; i++) {
+        p[i] = cgm_key2_truth[i];
     }
 }
 
@@ -362,13 +369,41 @@ static void key2_hook_try(const char *path)
     if (!g_key2_hook || !is_zip_path(path)) {
         return;
     }
+    /* ★ R362（2026-12-03）：删除 R355f 的动态改写——那是基于"四槽对称"错误假设的补救，
+     *   **被第 32 轮真机真值证伪**。真机 key2[0..27] =
+     *   504b0506 57515701 504b0102 57515702 | 504b0304 57515703 | e5 000000
+     *   即 **[16..19]=PK\3\4 恒定、[20..23]=WQW\3 恒定**，不随容器类型动态切换。
+     *   正确做法 = seed 恒写真值表（cgm_key2_truth，R362 已改对 [20..23]=WQW\3），
+     *   这里不再按 path 覆盖任何槽位。 */
     key2_assert();
     g_key2_hits++;
     if (g_key2_hook_logged < 6) {
         volatile unsigned char *p = (volatile unsigned char *)(unsigned long)0x003E190Cu;
-        note("[shim] key2 re-assert on open(%s) -> 回读=%02x %02x %02x %02x %02x %02x %02x %02x\n",
-             path, (unsigned)p[0], (unsigned)p[1], (unsigned)p[2], (unsigned)p[3],
-             (unsigned)p[4], (unsigned)p[5], (unsigned)p[6], (unsigned)p[7]);
+        /* ★ R355：扩到 28B 全量——每次 open zip 即打印，不依赖崩溃；真机抓 [25..27] 唯一通道
+         *   ★ R355c：同时写 _diag/shim_key2.log（真机 stderr 不可达，见 key2log_write 注释） */
+        {
+            char kb[160]; unsigned int kn = 0;
+            const char *h = "0123456789abcdef";
+            static const char hdr[] = "K2B28 ";
+            int qi;
+            for (qi = 0; qi < (int)sizeof(hdr)-1; qi++) kb[kn++] = hdr[qi];
+            for (qi = 0; qi < 28; qi++) {
+                kb[kn++] = h[(p[qi] >> 4) & 15];
+                kb[kn++] = h[p[qi] & 15];
+            }
+            kb[kn++] = '\n';
+            key2log_write(kb, kn);
+            note("[shim] key2 re-assert on open(%s) -> 28B[0..27]="
+                 "%02x%02x%02x%02x %02x%02x%02x%02x %02x%02x%02x%02x %02x%02x%02x%02x"
+                 " %02x%02x%02x%02x %02x%02x%02x%02x %02x%02x%02x%02x\n",
+                 path, (unsigned)p[0], (unsigned)p[1], (unsigned)p[2], (unsigned)p[3],
+                 (unsigned)p[4], (unsigned)p[5], (unsigned)p[6], (unsigned)p[7],
+                 (unsigned)p[8], (unsigned)p[9], (unsigned)p[10], (unsigned)p[11],
+                 (unsigned)p[12], (unsigned)p[13], (unsigned)p[14], (unsigned)p[15],
+                 (unsigned)p[16], (unsigned)p[17], (unsigned)p[18], (unsigned)p[19],
+                 (unsigned)p[20], (unsigned)p[21], (unsigned)p[22], (unsigned)p[23],
+                 (unsigned)p[24], (unsigned)p[25], (unsigned)p[26], (unsigned)p[27]);
+        }
         g_key2_hook_logged++;
     }
 }
@@ -654,12 +689,18 @@ static void shim_resolve_fopen(void)
     }
 }
 
+/* ★ R369b：000.dat 的 FILE*（fopen 记录 → fread 循环熔断识别），及"正在打开 000.dat"标志 */
+static FILE *g_bigfp = NULL;
+static int g_open_big = 0;
+
 static FILE *shim_fopen_impl(const char *path, const char *mode, int is64)
 {
     FILE *(*real_fn)(const char *, const char *);
     FILE *fp;
     int fd;
 
+    /* ★ R369b：记下 000.dat 的 FILE*，供 fread 循环熔断识别目标文件 */
+    if (path && strstr(path, "000.dat")) g_open_big = 1;
     if (g_in_fopen) {                       /* 递归 ⇒ 直接走最底层的 open+fdopen */
         fd = raw_openat(path, mode_to_flags(mode), 0644);
         return (fd < 0) ? NULL : fdopen(fd, mode);
@@ -673,6 +714,7 @@ static FILE *shim_fopen_impl(const char *path, const char *mode, int is64)
         io_trace(is64 ? "fopen64" : "fopen", path, fp ? 0 : -1);
         (void)mode;
         g_in_fopen = 0;
+        if (g_open_big && fp) { g_bigfp = fp; g_open_big = 0; }
         return fp;
     }
     fd = raw_openat(path, mode_to_flags(mode), 0644);
@@ -687,6 +729,7 @@ static FILE *shim_fopen_impl(const char *path, const char *mode, int is64)
     }
     io_trace(is64 ? "fopen64*" : "fopen*", path, fp ? 0 : -1);
     g_in_fopen = 0;
+    if (g_open_big && fp) { g_bigfp = fp; g_open_big = 0; }
     return fp;
 }
 
@@ -762,6 +805,22 @@ static void shim_resolve_fread(void)
 size_t fread(void *buf, size_t size, size_t n, FILE *f)
 {
     size_t r;
+    /* ★ R369b（2026-12-04）：循环熔断 v2.1 —— 只断 **000.dat** 的读（修正 v2 无差别断全部文件的错误）。
+     *   铁证：v2 用 `CGM_FREAD_EOF_AT=50` 全局计数 ⇒ setting.xml/ui_cn 也读不到 ⇒
+     *   程序崩在 diag 起 trace 之前（ZIPNAME=0，EXIT=139）。
+     *   设计：__wrap_fopen 命中 000.dat 时记下 FILE*（g_bigfp）；fread 只对 g_bigfp 计数，
+     *   第 N 次读起返回 0（EOF）⇒ lufread herr=1 ⇒ getLong/Short 非 OK ⇒ 循环退出。
+     *   其它文件（ui_cn/setting.xml/root.dat）不受影响。 */
+    static int eof_at = -1;
+    static unsigned long n_bigread = 0;
+    if (eof_at < 0) {
+        const char *e = getenv("CGM_BIGREAD_EOF_AT");
+        eof_at = (e && *e) ? atoi(e) : 0;
+    }
+    if (eof_at > 0 && g_bigfp != NULL && f == g_bigfp && ++n_bigread >= (unsigned long)eof_at) {
+        note("[shim] R369b bigread-EOF n=%lu (循环熔断)\n", n_bigread);
+        return 0;   /* EOF：0 元素 */
+    }
     if (g_real_fread == NULL) {
         /* 回退：直接 syscall 读（语义近似，正常不触发） */
         r = (size_t)syscall(
@@ -885,6 +944,7 @@ static int           g_key2_seeded;
 
 /* 前置声明（定义在后面的段落里）*/
 static void note(const char *fmt, ...);
+static void key2log_write(const char *buf, unsigned int n);
 static void sfc_seed(void *p, size_t len);
 
 static void sfc_dev_prepare(void)
@@ -1190,14 +1250,18 @@ static void sfc_fault(int sig, siginfo_t *si, void *vctx)
              *   （`JSONDecodeError: Invalid control character`），而 CI 仍报 success
              *   ⇒ **三个场景静默失去判定**。
              *   ⇒ 一律用**可打印的十六进制文本**表达字节值（下面已是纯 ASCII）。 */
-            note("[shim] key2 @0x3E190C 现值[0..15] = %02x %02x %02x %02x %02x %02x %02x %02x"
-                 " %02x %02x %02x %02x %02x %02x %02x %02x"
-                 "（已 seed 期望 = 50 4b 05 06 50 4b 07 08 | 50 4b 03 04 50 4b 01 02；"
-                 "未 seed 时 key2 在 BSS，期望全 0；[16..27] 恒 0 ⇒ key2[0x18] XOR 恒等）\n",
+            /* ★ R350：探针扩到 28B 全量——真机下次验收一次抓全 [25..27] 真值 */
+            note("[shim] key2 @0x3E190C 现值[0..27] = "
+                 "%02x%02x%02x%02x %02x%02x%02x%02x %02x%02x%02x%02x %02x%02x%02x%02x"
+                 " %02x%02x%02x%02x %02x%02x%02x%02x %02x%02x%02x%02x"
+                 "（seed 期望 = 504b0506 57515701 504b0102 57515702 | 504b0304 504b0102 E5 000000）\n",
                  (unsigned)k2p[0], (unsigned)k2p[1], (unsigned)k2p[2], (unsigned)k2p[3],
                  (unsigned)k2p[4], (unsigned)k2p[5], (unsigned)k2p[6], (unsigned)k2p[7],
                  (unsigned)k2p[8], (unsigned)k2p[9], (unsigned)k2p[10], (unsigned)k2p[11],
-                 (unsigned)k2p[12], (unsigned)k2p[13], (unsigned)k2p[14], (unsigned)k2p[15]);
+                 (unsigned)k2p[12], (unsigned)k2p[13], (unsigned)k2p[14], (unsigned)k2p[15],
+                 (unsigned)k2p[16], (unsigned)k2p[17], (unsigned)k2p[18], (unsigned)k2p[19],
+                 (unsigned)k2p[20], (unsigned)k2p[21], (unsigned)k2p[22], (unsigned)k2p[23],
+                 (unsigned)k2p[24], (unsigned)k2p[25], (unsigned)k2p[26], (unsigned)k2p[27]);
         }
         note("[shim] ★ 真崩溃 @0x%08lx 不在设备页 (base=%p) pc=0x%08lx lr=0x%08lx sp=0x%08lx\n",
              addr, (void *)g_sfc_base,
@@ -1555,22 +1619,31 @@ __attribute__((constructor)) static void shim_poison_stack(void)
              *   两个字面量 `PK\x05\x06`（EoCD）与 **`PK\x07\x08`**（spanned）。
              *   本开关上一版写的是 `PK\x06\x06` ⇒ 注入的字节本身就不可能是签名 ⇒
              *   场景 B「注入后行为毫无变化」**是错的注入值造成的假阴性**，不能作为归因依据。 */
-            static const unsigned char sig[16] = {
-                'P', 'K', 0x05, 0x06, 'P', 'K', 0x07, 0x08,
-                'P', 'K', 0x03, 0x04, 'P', 'K', 0x01, 0x02
-            };
+            /* ★★ R348（2026-12-03）：seed 值替换为**真机 ZIPOPEN 探针实录的真值**——
+             *   真机第 30 轮 trace.log:87 等多处：
+             *     `ZIPOPEN ... key2[0..15]=504b050657515701504b010257515702`
+             *   即 [0..3]=PK\5\6(EOCD) [4..7]=WQW\1 [8..11]=PK\1\2(中央目录签名) [12..15]=WQW\2。
+             *   旧 seed（PK\5\6 PK\7\8 PK\3\4 PK\1\2）与真机在 [4..15] 全部不同
+             *   ⇒ 三方（工厂/我方/最新版）在 QEMU 对 ui_cn.zip 逐位同形失败（R347 定案）。
+             *   [16..27]：真机日志无探针记录。按 R170 期已证约束填标准签名
+             *   （[16..19]=PK\3\4 LFH / [20..23]=PK\1\2 CD，CheckCurrentFileCoherencyHeader
+             *   的 uMagic 比对二者任一命中即过）——【未实测假设，单变量实验登记】；
+             *   若 LFH 校验仍失败 ⇒ [16..27] 真值须真机补探针取证。 */
+            /* 复用文件级单一事实源 cgm_key2_truth（R348）——不再本地重写一份 */
             volatile unsigned char *p = (volatile unsigned char *)(unsigned long)0x003E190Cu;
             int i;
-            for (i = 0; i < 16; i++) {
-                p[i] = sig[i];
+            for (i = 0; i < 28; i++) {
+                p[i] = cgm_key2_truth[i];
             }
             g_key2_seeded = 1;
             /* ★ 回读校验：证明"写到了我们以为的地址上"（而不是写到某块无关的可写内存）。
              *   若这里读回的不是 PK 值，说明 0x3E190C 在运行期并非 key2 所在 ⇒ 注入无效。 */
-            note("[shim] key2 seeded @0x3E190C = PK\\x05\\x06 PK\\x07\\x08 PK\\x03\\x04 PK\\x01\\x02"
-                 "  回读=%02x %02x %02x %02x %02x %02x %02x %02x（场景 B：让 ui_cn.zip 可打开）\n",
+            note("[shim] key2 seeded @0x3E190C（真机真值 28B，R348）"
+                 "  回读=%02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x\n",
                  (unsigned)p[0], (unsigned)p[1], (unsigned)p[2], (unsigned)p[3],
-                 (unsigned)p[4], (unsigned)p[5], (unsigned)p[6], (unsigned)p[7]);
+                 (unsigned)p[4], (unsigned)p[5], (unsigned)p[6], (unsigned)p[7],
+                 (unsigned)p[8], (unsigned)p[9], (unsigned)p[10], (unsigned)p[11],
+                 (unsigned)p[12], (unsigned)p[13], (unsigned)p[14], (unsigned)p[15]);
         }
     }
 
@@ -2023,6 +2096,24 @@ static void raw_write(const char *p, unsigned int n)
         p += w;
         n -= (unsigned int)w;
     }
+}
+
+/* ★★ R355c：真机 stderr 不可达（第 30 轮日志无任何 [shim] 行）⇒ key2 真值行
+ *   **同时追加写文件** /sdcard/cubegm/_diag/shim_key2.log（O_APPEND 直写 syscall，
+ *   不经 stdio、崩溃安全）。每次 open+write+close：开销 15 次/会话，最抗重启。 */
+static void key2log_write(const char *buf, unsigned int n)
+{
+    /* "/sdcard/cubegm/_diag/shim_key2.log" */
+    static const char path[] = "/sdcard/cubegm/_diag/shim_key2.log";
+    /* ARM EABI：无 open，用 openat(AT_FDCWD=-100)；O_WRONLY|O_CREAT|O_APPEND=0x441 */
+    long fd = syscall(__NR_openat, (long)-100, path, (long)0x441, (long)0666);
+    if (fd < 0) return;
+    syscall(__NR_write, (long)fd, buf, (long)n);
+    /* ★ R355e：fdatasync——设备崩溃/重启时也保证这行已在介质上
+     *   （R332 只修了 diag 侧写风暴 werr=0；用户报的"复制失败"在 SD→PC 环节，
+     *    设备侧落盘可靠性是另一个未修环节，此处对本文件兜底） */
+    syscall(__NR_fdatasync, (long)fd);
+    syscall(__NR_close, (long)fd);
 }
 
 static void raw_pad(int count, char c)

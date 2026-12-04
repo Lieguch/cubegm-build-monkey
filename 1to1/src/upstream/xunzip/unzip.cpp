@@ -2908,6 +2908,9 @@ extern unsigned char key2[28];
  *   实测（R261 第一次链接）：漏了它 ⇒ ld.lld 报
  *   `undefined symbol: cgm_probe_cmp(int, char const*, int, char const*, int, void const*)`
  *   —— 这是**好事**：符号自检把"探针没进产物"变成了硬失败，而不是设备上静默 0 日志。 */
+extern "C" void cgm_probe_scd(unsigned long uSizeFile, unsigned long uBackRead,
+                              unsigned int uReadSize, unsigned long central_pos,
+                              unsigned long ret);
 extern "C" void cgm_probe_cmp(int idx, const char *got, int gotlen,
                               const char *want, int cmp, const void *retaddr);
 #endif
@@ -2938,6 +2941,9 @@ uLong unzlocal_SearchCentralDir(LUFILE *fin)
  */
 { if (lufseek(fin,0,SEEK_END) != 0) return 0;
   uLong uSizeFile = luftell(fin);
+#ifdef CGM_DIAG_TRACE_ZIP
+  cgm_probe_scd(uSizeFile, 0, 0, 0, 0xAAAA0000);   /* 入口：uSizeFile */
+#endif
   uLong uMaxBack;
   unsigned char *buf = (unsigned char*)zmalloc(0x404);
   if (buf==NULL) return 0;
@@ -2963,6 +2969,9 @@ uLong unzlocal_SearchCentralDir(LUFILE *fin)
       }
       if (found)
       { uLong uPosFound = (uLong)i + (uSizeFile-uBackRead);
+#ifdef CGM_DIAG_TRACE_ZIP
+        cgm_probe_scd(uSizeFile, uBackRead, (unsigned int)uReadSize, uPosFound, 0xBBBB0001);
+#endif
         if (uPosFound!=0) { zfree(buf); return uPosFound; }
       }
     }
