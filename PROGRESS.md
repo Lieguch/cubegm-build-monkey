@@ -16035,3 +16035,20 @@ QEMU 卡 spi_driver_init()==0 环境链，动态观察 DrawFrame 回调不可行
 ### 下一步
 - QEMU 改走 main_Menu 路径（清 autorun）复现真机完整链路，或 autorun 路径补画布分配。
 - 真机：诊断仪打点放开覆盖游戏期（用户侧拷贝新诊断版）。
+
+---
+
+## R383 · DrawFrame 判定实验（决定性）+ core 分发差异闭合
+
+### 铁证
+- 决定性 gdb（跳过 progress 断 DrawFrame）：1941.zip 走 mame2000 core，崩在 retro_load_game（libemu_mame2000.so+0x21fda8，`ldr r6,[r5,#0x18]` r5=0 野指针）。
+- core 分发差异铁证：真机 33 轮 s1945p = neogeo FAIL→capcom FAIL→pgm→fba（retro_run 来自 fba）；QEMU 1941 = mame2000（1941 属 CPS，config.xml libemu_cps2.so）。
+- 真机 ROM = /mnt/sdcard/000/s1945p.zip（散落独立 zip）。
+
+### 判定
+- QEMU 缺 pgm/fba 系 ROM（仅 1941=CPS），无法复现 s1945p 出帧路径。环境 ROM 缺口，非复刻缺陷。
+- DrawFrame 是否被 core 回调，需真机同款 pgm/fba ROM 或真机下轮诊断日志。
+
+### 下一步
+- 用户提供 s1945p.zip（或 pgm/fba 系街机 ROM）→ QEMU 断 DrawFrame。
+- 真机：拷新诊断版，D/V/A 打点放开。

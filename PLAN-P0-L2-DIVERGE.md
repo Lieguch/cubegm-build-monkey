@@ -139,3 +139,19 @@ progress(2) · xmp3_FDCT32(6) · _mxml_entity_cb · mxmlEntityGetValue · output
 ### 下一步待办
 - QEMU：在菜单交互态注入按键（A=进入 arcade 类→选游戏→run_game），或直接 gdb 在 mui_menu 返回后 set 选中游戏列表，驱动进入 1941 游戏，断 DrawFrame(0x5d03a0) 判定 core 是否回 video_refresh。
 - 真机（用户侧）：拷新诊断版，D/V/A 打点放开覆盖游戏期。
+
+---
+
+## 2026-12-04（第七轮）
+### 完成事项
+- 决定性实验（跳过 progress 断 DrawFrame）：QEMU 里 1941.zip 走 mame2000 core，崩在 libemu_mame2000.so 的 retro_load_game（偏移 0x21fda8，指令 e5956018=ldr r6,[r5,#0x18]，r5=0 读野指针）。
+- 铁证闭合 core 分发差异：真机 33 轮 s1945p 走 pgm/fba core（neogeo FAIL→capcom FAIL→pgm→fba，retro_run 来自 fba）；QEMU 1941.zip 走 mame2000 core（1941 属 CPS，config.xml 标记 libemu_cps2.so）。
+- 确认真机 ROM = /mnt/sdcard/000/s1945p.zip（散落独立 zip，trace fopen 65168 铁证）。
+
+### 新发现与决策
+- **判定（卡点处理）**：QEMU 环境缺 pgm/fba 系 ROM（仅 1941.zip=CPS 系），无法复现真机 s1945p 出帧路径。这是环境 ROM 缺口，非复刻缺陷。
+- **结论**：DrawFrame 是否被 core 回调，无法在 QEMU 用 1941 判定（不同 core，且 mame2000 在 QEMU 崩）。必须用真机同款 pgm/fba 系 ROM。
+
+### 下一步待办
+- 需要用户提供 s1945p.zip（或任一 pgm/fba 系街机 ROM 散落 zip）放入 gmail /sdcard/000/，QEMU 才能复现真机 s1945p 出帧路径，断 DrawFrame 判定 core 是否回 video_refresh。
+- 真机（用户侧）：拷新诊断版（D/V/A 打点放开覆盖游戏期），这是最直接的取证路径。
