@@ -16018,3 +16018,20 @@ Contents API 逐文件推 或 Git Data API，全部 `--resolve api.github.com:44
 
 ### 卡点（已在计划中登记）
 QEMU 卡 spi_driver_init()==0 环境链，动态观察 DrawFrame 回调不可行。下一步解锁 SPI 环境链。
+
+---
+
+## R380 · QEMU 街机路径首次打通 + 崩点定位（DAT_003af29c 画布未分配）
+
+### 铁证
+- QEMU autorun=/000/1941.zip → run_game(0x5d2934) → FBA_Load(0x5d1f74) 断点命中，lr=0x5d29f0=run_game 返回处 ⇒ autorun→run_game→FBA_Load 全链复现。
+- 崩点：core 回调 progress(0x5c89e8=progress+0x138)→memset(r0=0xD2000, 0, 0x167f8) SIGSEGV。
+- 根因：progress 用 `DAT_003af29c`（游戏画布）作 memset 基址，但该画布仅 main_Menu.c:57/JoystickTest.c:41 malloc；autorun 路径 InitScr 只分配 scr_buf，不分配 DAT_003af29c ⇒ 画布=0 ⇒ 野地址崩。
+
+### 判定
+- QEMU autorun 崩 = 环境前置缺失（真机从菜单进入，不走 autorun 直进游戏）。非复刻缺陷。
+- 真机 33 轮 this_frame=0 "不出帧" 是独立 L3 问题，需重点继续。
+
+### 下一步
+- QEMU 改走 main_Menu 路径（清 autorun）复现真机完整链路，或 autorun 路径补画布分配。
+- 真机：诊断仪打点放开覆盖游戏期（用户侧拷贝新诊断版）。

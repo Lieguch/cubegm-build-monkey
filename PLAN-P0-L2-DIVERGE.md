@@ -93,3 +93,19 @@ progress(2) · xmp3_FDCT32(6) · _mxml_entity_cb · mxmlEntityGetValue · output
 ### 下一步待办
 - QEMU：autorun 设为 `/000/1941.zip`（或含 /000/ 的路径），走 FBA_Load 复现街机路径，GDB 断 DrawFrame(0x5d03a0) 判定 core 是否回 video_refresh。
 - 真机侧（用户下轮拷新诊断版）：诊断仪 D/V/A 打点上限放开，覆盖游戏期。
+
+---
+
+## 2026-12-04（第四轮）
+### 完成事项
+- QEMU 街机路径**首次打通**：autorun→run_game→FBA_Load(0x5d1f74 命中,lr=run_game返回) 完整调用链复现。
+- 定位 QEMU 崩点：core 回调 progress(0x5c89e8)→memset 写野地址 0xD2000 崩。
+- 铁证闭合崩溃根因：progress 里 `memset(scr_h_size*(scr_v_size-0x30)+DAT_003af29c,...)`，而 DAT_003af29c（游戏画布）只在 main_Menu.c:57/JoystickTest.c:41 malloc(0x1c2000)；autorun 路径的 InitScr 只分配 scr_buf(0x3fc00)，不分配 DAT_003af29c ⇒ autorun 直进游戏时 DAT_003af29c=0 ⇒ memset 写野地址崩。
+
+### 新发现与决策
+- **判定**：QEMU autorun 崩 = 环境前置条件缺失（autorun 直进游戏 vs 真机菜单进入网络），非复刻缺陷。真机从不走 autorun 直进游戏（原厂启动链无此配置）。
+- **关键分层**：真机 33 轮"不出帧"（this_frame=0）是独立 L3 问题，与 QEMU autorun 崩是两条不同路径。
+
+### 下一步待办
+- QEMU：让 autorun 路径也分配 DAT_003af29c（临时在 autorun/InitScr 补画布分配，或用 gdb 手动 malloc 后 set DAT_003af29c），绕过后再看 DrawFrame 是否被 core 回调。
+- 更优方案：QEMU 改走 main_Menu 路径（清空 autorun），观察菜单进入后游戏的完整链路（与真机一致）。
