@@ -15941,3 +15941,38 @@ Contents API 逐文件推 或 Git Data API，全部 `--resolve api.github.com:44
 | GitHub | main | `9bf7383a`（Contents API 推送态） |
 | GitHub | master | `ff2e1212`（旧线，未动） |
 | CNB | master | `dbe2c4b`（git push 线，= 本地 HEAD） |
+
+---
+
+## R375 · 第33轮真机日志全量取证 + 整体问题定性（PauseMenu this_frame=0）
+
+### 33 轮时间线铁证（s1945p，街机 path）
+| ms | 事件 |
+|---|---|
+| 63530-64867 | ZIPNAME s1945p_000/001 扫描（12937 次 / 1.3s，slot 定位正常） |
+| 65366 | dlopen libemu_neogeo FAIL / libemu_capcom FAIL / **libemu_pgm OK / libemu_fba OK** + retro_* 全套 dlsym + access saves/ARCADE/s1945p.scf |
+| 65366→82849 | **17.5s retro_load_game 内部**（进度条来自 core progress_cb，对应用户"30秒ROM加载进度"） |
+| 82849 | dlsym retro_run / SetFrameSkip |
+| 82849→83866 | IOEV K 按键流 113 次（用户按键，声音有反馈） |
+| 83866→108630 | **24.7s 完全静默**（无任何 IOEV D/V/ENTER/EXIT，但 KS 心跳 24 次全程正常） |
+| 108630 | **SIGSEGV si_addr=0x00000000，PauseMenu+0x0 ← blockadaptive+0x0**（用户 select+start） |
+| 110458 | driver.so 二次 dlopen（= 设备重启后第二轮，A/S/D/V 各16次是重启后启动期） |
+
+### 根因链（源码+反汇编铁证）
+1. `DrawFrame.c:36 if (FrameSkip != 0) return;` → **this_frame 不更新**
+2. `Load_Proc2.c:130 FrameSkip = (skipCounter > 0)`，skipCounter 在**帧落后时 ++**（maxSkips=2）
+3. `PauseMenu` blk[0] = this_frame._0_4_（=BSS 初值 0）→ `blockadaptive` `iVar7 = *param_1` → **NULL 解引用**
+4. **工厂反汇编逐指令等价**（golden/factory.rkgame.bin 铁证）：
+   - 工厂 PauseMenu 0x300d8: `ldm r3,{r0-r3}` → `str r0,[sp,#0x20]` → `bl 0x27288` **无 NULL 检查**
+   - 工厂 DrawFrame 0x2b53ac: `subs r6,r0,#0`+`popeq`（NULL 退）/ `cmp r3,#0`+`popne`（FrameSkip 退）/ `str r6,[r3]`~`str r7,[r3,#0xc]`（this_frame 写）——与我们的源码**逐条对应**
+5. ⇒ **非复刻缺陷**：复刻版行为与工厂一致；真机崩 = **core（libemu_fba.so 原厂件，红线不动）不出帧** + **工厂原生脆弱性**（this_frame=0 时 PauseMenu 必崩）的组合。
+
+### 整体问题结论（对“所有街机 core”共性成立）
+- 共性链：`retro_run 后 core 不出帧（无 IOEV D/V）→ this_frame 保持 0 → select+start 暂停菜单 → blockadaptive NULL 解引用 → 重启`。
+- KOF（第32轮）与 1945（第33轮）同一脆弱性，只是前者崩在更早的 Core_Load。
+- **复刻侧若要"比原厂稳"= 显式偏离工厂**（如 PauseMenu 加 this_frame 保护 / 不出帧时不给暂停）——属产品决策，需用户确认；默认 1:1 口径 = 不偏离。
+
+### QEMU 侧状态（环境层障碍，铁证）
+- autorun 被 spi_driver_init()==0 挡（shim SFC 仿真应答 CRC32=0000 不符原厂）：375c/375d/375e(×3) 均 BOOT 即退；375b 时序偶发可过。
+- gdb `return 1` 受 debug 信息限制失败；内存 patch（`movs r0,#1; bx lr`）执行成功（bp1 命中+patch）但程序后续仍在 firmware.upk 后退出（spi 之外还有拦路点，未定位到 MAIN）。
+- ⇒ QEMU 复现 core 不出帧需先解决 SPI 环境链（`UpdateROM`/`ShareMemCreat` 之后的拦路点），列为 QEMU 侧独立任务。
