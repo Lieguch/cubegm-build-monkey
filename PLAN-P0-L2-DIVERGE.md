@@ -198,3 +198,21 @@ progress(2) · xmp3_FDCT32(6) · _mxml_entity_cb · mxmlEntityGetValue · output
 ### 下一步待办
 - 在 `cnb-rkgame-final/rkgame-rebuild/src/game_list.c` 定位 parse_csv 为何 20648→19347、且 dir 字段 "000" 匹配失败。
 - 嫌疑：字段分隔符 `strtok_r(copy, ";,")` 把游戏名里的逗号当分隔符导致字段错位；或 path 字段含绝对路径前缀。
+
+---
+
+## 2026-12-04（第十轮）
+### 完成事项
+- 定位真机 33 轮"不出帧"根因到 v1.7.0 游戏列表加载：
+  - 真机日志铁证：`P1-3: TYPE bucket 000 local=0 → no game (empty), stay`（8 次，用户反复按 A 进街机桶均判空）。
+  - v1.7.0 源码在 `D:/output/cnb-rkgame-final/rkgame-rebuild/`（独立 git 仓库，非当前 rkgame-1to1 工作区）。
+  - 根因链：`game_list_parse_csv`（game_list.c:138）从 20648 行 fileinfo.txt 只解析出 19072 条，且 `game_list_dir_count(0)` 遍历 `entries[i].dir=="000"` 返回 0。
+- 数据核对：本地 `原厂SD卡根目录结构/fileinfo_decoded.txt` = 2373964 字节 = 真机 wqw 解压的 fileinfo.txt 完全一致；8514 条 "000/"（街机）条目存在。
+
+### 新发现与决策
+- **根因方向（未实测，需在 cnb 工作区复现）**：`parse_csv` 的 `strtok_r(copy, ";,")` 双分隔符 + GB2312 中文字段，导致 20648→19072 丢 1576 条；且 `extract_dir` 提取的 `dir` 字段与 `game_list_dir_count` 的 `strcmp(dir,"000")` 匹配失败。
+- **决策**：修复需在 `cnb-rkgame-final/rkgame-rebuild/` 工作区进行（那是 v1.7.0 的权威源码），不在 rkgame-1to1（v1.42 基线）。
+
+### 下一步待办
+- 在 cnb-rkgame-final 工作区：本地用真 fileinfo.txt（2373964B）复现 parse_csv，打印 dir 字段分布，定位 20648→19072 与 dir 匹配失败的精确原因。
+- 修复 parse_csv 后，真机复测 bucket 000 能否列出 8514 街机游戏并进入。
