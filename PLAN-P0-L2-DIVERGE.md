@@ -77,3 +77,19 @@ progress(2) · xmp3_FDCT32(6) · _mxml_entity_cb · mxmlEntityGetValue · output
 - 真机侧：下轮日志需 DrawFrame/dispFlip/joystick_input/environment 的 ENTER/EXIT 补点（现诊断仪打点 `if(dc++<16)` 饱和）。确认 core 是否回调 video_refresh。
 - 方案 A：改诊断仪打点——把 D/V/A 的 `if(c++<16)` 上限提到覆盖游戏期，或改按"游戏态"分区打点。
 - 方案 B（QEMU 解锁）：fake_mem SFC 仿真补 spi_id=0xb 应答，让 spi_driver_init 返回非0，QEMU 进 Load_Proc2 主循环。
+
+---
+
+## 2026-12-04（第三轮）
+### 完成事项
+- 纠正上一轮关键错误：stdout "ROM Size:01000000 CRC32:0000" 证明 spi_driver_init **返回了非0**（不是我说的返回0），375b gdb 证明 run_game 断点命中。
+- 定位 QEMU 真实卡点 = autorun 指向了不存在的文件 `s1945p_000.raw`（CD slot 名，非散落 zip 名）。真机 ROM 组织 = `/sdcard/000/` 目录下散落 zip（trace 铁证 `fopen /mnt/sdcard/000/s1945p.zip`）。
+- 明确完整数据流：run_game → GetFilenameExt → GetCoreIndex → Filetype>0xffff（街机）→ strstr(param_1,"/000/") 命中 → FBA_Load。
+
+### 新发现与决策
+- 决策：QEMU 正确复现 = autorun 指向散落 zip 真实路径。gmail 有 `/sdcard/000/1941.zip`（1941 街机，FBA 系 core），可直接用。
+- cores 清单核实：fba/fbalpha/fbalpha2012/mame2000/pgm 等齐全（neogeo/capcom 缺，但 fba 可加载）。
+
+### 下一步待办
+- QEMU：autorun 设为 `/000/1941.zip`（或含 /000/ 的路径），走 FBA_Load 复现街机路径，GDB 断 DrawFrame(0x5d03a0) 判定 core 是否回 video_refresh。
+- 真机侧（用户下轮拷新诊断版）：诊断仪 D/V/A 打点上限放开，覆盖游戏期。
