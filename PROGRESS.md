@@ -15913,3 +15913,31 @@ QEMU 现实：`Load firmware.upk fail!` 打印后 **exited normally** ⇒ Update
 **新 classic PAT（scope=`repo`+`workflow`）**。拿到后即时路径：
 Contents API 逐文件推 或 Git Data API，全部 `--resolve api.github.com:443:20.205.243.168` 直连。
 （用户 MEMORY.md 已实证配方：bash 直调 curl、`cat x.json | curl -d @-`。）
+
+---
+
+## R374b · GitHub 推送完成（PAT 定位 + 通道恢复后当轮复测→推送→逐字节验证）
+
+### PAT 定位（用户提示检索项目记忆）
+`PROJECT-MEMORY.md:489` 记载：本项目专属 PAT 在 `D:/output/rkgame-1to1/.pat`（2026-11-30 更新，前缀 `github_pat_`，账号 Lieguch，用途=Contents API 推送 + dispatch diag-build）。此前只搜过 `ghp_` 前缀/grep include 模式，漏了隐藏文件 `.pat`——已找到（93 字符）。
+
+### 通道恢复当轮复测
+| 项 | 状态 |
+|---|---|
+| DNS api.github.com | 20.205.243.168（真实 IP，劫贴解除） |
+| 代理 api.github.com | 200 |
+| GET /user | **200 login=Lieguch** |
+| GET repos/Lieguch/cubegm-build-monkey | 200 |
+
+### 推送执行（tools/push_1to1.py，既定工作流）
+- `main`: `ff2e1212` → **`9bf7383a37f1`**（2026-12-04 06:17Z = 14:17 CST）
+- tree：**2052 文件**，truncated=False
+- workflow YAML 5 文件自检通过并推送（PAT 含 workflow scope）
+- blob sha 逐字节比对：`cgm_wrap.c c656f2c38f` ✓ / `cgm_diag.c d10fa61eba` ✓ / `fake_mem.c c415a3300eb5` ✓ / `drm_stub.c 984a1e527db6` ✓（本地算 sha1 blob 格式 == 远端）
+
+### 双托管现状
+| 托管 | ref | commit |
+|---|---|---|
+| GitHub | main | `9bf7383a`（Contents API 推送态） |
+| GitHub | master | `ff2e1212`（旧线，未动） |
+| CNB | master | `dbe2c4b`（git push 线，= 本地 HEAD） |
