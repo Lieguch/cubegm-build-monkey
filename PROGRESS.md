@@ -15712,3 +15712,63 @@ B. **沙箱抓精确 pc**（零真机依赖）：qemu -g 1234 + gdb 断 SIGSEGV�
 ### 下一步
 1. 找 rkgame 内 dlopen libemu 的**调用者**（反汇编 dlopen PLT + xref），GDB 断该地址验证路径可达性。
 2. 真机式触发 = 用户 A 选中游戏（真机 trace：dlopen 前有 kof96_000 命中 + saves/*.scf 尝试）。
+
+---
+
+## R370 · dlopen 调用链全解析（pyelftools+capstone 静态反汇编）——loader 路径入口锁定
+
+### 铁证 1：PLT stub 重建
+- `.rel.plt` 顺序 → ARM PLT 布局（头 32B + 每 stub 16B）：`dlopen stub=0x401f90`、`dlsym=0x401f80`、`dlclose=0x401fb0`
+- 扫全 `.text` 的 `bl imm24` 找调用点。
+
+### 铁证 2：`__wrap_dlopen`（诊断仪 wrap 层）的**业务层调用者**（4 处）
+| 调用者 | 含义 |
+|---|---|
+| `InitDisplay+0x44` | 显示初始化时 dlopen |
+| `Load_Proc1+0x78` | proc1 加载 |
+| `FBA_Load+0x178` | FBA core 加载 |
+| **`Core_Load+0x100`** | ← **`dlopen(acStack_120, 2)`**（`"%s/cores/%s"` core 路径）|
+
+### 铁证 3：Core_Load 源码（`FUN_002b6f58_Core_Load.c`）
+```c
+sprintf(acStack_120,"%s/cores/%s", work_path, param_2);
+handle_emurun = dlopen(acStack_120, 2);          // ← 0x5d2470
+if (handle_emurun == 0) { RARCH_LOG("open %s fail"); return 0; }
+_retro_is_support = dlsym(handle_emurun, "retro_is_support");   // +0x120
+```
+- `__wrap_dlsym` 32 个调用者覆盖全部 core（FBA/Snes/NES/GBC/PCSX/Gpsp/Pico/VRT/prosystem/stella/TGB）+ savestate 契约（retro_save_state/retro_load_state/cgm_sram_bind）。
+
+### 进行中
+- GDB 断 0x5d2470（Core_Load+0x100）跑 400s：验证 QEMU 是否到达 core load 路径、`x/s r0` 拿 core 路径参数。
+
+---
+
+## R370（续）· GDB 全线程栈：QEMU 卡在菜单循环，未进 loader
+
+### 铁证 1：400s 存活栈（主线程）
+```
+#2 mui_WaitNMI+0xb8 → #3 mui_menu+0xa20 → #4 main_Menu → #5 main
+```
+SIGTERM（timeout）时主线程在 **usleep 循环**（mui_WaitNMI）⇒ QEMU 停在菜单等 NMI，Core_Load/loader 未进入。
+
+### 铁证 2：缩略图线程启动瞬间的全线程栈（5 线程）
+| 线程 | 栈 | 状态 |
+|---|---|---|
+| Thread 1（主） | `inflate_fast → inflate_blocks` | 解压中（ui_cn/fileinfo） |
+| Thread 2 | `mui_DisplayThumbnailThread` | 刚启动（断点命中）|
+| Thread 3 | `driver.so: ScaleDisplayThread → pthread_cond_wait` | 等缩放线程条件量 |
+| Thread 4 | `XintiaoThread → usleep` | 心跳 |
+| Thread 5 | `mui_SoundplayThread → usleep` | 音频 |
+
+### 铁证 3：dlopen 调用链（R370 主成果）
+- PLT stub 重建（头 32B + 16B/stub）：dlopen stub=0x401f90 / dlsym=0x401f80 / dlclose=0x401fb0
+- `__wrap_dlopen` 业务调用者 4 处：**`Core_Load+0x100`**（= `dlopen("%s/cores/%s", work_path, param_2)`）、InitDisplay+0x44、Load_Proc1+0x78、FBA_Load+0x178
+- GDB 断 0x5d2470（Core_Load+0x100）400s **未命中** ⇒ loader 路径未达。
+
+### 结论
+QEMU 与真机的差异 = **loader 触发条件**：真机 10104ms dlopen libemu（无人按键、菜单状态），QEMU 400s 无。
+候选触发源（未验证）：`InitDisplay+0x44`（显示初始化期 dlopen，早于菜单）或缩略图线程取首帧。
+
+### 下一步
+1. 断 `fopen@plt(0x401cf0)` + `ignore N`：抓**扫描期**缩略图线程栈。
+2. 或断 `InitDisplay`（找其入口）验证"显示初始化 dlopen"是否即真机那次。
