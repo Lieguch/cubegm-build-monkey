@@ -59,3 +59,21 @@ progress(2) · xmp3_FDCT32(6) · _mxml_entity_cb · mxmlEntityGetValue · output
 
 ## 下一步待办
 解锁 QEMU 动态观察：先解决 SPI 环境链（shim SFC 仿真应答值不符原厂），使 QEMU 能进入 Load_Proc2 主循环，再 GDB 断 DrawFrame 判定其是否被 core 回调。
+
+---
+
+## 2026-12-04（第二轮）
+### 完成事项
+- 联网核实 libretro 官方协议（docs.rs / git.libretro.com）：video_refresh 必须每帧在 retro_run 内调用一次；SET_PIXEL_FORMAT(=10)/SET_GEOMETRY(=37)/GET_SYSTEM_AV_INFO 环境回调语义。
+- 反汇编工厂 environment(0x2b4f98)+Load_Proc1(0x2b5a4c)+Load_Proc2(0x2b5c08) 逐指令对照。确认 case 0/1/9/0xf/0x1b/0x1f/0x25 全部与我方源码一致（含 0x25 写 param_2[8..9]=0,0x40e58880=44100Hz）。
+- 铁证：crash.txt maps 显示 core libemu_fba.so 已加载（b326a000...）且 /dev/dri/card0 已 mmap；崩溃链路 = PauseMenu→blockadaptive（this_frame=0）。
+- 确认 QEMU 卡点根因：shim SFC 仿真应答值(全0)导致 spi_driver_init 走 0 返回分支 ⇒ main 正常 DeinitDisplay 退出，游戏路径不可达。
+
+### 新发现与决策
+- **决策（卡点处理）**：停止在 QEMU SPI 环境链打转（连续多轮无实质进展）。QEMU 的 SFC 应答是"测试环境"问题，不是复刻缺陷；真机已有完整证据。
+- **根因分层确认**：真机"不出帧"铁证 = this_frame=0（PauseMenu崩），且 core 已 dlopen 成功。唯一待定 = core 为何未回 video_refresh（DrawFrame 未被调 vs 传 NULL）。此判定需要真机下一轮日志的 ENTER/EXIT 补点，或解锁 QEMU。
+
+### 下一步待办
+- 真机侧：下轮日志需 DrawFrame/dispFlip/joystick_input/environment 的 ENTER/EXIT 补点（现诊断仪打点 `if(dc++<16)` 饱和）。确认 core 是否回调 video_refresh。
+- 方案 A：改诊断仪打点——把 D/V/A 的 `if(c++<16)` 上限提到覆盖游戏期，或改按"游戏态"分区打点。
+- 方案 B（QEMU 解锁）：fake_mem SFC 仿真补 spi_id=0xb 应答，让 spi_driver_init 返回非0，QEMU 进 Load_Proc2 主循环。
