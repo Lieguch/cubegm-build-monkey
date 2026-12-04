@@ -15801,3 +15801,40 @@ QEMU 与真机的差异 = **loader 触发条件**：真机 10104ms dlopen libemu
 ### 下一步
 QEMU 侧补"选中游戏"路径：真机输入序列=菜单浏览+L/R 翻页+A 确认（或 autorun 直达）。
 autorun 上次失败于 DRM 桩（`open drm!` 后 exit 0）—— 重试 autorun + vsync 限速 + read-EOF 熔断组合。
+
+---
+
+## R372 · autorun 路径铁证：被 firmware.upk 阻断（沙箱缺文件）——复现门槛定位
+
+### 铁证 1：完整调用链（静态反汇编，全 10 处映射）
+```
+main → main_Menu → mui_menu → filelist_run_game → run_game → Core_Load(+0x100=dlopen core)
+                                        ↘ mui_run_game → run_game → Core_Load
+main → autorun(+0x48) → run_game          ← 直达路径（setting.xml autorun）
+```
+- `Core_Load` ← 10 处（run_game 8 处 + filelist_run_game+0x234 + mui_run_game+0x664）
+- `Load_Proc1/2` ← 12 处（各 core loader）
+
+### 铁证 2：autorun 触发条件（`FUN_002b7a28_autorun.c` 源码）
+```c
+if (*param_2 != '\0') return;   // driver 非空 = 拒绝 autorun
+run_game(param_1);
+```
+⇒ setting.xml `driver=""` 是必要条件（上次实验 driver="fbalpha2012" 被拒）。
+
+### 铁证 3：main 分支（`FUN_00009b58_main.c`）
+```
+spi_driver_init()==0 → sfc_uninit() → **跳过 autorun，直接 Deinit 退出**
+else → UpdateROM("update/firmware.upk") → autorun/main_Menu
+```
+QEMU 现实：`Load firmware.upk fail!` 打印后 **exited normally** ⇒ UpdateROM 失败分支
+在 autorun 之前退出（driver.so 闭源内部，不可改/不动）。⇒ **沙箱缺 update/firmware.upk 是阻断点**。
+
+### 铁证 4：GDB 手动注入尝试（bp run_game）
+- bp1 命中但 `set {char[16]} 0x62b000 = "..."` 被 shell 层转义破坏 ⇒ 注入未生效。
+- 工具层问题（非分析问题），下轮用**文件方式**传 gdb 命令（规避 printf 转义）。
+
+### 下一步（已定位）
+1. gdb 命令改文件方式（`-x /tmp/cmds.gdb`），避免 shell 转义。
+2. 或提供 `update/firmware.upk`（真机 L 盘确认无此目录 ⇒ 需构造或找 ROM 包）。
+3. 或 GDB 直接断 `filelist_run_game+0x234 → Core_Load` 绕过菜单。
