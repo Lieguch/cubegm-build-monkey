@@ -15838,3 +15838,47 @@ QEMU 现实：`Load firmware.upk fail!` 打印后 **exited normally** ⇒ Update
 1. gdb 命令改文件方式（`-x /tmp/cmds.gdb`），避免 shell 转义。
 2. 或提供 `update/firmware.upk`（真机 L 盘确认无此目录 ⇒ 需构造或找 ROM 包）。
 3. 或 GDB 直接断 `filelist_run_game+0x234 → Core_Load` 绕过菜单。
+
+---
+
+## R373 · R363 进发布链（第33轮真机验收待跑）
+
+### 交付物
+| 位置 | 文件 | sha256 |
+|---|---|---|
+| `build/rkgame.diag_r363` | 源产物 | `dcb905ea55337193…` |
+| `_sdcard_drop/latest_diag/rkgame.diag` | **发布链（用户拷此文件到设备）** | 同上 |
+| `_sdcard_drop/cubegm/rkgame` | SD 镜像 | 同上 |
+| `_sdcard_drop/latest_diag/rkgame.diag.bak_32` | 第32轮回退点（R358, `8f0fbba3`） | — |
+
+### R363 相对 R358 的变更（diff 4 文件 +28/-10 行）
+1. `tools/guest_shim/fake_mem.c`：key2 真值表 `[20..23]` 改 `WQW\3`（第32轮真机 28B 铁证）+ 删 R355f 错误动态改写
+2. `src/diag/cgm_diag.c`：取消 frames.bin 两处 dump_ring（786KB 写风暴元凶）
+3. `src/diag/cgm_wrap.c`：proc.txt 补 fflush+fileno+fsync（第32轮仍损坏的根修）
+4. `src/diag/cgm_wrap.c`：fileno/fsync 声明（extern libc 原名，非 __real_）
+
+### 第33轮验收判据（用户拷卡后）
+- [ ] `_diag` 目录**无 frames.bin**（取消后文件不生成）
+- [ ] `proc.txt` 完整可读（不提示损坏）
+- [ ] `trace.log` 含 `ZIPOPEN key2[0..27]=…57515703…`（R369 起新增 28B 补丁在 R358 已带，本轮确认 WQW\3 生效）
+- [ ] crash.txt 崩点仍 `Core_Load+0x0 ← Load_Proc2`（预期不变，等复现根修）
+
+---
+
+## R373b · 推送通道当轮实测（复测打破记忆假设）
+
+| 通道 | 实测结果 |
+|---|---|
+| `github.com` (curl) | **000 不通** |
+| `api.github.com` (curl) | 200 通 |
+| `git ls-remote github` | 通（fetch OK） |
+| **`git push github`** | **失败**：`correct access rights`（remote URL 内 token 无效/权限不足） |
+| `cnb.cool` (curl) | 200 通 |
+| `cnb status` | ✅ 已登录（token 有效至 2026-12-04 16:20） |
+| **CNB HTTPS token push** | **成功**：`refs/heads/master = 31626a98`（=本地 HEAD） |
+| CNB 默认分支 | `main`（c1270a47，历史遗留），我们的线在 `master` |
+
+### 交接状态
+- R373 commit `31626a98` 已上 CNB master（跨 agent 交接通道可用）。
+- 带 token 的 `cnbpush` remote 已即时移除（安全）。
+- GitHub push 需用户侧更新 token 权限（卡点，非本地可解）。
