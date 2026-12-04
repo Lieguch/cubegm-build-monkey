@@ -155,3 +155,24 @@ progress(2) · xmp3_FDCT32(6) · _mxml_entity_cb · mxmlEntityGetValue · output
 ### 下一步待办
 - 需要用户提供 s1945p.zip（或任一 pgm/fba 系街机 ROM 散落 zip）放入 gmail /sdcard/000/，QEMU 才能复现真机 s1945p 出帧路径，断 DrawFrame 判定 core 是否回 video_refresh。
 - 真机（用户侧）：拷新诊断版（D/V/A 打点放开覆盖游戏期），这是最直接的取证路径。
+
+---
+
+## 2026-12-04（第八轮）
+### 完成事项
+- 纠正方向：不再按"某个 ROM"调试，回到"调度/甄别逻辑"逐条取证。
+- 逐条验证复刻侧调度链全部正确（铁证）：
+  - core_path 表：10 项字符串（neogeo/capcom/pgm/fba/cps2/extend/fbalpha/fbalpha2012/mame2000/空）与工厂逐字节一致（.fimg_rodata）。
+  - FBA_Load dlopen 顺序 + retro_is_support 判定 + Load_Proc1 注册链 + game_blob 填充，工厂反汇编逐一对应。
+  - retro_set_video_refresh 正确存 DrawFrame 回调（fba.so 2426dc str r0,[r3,#1140]）。
+- 反汇编 fba core retro_run（0x242730）锁定"不出帧"根因：
+  2428d0 ldr r0,[ip,#1112](帧缓冲指针) → cmp 0 → beq 跳过 video_refresh。
+  帧缓冲指针由 retro_load_game 的 246e20 str r3,[r6,#1112]（malloc 后）写入。
+
+### 新发现与决策
+- **根因分层**：复刻侧调度/甄别**无缺陷**（逐条对齐工厂）；"不出帧"= fba core（原厂件）retro_load_game 未走到帧缓冲 malloc（246e20），帧缓冲指针保持 NULL ⇒ retro_run 跳过 DrawFrame。
+- 真机 33 轮铁证：retro_load_game 后 24.7s 无帧 = 帧缓冲 NULL 的必然结果。
+
+### 下一步待办
+- 定位 fba core retro_load_game 为何提前 return（未到 246e20）：需 GDB 断 246e20 与各 return 分支，或用真机下轮诊断日志（trace 加 fba core 内 fopen/fread 路径）。
+- 关键嫌疑：retro_game_info.path=fileName（全局 .bss 0x3e1198）传给 fba core 后，core 内部 fopen path 失败或 ROM 数据不足。
