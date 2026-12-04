@@ -15772,3 +15772,32 @@ QEMU 与真机的差异 = **loader 触发条件**：真机 10104ms dlopen libemu
 ### 下一步
 1. 断 `fopen@plt(0x401cf0)` + `ignore N`：抓**扫描期**缩略图线程栈。
 2. 或断 `InitDisplay`（找其入口）验证"显示初始化 dlopen"是否即真机那次。
+
+---
+
+## R371 · 真机崩点铁证收敛：libemu 已加载 + si_addr=0x3ffc=NULL 成员访问
+
+### 铁证 1：真机第32轮 crash.txt maps（截图级证据）
+| 区域 | 归属 | 事实 |
+|---|---|---|
+| `b1b99000-b24df000` (3段) | **libemu_fbalpha2012.so** | **core 已 dlopen 成功** |
+| `b5393000-b5397000 rwxs` | `/dev/mem`（offset 0x20084000）| SFC 仿真页已在真机映射 |
+| `00009000-003ad000 r-xp` | rkgame 主段 | **0x3ffc < 0x9000 = 未映射** |
+
+### 铁证 2：si_addr=0x3ffc 定性
+- 第一段起于 0x9000 ⇒ **0x3ffc 在任何映射之前** ⇒ 等价 `((T*)NULL)->field@0x3ffc`
+- 0x3ffc=16374 > 4095（ARM imm12 上限）⇒ 非单指令 [r,#imm] ⇒ **基址寄存器为 NULL + 大偏移结构体数组访问**
+- 崩点 ring：`Core_Load+0x0 ← Load_Proc2+0x0`，且 `ENTER/EXIT 005cfef8(joystick_input)` 与 `005b3e0c(XintiaoThread)` 反复在事件窗内
+
+### 铁证 3：Core_Load 入口指令流（0x5d2370 起）
+- 首 bl = `__cyg_profile_func_enter`（0x61a38c，诊断仪 hook，两侧一致）
+- 随后 5 组 `ldr r2,[pc,#..]; ldr r2,[pc,r2]; str r1,[r2]` = 写 `n_input_width/height/visible_w/h/screen_w` 全局（经 GOT indirection）
+- `dlopen(path,2)` 在 +0x100（R370 已锁），成功后才 dlsym retro_*
+
+### 结论
+- 真机崩溃发生在 **core dlopen 成功之后**（maps 铁证）、`Load_Proc2→Core_Load` 路径中，NULL+0x3ffc 成员访问。
+- QEMU 未复现原因 = **未走到 Core_Load**（用户选中游戏动作缺失；QEMU 停在菜单 mui_WaitNMI 循环）。
+
+### 下一步
+QEMU 侧补"选中游戏"路径：真机输入序列=菜单浏览+L/R 翻页+A 确认（或 autorun 直达）。
+autorun 上次失败于 DRM 桩（`open drm!` 后 exit 0）—— 重试 autorun + vsync 限速 + read-EOF 熔断组合。
