@@ -15681,3 +15681,34 @@ B. **沙箱抓精确 pc**（零真机依赖）：qemu -g 1234 + gdb 断 SIGSEGV�
 2. 真机式退出 = loader 线程独立 dlopen：需找到触发 loader 的输入（真机用户 A 选中后 loader 启动）——
    QEMU 注入需让 A 键在扫描中**持续按住**而非单次（ReadUSBJoy EOF 后保持旧值=松开）。
 3. 或直接 GDB 断 `dlopen` 符号看 core 加载栈，绕过菜单循环。
+
+---
+
+## R369 · 循环熔断 v2.1 有效（ZIPNAME 75720→73）+ 三条铁证
+
+### 铁证 1：连跑 6 次（无 GDB，同配置）
+| run | rc | signal | zipname | dlopen |
+|---|---|---|---|---|
+| 1-6 全部 | 124（timeout） | **15（SIGTERM 自杀，非崩溃）** | 2177~2471 | driver.so |
+⇒ **上一轮 GDB 崩 sfc_init 是环境产物**（GDB 拦 SIGSEGV 使 shim 的 PROT_NONE 处理器应答失效），
+   普通跑法 6/6 稳定通过 sfc_init。认领更正。
+
+### 铁证 2：R368 fseek 熔断无效的根因（源码级）
+`lufseek()` 丢弃 fseek 返回值（`if(whence==SEEK_SET) fseek(...)` 后**无条件 return 0**）
+⇒ GCFII 的 `if(lufseek(...)!=0) err=UNZ_ERRNO` 永不触发 ⇒ 熔断 43 次仍扫 7.5 万次。
+该实现是 minizip 原版（工厂同款，非复刻缺陷）。
+
+### 铁证 3：R369b fread EOF 熔断有效
+- 只断 000.dat（fopen 记 FILE* `g_bigfp`，fread 只对该 fp 计数，`CGM_BIGREAD_EOF_AT=4000`）。
+- 触发 1223 次，ZIPNAME **75720 → 73**（循环退出）。
+- 但只 dlopen driver.so，**retro_*=0** ⇒ 退出循环 ≠ 进 core 加载。真机 dlopen libemu
+  是 loader/用户选中路径，与缩略图循环无关（此前判断方向错误，认领）。
+
+### GDB 环境事实
+- gdb-multiarch + qemu `-g` 可用（断点/符号加载正常）。
+- 必须 `handle SIGSEGV nostop noprint pass`（否则 shim 的 sfc_fault 应答失效 → 假崩溃）。
+- qemu gdbstub 协议警告（vMustReplyEmpty timeout）可忽略。
+
+### 下一步
+1. 找 rkgame 内 dlopen libemu 的**调用者**（反汇编 dlopen PLT + xref），GDB 断该地址验证路径可达性。
+2. 真机式触发 = 用户 A 选中游戏（真机 trace：dlopen 前有 kof96_000 命中 + saves/*.scf 尝试）。
