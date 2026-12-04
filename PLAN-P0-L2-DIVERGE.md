@@ -216,3 +216,20 @@ progress(2) · xmp3_FDCT32(6) · _mxml_entity_cb · mxmlEntityGetValue · output
 ### 下一步待办
 - 在 cnb-rkgame-final 工作区：本地用真 fileinfo.txt（2373964B）复现 parse_csv，打印 dir 字段分布，定位 20648→19072 与 dir 匹配失败的精确原因。
 - 修复 parse_csv 后，真机复测 bucket 000 能否列出 8514 街机游戏并进入。
+
+---
+
+## 2026-12-04（第十一轮·收口）
+### 完成事项
+- 本地用真 fileinfo_decoded.txt（2373964B）完全复现 parse_csv 逻辑：得 **20648 条、dir=000 有 8514**，逻辑本身正确。
+- 关键矛盾锁定：本地"decoded"版与真机 wqw 解压出的"原始" fileinfo.txt **内容可能不同**（字节数相同但编码/分隔符不同），导致真机 19072 条 + dir 匹配失败。
+- 确认 cubegm/fileinfo 是 49B stub，真列表在 root.dat（WQW 容器，WQW\x01/\x02 条目结构）。
+
+### 新发现与决策
+- **根因定位（最终）**：v1.7.0 的 `game_list_parse_csv` 从 root.dat 解压的 fileinfo.txt 解析出 19072 条（非 20648），且 `dir` 字段匹配 "000" 失败 → `game_list_dir_count(0)=0` → TYPE 页街机桶判空 → 用户无法进入任何街机游戏 → "不出帧"。
+- **决策（卡点处理）**：当前 rkgame-1to1（v1.42）与真机 v1.7.0（cnb-rkgame-final）**版本错配**。修复必须在 cnb-rkgame-final 工作区进行。本轮停止在 rkgame-1to1 侧的单点深挖。
+
+### 下一步待办（移交 cnb-rkgame-final 工作区）
+1. 在 `D:/output/cnb-rkgame-final/rkgame-rebuild/` 用真 root.dat 复现 wqw_extract + parse_csv，打印 dir 分布，确认 20648→19072 的精确丢行点。
+2. 修复 parse_csv（嫌疑：WQW 解压出的 fileinfo.txt 编码/分隔符与 decoded 版不同，或 strtok_r 双分隔符 `;,` 对原始 GB2312 字节误分割）。
+3. 修复后真机复测：TYPE 页 bucket 000 应列出 8514 街机游戏并可进入。
