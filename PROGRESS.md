@@ -15998,3 +15998,23 @@ Contents API 逐文件推 或 Git Data API，全部 `--resolve api.github.com:44
 ### 修正安排（本轮起）
 1. 真机采集清单：`rkgame.log` 与 `_diag/` **同级必采**（已有 stage 脚本要求，本周起执行）。
 2. 复刻侧待办（诊断设施，不触及 1:1 判据）：rkgame.log 写打开模式 `w`→`a`（append，重启不丢）；若写入点在 rebuild 日志模块，随 R364 一起改。
+
+---
+
+## R377 · 计划建立 + 根因链收敛（纠正两处上一轮错误）
+
+### 计划
+- 名称/路径：`PLAN-P0-L2-DIVERGE.md`，四段式增量记录契约已立。
+
+### 纠正（上一轮两处错，铁证）
+1. "FilePreEmu/SeletEmuCore=游戏路径唯一 DIVERGE" **错** —— 是 INLINE-MOVE 判据缺口（strlen 被内联），`dce_ref_diff.txt` 两函数 Δ=0 通过；§0.41(R93) 已收紧判据，真实 DIVERGE=27。
+2. "load_game 期 ROM 零读取" **错** —— SUMMARY `fread1=23920273`（23.9MB 大读），core 确实读了 ROM。
+
+### 铁证结论
+- IOEV tag：D=dispFlip入口 / V=dispFlip返回 / A=AudioProcess / K=ReadJoystick（cgm_probe_io 调用点逐一定位）。
+- **打点饱和伪影**：D/V/A 均 `if(c++<16)` 只打前 16 次 ⇒ "游戏期 D=0≠不出帧"（不可作判据）。
+- 唯一硬判据 = `this_frame=0`（si_addr=0 铁证）。this_frame._0_4_ 唯一正常写入点=DrawFrame，工厂反汇编逐指令对齐（R375）⇒ 根因在 core 未回 video_refresh（DrawFrame 未被调 或 param_1==NULL），**非复刻侧 DrawFrame/dispFlip 缺陷**。
+- 注册链 Load_Proc1 源码+工厂反汇编+rodata 字符串三者对齐。
+
+### 卡点（已在计划中登记）
+QEMU 卡 spi_driver_init()==0 环境链，动态观察 DrawFrame 回调不可行。下一步解锁 SPI 环境链。

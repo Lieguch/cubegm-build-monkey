@@ -1,0 +1,61 @@
+# PLAN-P0 · L2 行为层 DIVERGE 收敛（游戏路径根修）
+
+> **计划名称**：PLAN-P0-L2-DIVERGE
+> **存储路径**：`D:/output/rkgame-1to1/PLAN-P0-L2-DIVERGE.md`
+> **建立**：2026-12-04 · Argus
+
+## 目标（单线，不扩散）
+收敛 L2 行为层**真实** DIVERGE（27 个，见 §0.41-F），根治"真机街机 core 不出帧"（L3 层问题，根因需区分是 L2 DIVERGE 传导还是 rkgame↔core 接口层）。
+
+## ★ 前提更正（2026-12-04，废弃旧锚点）
+**上一轮把 `FilePreEmu`/`SeletEmuCore` 当"游戏路径唯一 DIVERGE"是错的**（基于过期报告 `diverge_cluster.txt` 9-26）。
+铁证（`PROJECT-MEMORY.md:3722` §0.41，R93/2026-09-30）：
+- §0.29-D 的「16 INLINE-MOVE=判据缺口 ⇒ 真实待收敛 24」**已被收紧判据推翻**；真实 DIVERGE 收敛到 **27**。
+- `FilePreEmu`/`SeletEmuCore` 的 `calls_ext` 差异 = **strlen 被编译器内联**（工厂当外部符号、我方内联）⇒ 判据缺口，非真差异；`dce_ref_diff.txt` 该两函数 `Δ=0` 通过。
+- 真·搬家只有 9 个：`DrawSelectBar UnDrawSelectBar UpdateROMProc __libc_csu_init mui_load_state mui_save_state outputblankxy run_game spi_printf`（已按访存内联等价判 FULL=PASS）。
+
+## 真实入口（铁证锚点，§0.41-F）
+```
+ONE-SIDE 13 + INLINE-MOVE-部分 3 + CALLS-EXT 3 + RET 3 + MIXED(ca+rd+wr) 2 + STOP+MORE 2 + MIXED(ca+rd) 1 = 27
+最硬一批（一侧键全无落点）：
+ConvertCode(3) · aliases_hash(2) · locale_charset(1) · iso2022_jp2_wctomb(1) ·
+mui_DisplayLine_t(1) · mui_LoadConfig(8) · mui_do_file_list(8) · mui_type_file_list(8) ·
+progress(2) · xmp3_FDCT32(6) · _mxml_entity_cb · mxmlEntityGetValue · outputxy1
+```
+- 与游戏加载/进度条直接相关：`progress`(2)、`ConvertCode`(3)、`xmp3_FDCT32`(6)。
+- 真机 33 轮：dlopen pgm+fba 两 core，retro_run 后 24.7s 无帧（R375 铁证）；进度条(sprogress)正是 33 轮表象。
+
+## 方法（禁猜）
+1. 反汇编工厂 `golden/factory.rkgame.bin` 的 FilePreEmu(0x16f08) + SeletEmuCore(0x21c08)，
+   逐指令列出 strlen/strcpy/strcmp 调用点 + Filetype 写点 + default_core_list 读点。
+2. 与我方源码逐行对齐，定位差异指令。
+3. 根修 `src/`，重编交付版，QEMU 行为尺复测该 2 函数收敛。
+
+## 判据（硬数字）
+- 该 2 函数 DIVERGE 从 cluster 消失（calls_ext F==O，Filetype data-final 一致）。
+- 工厂/我方逐指令调用序列逐字节对齐。
+
+## 红线
+- 原厂 `golden/factory.rkgame.bin` / SD / icube / cores 一律只读。
+- 只改 `src/`，改前先说「改什么/怎么改/回退」。
+
+---
+
+## 增量记录（只增不删，四段式：日期 / 完成事项 / 新发现与决策 / 下一步待办）
+---
+
+## 2026-12-04 / 完成事项
+- 建立本计划文件 PLAN-P0-L2-DIVERGE。
+- 纠正上一轮错误锚点：FilePreEmu/SeletEmuCore 非"游戏路径唯一 DIVERGE"。
+- 铁证锁定 IOEV tag 语义：D=dispFlip 入口、V=dispFlip 返回、A=AudioProcess、K=ReadJoystick、R/W=SPI 读写（cgm_probe_io 调用点逐一定位）。
+
+## 新发现与决策
+1. **time 戳矛盾发现**：diverge_cluster.txt(9-26) 是过期报告；§0.41(R93/9-30) 已用收紧判据推翻→真实 DIVERGE=27，真嫌疑池=progress(2)/ConvertCode(3)/xmp3_FDCT32(6)/aliases_hash(2)/locale_charset(1)/mui_LoadConfig(8)/mui_do_file_list(8)/mui_type_file_list(8)/mui_DisplayLine_t(1)/_mxml_entity_cb/mxmlEntityGetValue/outputxy1。
+2. **打点饱和伪影**：dispFlip/AudioProcess 的 D/V/A 事件均 `if(dc++<16)` 只打前 16 次，启动菜单期即饱和 ⇒ 不能据"游戏期 D=0"判不出帧。
+3. **画面上屏链**：retro_run→DrawFrame(video_refresh回调)→dispFlip→video_driver_frame/ScaleDisplayThread。
+4. **唯一站得住的铁证 = this_frame=0**（PauseMenu→blockadaptive 读 blk[0]，si_addr=0）。this_frame._0_4_ 唯一正常写入点=DrawFrame(param_1 非空且 FrameSkip==0 之后)，工厂反汇编已逐指令对齐(R375)。
+5. **注册链对齐**：Load_Proc1 源码+工厂反汇编+rodata 6 字符串均一致。
+6. **QEMU 卡点**：spi_driver_init()==0 环境链未解锁，无法动态观察"DrawFrame 未被调 vs 被调传 NULL"。
+
+## 下一步待办
+解锁 QEMU 动态观察：先解决 SPI 环境链（shim SFC 仿真应答值不符原厂），使 QEMU 能进入 Load_Proc2 主循环，再 GDB 断 DrawFrame 判定其是否被 core 回调。
