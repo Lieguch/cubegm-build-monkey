@@ -540,3 +540,23 @@ progress(2) · xmp3_FDCT32(6) · _mxml_entity_cb · mxmlEntityGetValue · output
 1. 逐函数对齐工厂 xunzip/zlib 结构布局：重点 `unz_s`/`unz_file_info`/`TUnzip` 成员偏移、`inflate_blocks_state` 布局，与工厂 888B `.part.5` 和 64B `unzGetCurrentFileInfo` 机器码逐条对齐。
 2. 修复 `TUnzip::Get`/`inflate` 链的布局，使 rkgame 上下文内 inflate 不再野跳。
 3. 修复后用 QEMU 重跑非街机 zip 各桶（GB/NES 代表）验证解包出帧，再覆盖全表（001-008）。
+
+---
+
+## 2026-12-05（第二十八轮·方法论纠正+根因锁定构建层：源码无缺陷，工厂字节镜像与复刻zlib符号混合）
+### 完成事项
+- **方法论纠正（用户两次质问）**：① 复刻端有源码(`src/upstream/xunzip/unzip.cpp`)，不应反汇编复刻产物，应读源码/改源码；② 原厂有 Ghidra 反编译代码(`decompiled/02-ghidra-c/03-per-function/`)，不应每次反汇编二进制。已停止反汇编，转源码级对照。
+- **源码级铁证（确认复刻源码无缺陷）**：
+  - `-O1`(gnu++14) 与 `-Os`(gnu++98) 两套口径独立 ARM 测例解同一 GB **都完全成功**(unc=1048576) ⇒ 非优化/标准问题。
+  - 原厂反编译 `inflate_blocks_reset` struct 偏移(window@0x28, checkfn@0x38, check@0x3c) 与复刻源码在 ARM32(`unsigned long`=4)下**逐字节吻合**；原厂 `TUnzip::Get` 缓存快路径(memcpy 0x130/czei@0x138/currentfile@4)与复刻源码逐条一致。
+  - ⇒ **unzip.cpp 源码逻辑/结构布局无缺陷**。
+- **根因锁定（构建系统层，源码级）**：`link_full.sh` 第17行 `factory_local.o = factory_image.S(118KB 工厂字节镜像) + factory_local.S(rodata别名)`。工厂原始机器码与 `XUnzip.o`(复刻 zlib)**符号重复共存**于最终二进制；zip/inflate 路径解析到混合实现 → 在 rkgame 大上下文 blx 野跳（独立单文件测例无此时崩）。
+
+### 新发现与决策
+- 根因非复刻源码、非结构布局、非编译优化，而是**大二进制链接符号解析**：需在 link_full.sh/符号层面确保 zip/inflate 链一致（或分离工厂镜像与复刻 zlib 的符号命名空间）。
+- **下一步（源码级决定性验证）**：从当前 git 源码完整重建，确认当前源码是否复现崩溃（排除"部署二进制陈旧于当前源码"）。若重建仍崩 ⇒ 按上述符号层根治；若重建不崩 ⇒ 重新部署即可。
+
+### 下一步待办
+1. 在 InstaBox 装 ziglang==0.16.0(PIP)，跑 `PY=python3 sh tools/link_full.sh build/rkgame.rebuilt.elf` 得无插桩交付版。
+2. 部署新建产物到 /sdcard/cubegm/rkgame，QEMU 重跑 006/GB 与非街机 zip 各桶。
+3. 若仍崩：修 link_full.sh 符号解析（zip/inflate 链单一实现），重新链接。
