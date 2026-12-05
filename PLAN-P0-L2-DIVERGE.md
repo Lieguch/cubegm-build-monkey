@@ -584,3 +584,20 @@ progress(2) · xmp3_FDCT32(6) · _mxml_entity_cb · mxmlEntityGetValue · output
 2. 或改 chunked-put 分块（≤100KB/块）把新产物传 InstaBox。
 3. 决定性判据实验：在 Linux(InstaBox/CNB云开发)编译「unzip.cpp + factory_local.o(需先在本地编好传过去) + 最小 main」，**分离验证工厂镜像与复刻 zlib 的交互**是否即崩（最小复现）。
 4. 若确认是工厂镜像某全局符号(crc_table/m_crctable 等 1128 个 .globl)被复刻 zlib 引用到错误地址，则在 link_full.sh 符号层根治。
+
+---
+
+## 2026-12-05（第三十轮·外部源码评估 + GitHub构建机制核查起点）
+### 完成事项
+- 联网评估两个候选源码仓库（非推测，实读 GitHub）：
+  - `deancyl/rkgame` = **TreeFrog-UI R36SX v2.7 越狱项目**（MIPS 架构，非本目标 ARM/RK3036G）。内容仅 `jailbreak.c`（libretro 越狱 core）、`jailbreak.sh`、部署指南；**不含 rkgame 本体、不含 xunzip/zip 加载、不含 run_game/Core_Load**。
+  - `KacperRz2/RKGame` = **无关的 2D 动作游戏**（多平台、LAN 合作、程序化生成），与 rkgame 无关。
+- **评估结论（铁证）**：两仓库对当前「非街机 zip 解包链 blx r2 野跳」根因**均无帮助**，不是 rkgame 权威上游源码，不可替代我方 1:1 复刻源码。
+
+### 新发现与决策
+- 用户明确反对「只有本地能构建」的措辞（认定为偷懒）。禁止假设，需查 `src/data`（工厂镜像）真实生成机制，确认 GitHub 能否构建。
+- 当前核心卡点（复刻侧）：非街机 zip ROM 解包链 blx r2 野跳；源码已证无缺陷（独立 -O1/-Os ARM 测例成功）；根因在「工厂镜像+复刻代码共存」链接交互。
+
+### 下一步待办
+1. 查 `tools/` 里生成 `src/data/factory_image.S/factory_text.bin/factory_rodata.bin` 的真实脚本，确认能否从 `golden/factory.rkgame.bin`（已入库）自动重建镜像 ⇒ 若能，GitHub 即可构建，消除「只有本地能构建」的伪命题。
+2. 实际触发 GitHub Actions CI 构建，抓真实错误（用户要求过程可查错）。
