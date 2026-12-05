@@ -360,3 +360,22 @@ progress(2) · xmp3_FDCT32(6) · _mxml_entity_cb · mxmlEntityGetValue · output
 ### 下一步待办
 - 真机换 A 线产物（_sdcard_drop/A-LINE-DELIVERY/，sha256 已列）复测：菜单路径（画布/字体自然初始化）选游戏出帧，应与 QEMU 一致。
 - QEMU 后续可做行为尺差分（DrawFrame 帧数/参数 vs 工厂）扩展该链路为门禁。
+
+---
+
+## 2026-12-05（第十九轮·通用性验证矩阵：FBA 通过/非街机卡 inflate）
+### 完成事项
+- K:/ 全桶取证：000-008 共 9 类模拟器 ROM（000 街机 3944 个、001 FC 2912、002 SFC 3292、003 MD 343、004 GBA 1074、005 NES 193、006 GB 151、007 PS1 29、008 Atari2600 10）；K 盘 cores 25 个 .so。
+- QEMU 通用验证（每桶代表 ROM）：
+  - **000 街机（kof96→fbalpha2012）**：✅ 全链通过（FBA_Load→retro_load_game→LOAD_PROC2→DRAWFRAME 7761 帧，304×224，无崩溃）。
+  - **006 GB（gb_test.zip→zip 解包分支）**：❌ 卡在 xunzip+zlib——OpenZipU 先因 (a) 文件权限（lufopen 用 "r+b"）后因 (b) key2 时序污染失败；gdb 环境补全（chmod+OpenZipU/UnzipItem 入口 re-seed key2）后 OpenZipU 成功（zopenerror=0），但 **UnzipItem 的 inflate_blocks 崩**（bl inflate_codes 后野 pc=0xff040bc2，state 结构被写坏特征）。
+  - 005 NES / 008 A26：同走 zip/裸文件分支，被 GB 同一 inflate 问题挡住（未单独跑）。
+
+### 新发现与决策
+- **A 线调度/甄别通用性已证**：run_game 的路径判定（strstr /000/）、zip 分支与 FBA 分支分流、FBA_Load 的 core_path 表遍历 + retro_is_support 筛选，全部与工厂一致；kof96 全链出帧为总体验证锚点。
+- **发现 A 线真缺陷候选（1:1 复刻范围）**：xunzip 的 zlib inflate_blocks 在解压时堆写坏（state 野跳）——这是**我方重建的 xunzip 库**问题（工厂用同库，真机未验过 GB 解包），非环境问题，需单独根治（下一轮：对比工厂 zlib 行为/定位越界写点）。
+- **QEMU 环境前置记录**（非 rkgame 缺陷）：ROM 文件需 666 权限（lufopen "r+b"）；key2 会随容器操作被改写，gdb 需在 OpenZipU/UnzipItem 入口 re-seed（cgm_key2_truth 小端 u32：06054b50/01575157/02014b50/02575157/04034b50/03575157/000000e5）。
+
+### 下一步待办
+- 根治 xunzip inflate_blocks 堆写坏（下一轮单点）：对比工厂 zlib（同输入下 UnzipItem 行为）、查 TUnzip::Unzip 的 16KB 块循环边界（R305 曾修过 malloc 尺寸，可能还有边界遗留）。
+- inflate 修后重跑 GB/NES/A26 分发+出帧验证，补齐 001/002/003/004/007 桶。
