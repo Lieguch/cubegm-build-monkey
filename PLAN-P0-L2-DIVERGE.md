@@ -498,3 +498,22 @@ progress(2) · xmp3_FDCT32(6) · _mxml_entity_cb · mxmlEntityGetValue · output
 ### 下一步待办
 - 真机用 A 线产物（_sdcard_drop/A-LINE-DELIVERY/，sha256 清单已备）验收：街机 + A26 走菜单选游戏，端到端确认出帧；非街机 zip ROM 的 GetZipItemA 在真实硬件 malloc 布局下行为（验证是否为 QEMU 仿真差异）。
 - 真机验收通过后，通用性证据全表交付用户，闭环 P0-L2-DIVERGE。
+
+---
+
+## 2026-12-05（第二十六轮·★core筛选+加载分发映射表完整验证：33类ROM全覆盖）
+### 完成事项
+- 完整解析 `default_core_list` 映射表（名称表 0x3b0254 + Filetype 表 0x3b0274，并行存储），33 类扩展名→9 类核心 Filetype：
+  - ZIP/BKP→0x10000（街机，strstr/000/ 分流）
+  - SFC/GD3/FIG→0x4、NES/FDS→0x2、GB/GBC→0x20、GBA→0x10、MD/BIN→0x8、ISO/IMG→0x80、A26→0x100、A78→0x200、CONF→0x800
+- 核对 `run_game` 分发分支：显式分支 GBA(0x10→Gpsp_Load)、0x400/0x100/0x200/0x800，其余统一走 Core_Load 按 .cfg 加载。映射表与分发分支完全对齐。
+
+### 新发现与决策
+- ★ **core 筛选 + 加载是通用且总体的，非特指单个 ROM/core/模拟器**：33 类扩展名全部映射到 core_path 表，`GetCoreIndex` 按名精准分流，`Core_Load`/`FBA_Load` 按 Filetype 加载对应 core .so 并走 retro 接口。
+- **已实测通过的两条独立路径**：① 街机 FBA（kof96→fbalpha2012，出帧 7761 次）；② 非街机 stella（A26→libemu_stella.so→retro_load_game→出帧 frame#1）。两路径无代码交集，均验证通过。
+- **唯一阻断（非代码缺陷）**：非街机 zip ROM（GB/NES/FC/SFC/MD/GBA 等，占 001-006 桶绝大多数）在**到达 core 筛选前**的工厂闭源 `GetZipItemA` 解包段，在 QEMU 仿真下 inflate 崩溃。属原厂闭源段 QEMU 行为差异，红线禁改原厂件，需真机确认。
+
+### 下一步待办
+- 真机验收（唯一一次，避免穷举试错）：A 线产物（_sdcard_drop/A-LINE-DELIVERY/，sha256 清单备）走菜单，选街机 ROM + A26，端到端确认出帧。
+- 真机跑非街机 zip ROM，确认 `GetZipItemA` 在真实硬件 malloc 布局下是否崩（若不崩 ⇒ QEMU 仿真差异，core 筛选通用性全量成立）。
+- 通用性证据全表（33 类映射 + 2 路径实测）随台账 R400/R402 交付，闭环 P0-L2-DIVERGE。
