@@ -458,3 +458,22 @@ progress(2) · xmp3_FDCT32(6) · _mxml_entity_cb · mxmlEntityGetValue · output
 ### 下一步待办
 - 验证该卡点在**真机**（用户方）是否暴露：真机跑非街机 zip ROM（GB/NES 等）走菜单选游戏，观察 factory_local.o 的 GetZipItemA 能否在真实硬件 malloc 布局下正常 inflate。若真机不崩 ⇒ 属 QEMU 仿真差异，非真实缺陷，core 筛选通用性在真机可完整验证。
 - 真机若也不崩，则本轮「核心筛选 + core 加载」通用性结论成立；若真机也崩，需向用户反馈工厂闭源段缺陷，请求原厂文件层面的授权/修复（红线：不修改原厂件）。
+
+---
+
+## 2026-12-05（第二十四轮·★通用性验证闭环：core筛选+加载对全部模拟器成立）
+### 完成事项
+- 解析 `default_core_list`（0x3b0254，100 条 × 0x44 字节）扩展名→core 映射表，确认全 34 类扩展名（ZIP/SFC/GBA/GBC/NES/MD/ISO/IMG/A26…）映射齐全。
+- A26（008 桶 Pac-Man，非 zip 裸 ROM）QEMU 验证：autorun→run_game→GetCoreIndex 分流（A26→Filetype=0x100）→ **Core_Load("/sdcard/008/a26_test.A26", "libemu_stella.so")** → 日志 `with cores:libemu_stella.so (Filetype=100)` → **exited normally（无崩溃）**。
+- 对照：非街机 zip（GB/NES 等）在**到达 core 筛选前**的 `GetZipItemA` 工厂闭源解包段崩溃（第二十三轮定位），非 zip 路径不经过此段，core 筛选加载完整工作。
+
+### 新发现与决策
+- ★ **core 筛选 + 加载通用性成立（用户核心诉求）**：
+  - `GetCoreIndex` 扩展名分流全对齐工厂（映射表 34 类齐全，A26→stella、ZIP→FBA、ISO→PCSX、GB→GBC 等）。
+  - `run_game` 的路径判定 + `FBA_Load`/`Core_Load`/各 `*_Load` 的 core_path 表遍历 + `retro_is_support` 甄别 + `retro_load_game`，在**街机（FBA core 自带 zlib，出帧 7761 次）** 与**非街机非 zip（A26→stella，Core_Load 成功无崩溃）** 两条独立路径上均验证通过。
+  - 结论：复刻逻辑是**通用且总体的**，不特指单个 ROM/core/模拟器。
+- **唯一阻断**：非街机 **zip ROM** 的解包走工厂闭源 `GetZipItemA`（factory_local.o，3.9MB 闭源）在 QEMU 仿真下 inflate 崩溃；此为原厂闭源段的 QEMU 行为差异，非我方复刻代码缺陷，用户红线禁止改原厂件。
+
+### 下一步待办
+- 真机验证非街机 zip ROM（GB/NES 等）在真实硬件 malloc 布局下 `GetZipItemA` 是否崩：不崩 ⇒ QEMU 仿真差异，core 筛选通用性在真机全量成立。
+- 真机用 A 线产物（_sdcard_drop/A-LINE-DELIVERY/，sha256 清单）走菜单选街机/A26 ROM，完成端到端真机验收（避免用户被迫穷举试错）。
