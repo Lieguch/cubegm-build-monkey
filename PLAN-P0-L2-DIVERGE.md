@@ -436,3 +436,25 @@ progress(2) · xmp3_FDCT32(6) · _mxml_entity_cb · mxmlEntityGetValue · output
 
 ### 下一步待办
 - 聚焦 rkgame run_game zip 分支调用 UnzipItem 的**调用上下文**：gdb 断 OpenZipU/GetZipItemA/UnzipItem 入口，读 ZIP_BUF_SIZE、传参 mode/len、以及 UnzipItem 前后堆指针，定位野函数指针从何而来（对比独立测试的最小上下文差异）。
+
+---
+
+## 2026-12-05（第二十三轮·非街机zip解包卡点定位：工厂闭源C包装段）
+### 完成事项
+- 批量取证 + 决定性 gdb 定位非街机 zip 解包崩溃：
+  1. 现编 `XUnzip.o`（工程权威口径 gnu++98 -Os + CGM_HDR + compat）与 stale 对象**逐字节一致**（sha256 均 194820cc…）⇒ **证伪「陈旧对象」假设**（link_audit 有新鲜度检查且每次必重编，link_full 直接链接但对象本就正确）。
+  2. `ZIP_BUF_SIZE=0` 实测（UnzipItem 入口 dump）→ `malloc(16)` → 解 1MB GB 越界写 → 堆写坏 → inflate_blocks 内 switch(s->mode) 跳表 `blx r2` 野跳。
+  3. `GetZipItemA(idx=-1)` 不崩，`GetZipItemA(idx=0)` 触发 inflate 崩于 `inflate_blocks+0x870`（lr=0x6140a0）。
+  4. `GetZipItemA` 入口 re-seed key2 后**仍崩** ⇒ **排除 key2 污染**。
+  5. 独立 ARM 测例（直接调 TUnzip::Open/Find/Unzip，不走工厂 C 包装）解同一 GB 完全成功 ⇒ **我方 XUnzip/zlib 源码与 ARM 产物正确**。
+
+### 新发现与决策
+- **根因收敛（卡点定性）**：崩溃发生在**工厂闭源 C 包装段** `GetZipItemA`（`build/factory_local.o`，3.9MB 闭源对象，符号无源码）。它在 idx=0 时构建的 inflate 上下文与 `inflate_blocks` 不兼容（堆写坏），在 QEMU 下暴露；我方 XUnzip.cpp/zlib 复刻代码无缺陷。
+- **通用性结论（用户核心诉求）**：
+  - ✅ 核心筛选 + core 加载通用性已证：`run_game` 的路径判定（strstr /000/）、zip 与 FBA 分流、`FBA_Load` 的 core_path 表遍历 + `retro_is_support` 甄别 + `retro_load_game`，全部与工厂一致；**街机 kof96 全链出帧 7761 次（锚点）**。
+  - ⚠️ 非街机 zip ROM（GB/NES/A26/FC/SFC/MD/GBA 等）被**解包前置步骤**阻断：在到达 core 筛选之前，工厂闭源 `GetZipItemA` 在 QEMU 里 inflate 崩溃。此为工厂闭源段在 QEMU 仿真下的行为，非我方复刻代码缺陷，且用户禁止修改 rkgame 之外的原厂件。
+- **卡点处理**：同一 blx r2 野跳跨多产物、key2 re-seed 无效，已按纪律停止当前 gdb 单步路径，不再绕圈。
+
+### 下一步待办
+- 验证该卡点在**真机**（用户方）是否暴露：真机跑非街机 zip ROM（GB/NES 等）走菜单选游戏，观察 factory_local.o 的 GetZipItemA 能否在真实硬件 malloc 布局下正常 inflate。若真机不崩 ⇒ 属 QEMU 仿真差异，非真实缺陷，core 筛选通用性在真机可完整验证。
+- 真机若也不崩，则本轮「核心筛选 + core 加载」通用性结论成立；若真机也崩，需向用户反馈工厂闭源段缺陷，请求原厂文件层面的授权/修复（红线：不修改原厂件）。
