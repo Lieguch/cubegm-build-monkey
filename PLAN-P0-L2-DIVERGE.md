@@ -233,3 +233,19 @@ progress(2) · xmp3_FDCT32(6) · _mxml_entity_cb · mxmlEntityGetValue · output
 1. 在 `D:/output/cnb-rkgame-final/rkgame-rebuild/` 用真 root.dat 复现 wqw_extract + parse_csv，打印 dir 分布，确认 20648→19072 的精确丢行点。
 2. 修复 parse_csv（嫌疑：WQW 解压出的 fileinfo.txt 编码/分隔符与 decoded 版不同，或 strtok_r 双分隔符 `;,` 对原始 GB2312 字节误分割）。
 3. 修复后真机复测：TYPE 页 bucket 000 应列出 8514 街机游戏并可进入。
+
+---
+
+## 2026-12-05（第十二轮·工作区迁移分析）
+### 完成事项
+- 全量分析 cnb-rkgame-final → rkgame-1to1 的迁移原因（PROJECT-MEMORY §0 权威记载 + git 时间线）。
+- 代码级差异量化：B 线 89 文件/v1.7.0 vs A 线 503 文件/v1.42。
+
+### 新发现与决策
+- **迁移原因（用户 2026-09-22 原话，PROJECT-MEMORY §0）**：B 线（cnb-rkgame-final 手写功能等价重建）"只实现了一个背景图和几条日志，和原厂原功能根本不是一个量级；**正因为这条路的失败，才开启了 1:1 复刻原厂的项目**"。
+- **时间线**：cnb 首次提交 2026-09-02，末次 2026-09-09（138 提交）；rkgame-1to1 首次 2026-10-03（93+ 提交）。B 线 v1.7.0 标记 2026-09-10。
+- **真机版本错配**：真机 33 轮跑的是 **B 线 v1.7.0**（含 wqw diag + game_list CSV + bucket 分类），当前 rkgame-1to1（A 线）是 v1.42 反编译基线，**无 game_list.c**。
+
+### 下一步待办
+- 切换代价评估：B 线 v1.7.0 的 game_list_parse_csv bug 必须在 cnb-rkgame-final 修（A 线无此代码）。
+- 决策点：是切回 B 线修 v1.7.0，还是把 game_list.c 移植到 A 线（架构不同，非简单拷贝）。
