@@ -379,3 +379,24 @@ progress(2) · xmp3_FDCT32(6) · _mxml_entity_cb · mxmlEntityGetValue · output
 ### 下一步待办
 - 根治 xunzip inflate_blocks 堆写坏（下一轮单点）：对比工厂 zlib（同输入下 UnzipItem 行为）、查 TUnzip::Unzip 的 16KB 块循环边界（R305 曾修过 malloc 尺寸，可能还有边界遗留）。
 - inflate 修后重跑 GB/NES/A26 分发+出帧验证，补齐 001/002/003/004/007 桶。
+
+---
+
+## 2026-12-05（第二十轮·通用性验证：街机通过/非街机inflate崩溃定位）
+### 完成事项
+- K:/ 全桶代表 ROM 通用验证 + 机器换真 A 线产物（发现机器残留旧构建 sha256=7f890ff9≠本地 7bd92b1f，已用当前产物覆盖）。
+- 铁证定位非街机崩溃：
+  1. 街机 kof96（→fbalpha2012 core 自带 zlib）全链出帧 7761 次（锚点）。
+  2. GB（006 桶 zip）→ run_game zip 解包分支 → OpenZipU(需 key2+文件可写权限)→UnzipItem→rkgame 内 xunzip/zlib inflate 崩。
+  3. 崩点：`blx r2`，r2=0xff040bc3 野值，lr=0x52c46c（inflate_flush 内 `(*s->checkfn)(...)` 间接调用）。
+  4. 本地产物含 2 条 UNDEFINED 指令 e1c022d4（0x52c460/0x52c790，zig clang 生成）；工厂 binary 0 条。工厂用 GCC 6.2.0/Linaro 4.9.4，我方 zig clang .comment 缺失。
+
+### 新发现与决策
+- **调度/甄别通用性已证**（run_game 路径判定/zip 分流/FBA_Load core_path 遍历+retro_is_support 全对齐工厂），街机全链出帧为总体验证锚点。
+- **非街机崩溃根因候选（A 线 1:1 范围）**：xunzip 内 zlib inflate_flush 的 checkfn 间接调用指针损坏（blx r2 野跳），且产物含 clang 生成的 UNDEFINED e1c022d4（工厂 GCC 无）。
+- **决策（卡点处理）**：停止在 QEMU gdb 反复单步（已绕圈），改决定性判据——用工厂 GCC 口径交叉编译同一 source，对比 inflate 段是否消除 UNDEFINED 指令。
+
+### 下一步待办
+- 工厂 GCC 口径（Linaro 4.9/GCC6.2 arm-linux-gnueabihf，若本机无则 CNB/InstaBox）重编 xunzip 对比 e1c022d4 是否消失 + checkfn 是否正常。
+- 若证实是 zig clang -Os 对这段 zlib 的 UB 生成，改为该 TU 单独用 GCC 口径（像 PER_TU_FLAGS 机制）。
+- 修后重跑 GB/NES/A26 分发+出帧，再补 001/002/003/004/007 桶。
