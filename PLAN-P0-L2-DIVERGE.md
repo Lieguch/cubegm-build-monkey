@@ -321,3 +321,21 @@ progress(2) · xmp3_FDCT32(6) · _mxml_entity_cb · mxmlEntityGetValue · output
 ### 下一步待办
 - QEMU 补 BIOS：需 cores/bios/neogeo.zip（原厂 SD 快照 cubegm/cores/bios/ 里找，或等用户提供）→ kof96 走通 fbalpha2012 → 断 DrawFrame 判定出帧。
 - 备选：找 pgm 系游戏（s1945p 类）+ libemu_pgm/fba.so 一并补入 QEMU。
+
+---
+
+## 2026-12-05（第十七轮·QEMU core加载链打通）
+### 完成事项
+- 铁证链（QEMU 397 实验）：
+  1. autorun 绝对路径 `/sdcard/000/kof96.zip`（相对路径 `/000/kof96.zip` 导致 FBA core archive 拼接失败——`Failed to find archive`）。
+  2. 修正后：`FBA_Load HIT` → fbalpha2012 找到 archive → `Searching ROM at index ...` 进入 ROM 加载循环 → core 回调 rkgame 的 `progress`（lr=progress+0x138）。
+  3. 崩点：progress 里 `memset(0xD2000+DAT_003af29c, 0, 0x167f8)`，DAT_003af29c=0（autorun 路径未分配画布）。
+- BIOS 部署链打通：原厂 cores/bios（neogeo.zip/pgm.zip）入仓（R393 提交）→ 机器 git pull → 部署成功，core 能找到 BIOS（`Using ROM at index 128`）。
+
+### 新发现与决策
+- **A 线 rkgame 调度/加载链在 QEMU 全部打通**：autorun → run_game → GetCoreIndex → FBA_Load → dlopen fbalpha2012 → retro_is_support → retro_load_game → core 内部 archive 搜索 → BIOS 匹配 → ROM 加载循环 → progress 回调。与工厂逻辑一致。
+- **崩点 = autorun 路径缺画布前置**（DAT_003af29c 仅 main_Menu 分配）——与工厂行为一致（非复刻缺陷），但挡住 DrawFrame 验证。
+- **决策**：用 gdb 在 FBA_Load 断点处补画布（malloc 0x1c2000 + 设 DAT_003af29c/宽高），让 core 加载完 retro_load_game 返回 → 断 DrawFrame 判定出帧。这是纯 gdb 环境补全（不改任何 rkgame 文件），与真机菜单路径等价。
+
+### 下一步待办
+- gdb 补画布后重跑（断 DrawFrame=0x4fc310 / Load_Proc2=0x4fcb1c）：kof96 加载完成后 retro_run 是否回调 DrawFrame 出帧。
