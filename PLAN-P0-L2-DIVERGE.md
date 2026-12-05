@@ -400,3 +400,25 @@ progress(2) · xmp3_FDCT32(6) · _mxml_entity_cb · mxmlEntityGetValue · output
 - 工厂 GCC 口径（Linaro 4.9/GCC6.2 arm-linux-gnueabihf，若本机无则 CNB/InstaBox）重编 xunzip 对比 e1c022d4 是否消失 + checkfn 是否正常。
 - 若证实是 zig clang -Os 对这段 zlib 的 UB 生成，改为该 TU 单独用 GCC 口径（像 PER_TU_FLAGS 机制）。
 - 修后重跑 GB/NES/A26 分发+出帧，再补 001/002/003/004/007 桶。
+
+---
+
+## 2026-12-05（第二十一轮·非街机崩溃根因闭合：xunzip源码未入库致旧产物含UNDEFINED指令）
+### 完成事项
+- 铁证锁死非街机崩溃根因链：
+  1. 崩溃指令 `e1c022d4`（L=0 store + S=1 signed = **真 UNDEFINED**）+ 紧接 `e12fff32`(blx r2) 野跳。
+  2. 本地产物 UNDEF 分布：`rebuilt.elf`(12-02)=2 条、`diag_r363`(12-03)=**0 条**；`diag_XUnzip.o`(12-03)=0 条、旧 `.o`（`_exp/_freshchk/caltest2/hdr`）=2~3 条。
+  3. 工厂 binary（GCC 6.2/Linaro 4.9）：**e1c022d4 出现 0 次**。
+  4. **`src/upstream/xunzip/` 整个目录 untracked**（`git ls-files` 无任何 unzip.cpp；`.gitignore` 只忽略 `*.o`，源码未 add）。
+  5. unzip.cpp 未跟踪版 = 165,595B(12-03)；bak_t2f = 151,019B(09-27)；仓库 tracked 的只有 tools/_swap_xunzip.py 等切换工具。
+
+### 新发现与决策
+- **根因（A 线 1:1 范围，非环境非原厂）**：xunzip（含内联 zlib 的 unzip.cpp）源码**未纳入版本控制**，交付链用了过期旧版源码，产物被 clang 生成 2 条 UNDEFINED 指令（工厂 GCC 无），非街机 zip 解包 inflate 时 `blx r2` 野跳崩溃。当前 diag 版（12-03 新源码）UNDEF=0 已消除。
+- **通用性判据成立**：街机（FBA core 自带 zlib）全链出帧 7761 次不受影响；受影响的是「rkgame 内 xunzip」解包路径（GB/NES/A26/FC/SFC/MD/GBA 等 zip ROM 全部走此路）。
+- **卡点处理决策**：本轮已从"逐个 gdb 试错"收敛到"源码版本入库差异"这一确定根因，不再绕圈。
+
+### 下一步待办
+1. 把修好的 `src/upstream/xunzip/`（当前 165,595B 无 UNDEF 版）正式 add+commit 入库。
+2. 用当前源码**重新构建交付版 rebuilt.elf**（对齐 diag 版，UNDEF=0），替换 12-02 旧产物。
+3. QEMU 用新 rebuilt 重跑非街机分发验证（GB/NES/A26 代表），确认 inflate 不再崩、进入 Core_Load → 出帧。
+4. 补齐 001/002/003/004/007 桶验证，最终交付通用性证据全表。
