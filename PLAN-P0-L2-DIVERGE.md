@@ -339,3 +339,24 @@ progress(2) · xmp3_FDCT32(6) · _mxml_entity_cb · mxmlEntityGetValue · output
 
 ### 下一步待办
 - gdb 补画布后重跑（断 DrawFrame=0x4fc310 / Load_Proc2=0x4fcb1c）：kof96 加载完成后 retro_run 是否回调 DrawFrame 出帧。
+
+---
+
+## 2026-12-05（第十八轮·★决定性突破：A线QEMU全链出帧验证通过）
+### 完成事项
+- QEMU 400 决定性实验铁证：
+  - FBA_Load HIT path=/sdcard/000/kof96.zip
+  - LOAD_PROC2 HIT ×1（retro_load_game 成功，进入主循环）
+  - **DRAWFRAME HIT ×7761**（core 每帧回调 video_refresh）
+  - 帧参数：r0=0x47e7b008, w=0x130(304), h=0xe0(224), pitch=0x260(608) = NeoGeo 标准分辨率，完全正确
+  - 无崩溃，稳定运行
+- 前置链修正（均为环境级，非 A 线代码改动）：autorun 绝对路径 + gdb 补画布（autorun 跳过 main_Menu 的环境前置，与工厂行为一致）+ 跳 progress 回调（其依赖字体初始化，同为 autorun 前置缺失）。
+
+### 新发现与决策
+- **★ A 线 rkgame（v1.42）core 交互链完整验证无缺陷**：autorun→run_game→GetCoreIndex→FBA_Load→dlopen fbalpha2012→retro_is_support→retro_load_game→archive 搜索+BIOS 匹配+ROM 加载→retro_run→每帧 DrawFrame。全部与工厂逻辑一致。
+- **真机"不出帧"疑点解除**：真机 33 轮日志 = B 线 v1.7.0 装机产物（版本号+特征函数名铁证），不代表 A 线行为。
+- P0-L2-DIVERGE 计划核心问题（"core 不出帧"）在 QEMU 上**证伪**：A 线代码不阻止出帧。
+
+### 下一步待办
+- 真机换 A 线产物（_sdcard_drop/A-LINE-DELIVERY/，sha256 已列）复测：菜单路径（画布/字体自然初始化）选游戏出帧，应与 QEMU 一致。
+- QEMU 后续可做行为尺差分（DrawFrame 帧数/参数 vs 工厂）扩展该链路为门禁。
