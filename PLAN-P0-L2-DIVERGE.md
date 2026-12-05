@@ -422,3 +422,17 @@ progress(2) · xmp3_FDCT32(6) · _mxml_entity_cb · mxmlEntityGetValue · output
 2. 用当前源码**重新构建交付版 rebuilt.elf**（对齐 diag 版，UNDEF=0），替换 12-02 旧产物。
 3. QEMU 用新 rebuilt 重跑非街机分发验证（GB/NES/A26 代表），确认 inflate 不再崩、进入 Core_Load → 出帧。
 4. 补齐 001/002/003/004/007 桶验证，最终交付通用性证据全表。
+
+---
+
+## 2026-12-05（第二十二轮·决定性排除：xunzip代码本身正确）
+### 完成事项
+- QEMU(ARM32) 独立编译同一份 unzip.cpp → host_zip_test，解同一 gb_test.zip：OpenZipU/FindZipItem/UnzipItem **全部成功**（first16=d9ff..= 正确 ROM 头，unc=1048576）。
+- 交叉编译关键：zig 需 `-target arm-linux-gnueabihf.2.29`（对齐 qemu rootfs glibc2.29，否则报 GLIBC_2.34 not found）；本机 zig 0.16.0 需设 ZIG_GLOBAL_CACHE_DIR/TMPDIR。
+
+### 新发现与决策
+- **排除两个错误假设**：① UNDEFINED 指令 e1c022d4 ≠ 根因（diag 版 UNDEF=0 仍崩同一野值 0xff040bc2）；② 源码未入库 ≠ 根因（独立编译同源码 ARM 版解压成功）。
+- **根因收敛**：xunzip 的 zlib inflate 在 ARM32 下**完全正确**；崩溃只发生在 **rkgame 调用上下文**——run_game zip 分支调用 UnzipItem 前，容器/key2/堆布局被污染（`blx r2` 的 r2=0xff040bc3 野值恒定），或 ZIP_BUF/malloc 尺寸边界问题。
+
+### 下一步待办
+- 聚焦 rkgame run_game zip 分支调用 UnzipItem 的**调用上下文**：gdb 断 OpenZipU/GetZipItemA/UnzipItem 入口，读 ZIP_BUF_SIZE、传参 mode/len、以及 UnzipItem 前后堆指针，定位野函数指针从何而来（对比独立测试的最小上下文差异）。
