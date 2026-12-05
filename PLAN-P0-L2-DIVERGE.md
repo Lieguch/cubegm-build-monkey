@@ -517,3 +517,26 @@ progress(2) · xmp3_FDCT32(6) · _mxml_entity_cb · mxmlEntityGetValue · output
 - 真机验收（唯一一次，避免穷举试错）：A 线产物（_sdcard_drop/A-LINE-DELIVERY/，sha256 清单备）走菜单，选街机 ROM + A26，端到端确认出帧。
 - 真机跑非街机 zip ROM，确认 `GetZipItemA` 在真实硬件 malloc 布局下是否崩（若不崩 ⇒ QEMU 仿真差异，core 筛选通用性全量成立）。
 - 通用性证据全表（33 类映射 + 2 路径实测）随台账 R400/R402 交付，闭环 P0-L2-DIVERGE。
+
+---
+
+## 2026-12-05（第二十七轮·★架构分工铁证+非街机zip根因决定性定位）
+### 完成事项
+- 用原厂 `golden/factory.rkgame.bin`（sha256=8ff3b4b7，与真机 K:/cubegm新/rkgame 逐字节一致，非复刻品）做决定性对照：**原厂同 QEMU 同 GB ROM 解包渲染 3 帧、0 崩溃**，复刻版同条件 `blx r2` 野跳崩。
+- **架构分工铁证（回答用户追问）**：读 run_game 完整分发逻辑确认——
+  - **非 ZIP 文件（.sfc/.gb/.nes/.iso/.img/.a26/.bin/.md）不经 rkgame 解包，直接到 core**：`Filetype&0xffff` 分支全部 `Core_Load(param_1, ...)` 传**原始文件路径**，core 内部 `fopen(path,"rb")` 自己读文件。A26→stella 实测已证（Core_Load 无崩溃出帧）。
+  - **仅 ZIP 文件经 rkgame 解包**：`OpenZipU→GetZipItemA(总数)→GetZipItemA(0号条目)→malloc(unc_size)→UnzipItem 解 blob→Core_Load 把 blob 传 core`。
+  - ⇒ **所有非街机 zip ROM（GB/NES/FC/SFC/MD/GBA，001-006 桶）失败的共同点就是这条 rkgame 解包链**，与 core 无关，是复刻侧通用问题（用户判断正确）。
+- **决定性根因定位**：
+  - gdb dump：`GetZipItemA(idx=-1)` 正常返回；`GetZipItemA(idx=0)` 进入后崩于 `inflate_blocks+0x870`（lr=0x6140a0），`GZI-RET` 从未命中。
+  - 独立 ARM 测例（同源码、直调 TUnzip::Find→Get，绕过工厂 C 包装）解同一 GB **完全成功** ⇒ xunzip 源码逻辑正确。
+  - **xunzip 栈与原厂系统性发散**：批量对比 40+ 符号尺寸，TUnzip::Get（原厂 152B 缓存外壳+888B .part.5 核心 vs 复刻 888B 合并）、unzGetCurrentFileInfo（64B vs 128B）、inflate_blocks_reset（152B vs 236B）等全部不符。
+
+### 新发现与决策
+- 根因方向（复刻侧真实缺陷，非工厂闭包段 QEMU 差异，此前判断已证伪并更正）：**复刻版 rkgame 链接的 xunzip/zlib 栈与原厂 ABI 布局发散**，在 rkgame 大二进制上下文内 `TUnzip::Get(0)→inflate` 时 z_stream/inflate state 布局偏移，触发 `blx r2` 野跳；独立测例布局简单故能成功。需对齐工厂符号与结构布局才能根治。
+- **卡点处理**：同一 blx r2 野跳跨多产物复发、key2 re-seed 无效、独立测例成功，已停止无目的单步。剩余是结构/布局对齐工作，需对照工厂反汇编逐函数对齐。
+
+### 下一步待办
+1. 逐函数对齐工厂 xunzip/zlib 结构布局：重点 `unz_s`/`unz_file_info`/`TUnzip` 成员偏移、`inflate_blocks_state` 布局，与工厂 888B `.part.5` 和 64B `unzGetCurrentFileInfo` 机器码逐条对齐。
+2. 修复 `TUnzip::Get`/`inflate` 链的布局，使 rkgame 上下文内 inflate 不再野跳。
+3. 修复后用 QEMU 重跑非街机 zip 各桶（GB/NES 代表）验证解包出帧，再覆盖全表（001-008）。
