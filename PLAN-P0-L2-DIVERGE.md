@@ -286,3 +286,21 @@ progress(2) · xmp3_FDCT32(6) · _mxml_entity_cb · mxmlEntityGetValue · output
 - 真机换 A 线产物：投放 `build/rkgame.rebuilt.elf`（或诊断版）覆盖 `/sdcard/cubegm/rkgame`。
 - 换后重新跑 33 轮同等测试，A 线"不出帧"问题在 A 线产物上重新取证。
 - 验证方法：真机 SD 上的 rkgame 与 A 线产物 sha256 对比，确认真机装的是 A 线。
+
+---
+
+## 2026-12-05（第十五轮·A线投放包就绪）
+### 完成事项
+- A 线产物 sha256 确认：
+  - rkgame.rebuilt.elf = 7bd92b1ff7dcfa3c…（5,410,784 B, v1.42）
+  - rkgame.diag = dcb905ea55337193…（5,557,168 B, v1.42）
+- 准备完整投放包 `_sdcard_drop/A-LINE-DELIVERY/`（rkgame + rkgame.diag + SHA256SUMS.txt + VERIFY.txt）。
+- QEMU 卡点确认：gmail 缺 pgm/fba 系 ROM（1941=CPS 系走 mame2000 崩），无法复现真机 s1945p 出帧路径。
+
+### 新发现与决策
+- **决策**：真机换 A 线产物是唯一权威取证路径（QEMU 缺 pgm 系 ROM 是环境限制，非 A 线缺陷）。
+- **验证方法**：真机拷贝后，rkgame.log 应显示 v1.42 + 无 B 线特征（game_list_parse_csv 等），sha256 与本包一致。
+
+### 下一步待办
+- 用户拷贝 A 线投放包到真机，覆盖 /sdcard/cubegm/rkgame，重新跑 33 轮同等测试。
+- A 线"不出帧"问题在 A 线产物上重新取证（B 线日志作废）。

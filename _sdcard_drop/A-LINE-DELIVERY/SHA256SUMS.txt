@@ -1,0 +1,2 @@
+7bd92b1ff7dcfa3c782006a8b6a508acc7693d8cf696788c6e28764caf834cf5 *_sdcard_drop/A-LINE-DELIVERY/rkgame
+dcb905ea553371934b6f760b5fbe016cb3a82bb71170a3c6afed88694a3e7b3e *_sdcard_drop/A-LINE-DELIVERY/rkgame.diag

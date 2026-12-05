@@ -1,0 +1,10 @@
+A 线产物投放验证（确认真机装的是 A 线，非 B 线）
+
+1. 投放：将 rkgame / rkgame.diag 覆盖真机 /sdcard/cubegm/rkgame（保留原厂 .bak）
+2. 版本验证：真机启动后 rkgame.log 应显示 "rkgame v1.42"（非 v1.7.0）
+3. sha256 验证：真机 SD 上 /sdcard/cubegm/rkgame 的 sha256 应等于本包 SHA256SUMS.txt 里的值
+4. 特征验证：日志里不应出现 game_list_parse_csv / wqw_extract / try_load_from_root_dat（B 线特征）
+
+A 线产物信息：
+- rkgame.rebuilt.elf: 5,410,784 bytes, rkgame v1.42
+- rkgame.diag: 5,557,168 bytes, rkgame v1.42（带诊断打点）
