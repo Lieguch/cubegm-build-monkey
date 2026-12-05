@@ -304,3 +304,20 @@ progress(2) · xmp3_FDCT32(6) · _mxml_entity_cb · mxmlEntityGetValue · output
 ### 下一步待办
 - 用户拷贝 A 线投放包到真机，覆盖 /sdcard/cubegm/rkgame，重新跑 33 轮同等测试。
 - A 线"不出帧"问题在 A 线产物上重新取证（B 线日志作废）。
+
+---
+
+## 2026-12-05（第十六轮·A线QEMU环境重建+调度链验证通过）
+### 完成事项
+- InstaBox 机器重建后环境清空，用仓内产物+源码重建 QEMU 测试环境（clone CNB 仓 + 机器端编译 drm/alsa stub：libasound.so.2 69,628 B + libdrm.so.2 72,060 B，24 符号）。
+- 用 A 线 v1.42 产物（/sdcard/cubegm/rkgame, sha256 一致）+ autorun=/000/kof96.zip 跑决定性实验（断 FBA_Load=0x4fdbb4 / DrawFrame=0x4fc310 / Load_Proc2=0x4fcb1c）。
+- 铁证：FBA_Load HIT path=/000/kof96.zip → fbalpha2012 尝试加载 → `[FBA] NeoGeo BIOS missing` → unsupport → 遍历后续 core（mame2000 等 so 不存在）→ 全失败 → **exited normally（正常退出，无崩溃）**。
+
+### 新发现与决策
+- **A 线调度/甄别链在 QEMU 上验证通过**：FBA_Load 遍历 core_path 表（neogeo→capcom→pgm→fba→cps2→extend→fbalpha→fbalpha2012→mame2000）与工厂一致；retro_is_support 判定后 unsupport 正常 dlclose 下一个；全失败正常返回。
+- **剩余卡点 = QEMU 环境缺 NeoGeo BIOS**（fbalpha2012 需要 cores/bios/neogeo.zip）；gmail 仅有 libemu_fbalpha2012.so 一个 core。非 A 线 rkgame 缺陷。
+- 环境边界：原厂件（driver.so/cores/root.dat）只读；调试仅限 1:1 复刻 rkgame 文件（src/tools/build + 我方 guest_shim/stub 源码）。
+
+### 下一步待办
+- QEMU 补 BIOS：需 cores/bios/neogeo.zip（原厂 SD 快照 cubegm/cores/bios/ 里找，或等用户提供）→ kof96 走通 fbalpha2012 → 断 DrawFrame 判定出帧。
+- 备选：找 pgm 系游戏（s1945p 类）+ libemu_pgm/fba.so 一并补入 QEMU。
