@@ -267,3 +267,22 @@ progress(2) · xmp3_FDCT32(6) · _mxml_entity_cb · mxmlEntityGetValue · output
 ### 下一步待办
 - 真机换 A 线产物：将 `build/rkgame.rebuilt.elf`（或诊断版 rkgame.diag）投放覆盖真机 `/sdcard/cubegm/rkgame`，重新跑 33 轮同等测试。
 - A 线"不出帧"问题需在 A 线产物上重新取证（B 线日志作废）。
+
+---
+
+## 2026-12-05（第十四轮·承认方向摇摆+专注A线）
+### 完成事项
+- 铁证闭合（grep 二进制字节，不依赖 strings）：
+  - A 线产物 `build/rkgame.diag_r363` = `rkgame v1.42`，无 `game_list_parse_csv`/`wqw_extract`/`try_load_from_root_dat`。
+  - 真机日志 = `rkgame v1.7.0 (rebuild, wqw diag)` + B 线特征函数名。
+  - A 线首次提交 2026-10-03（v1.42 基线），B 线 v1.7.0 标记 2026-09-10（早于 A 线）。
+- 结论：真机 SD 上装的是 B 线 v1.7.0，非当前 A 线产物。
+
+### 新发现与决策
+- **承认错误**：此前三轮（切 B 线修 v1.7.0）是方向摇摆。正确立场 = 专注 A 线 1:1 复刻。
+- **决策（用户指令）**：废弃 B 线、坚持 A 线。真机换 A 线产物，重新取证 A 线行为。
+
+### 下一步待办
+- 真机换 A 线产物：投放 `build/rkgame.rebuilt.elf`（或诊断版）覆盖 `/sdcard/cubegm/rkgame`。
+- 换后重新跑 33 轮同等测试，A 线"不出帧"问题在 A 线产物上重新取证。
+- 验证方法：真机 SD 上的 rkgame 与 A 线产物 sha256 对比，确认真机装的是 A 线。
