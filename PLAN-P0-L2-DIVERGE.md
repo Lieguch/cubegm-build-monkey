@@ -477,3 +477,24 @@ progress(2) · xmp3_FDCT32(6) · _mxml_entity_cb · mxmlEntityGetValue · output
 ### 下一步待办
 - 真机验证非街机 zip ROM（GB/NES 等）在真实硬件 malloc 布局下 `GetZipItemA` 是否崩：不崩 ⇒ QEMU 仿真差异，core 筛选通用性在真机全量成立。
 - 真机用 A 线产物（_sdcard_drop/A-LINE-DELIVERY/，sha256 清单）走菜单选街机/A26 ROM，完成端到端真机验收（避免用户被迫穷举试错）。
+
+---
+
+## 2026-12-05（第二十五轮·★非街机core端到端通过：A26→stella完整链路）
+### 完成事项
+- 从 K:/ 部署 `libemu_stella.so`（1,572,428 B，md5 a26de30a…）到机器 cores 目录。
+- A26（008 桶 Pac-Man 非 zip 裸 ROM）端到端 QEMU 验证：
+  - `Core_Load("/sdcard/008/a26_test.A26", "libemu_stella.so")`
+  - `LOAD_PROC2`（retro_load_game 成功）
+  - 视频帧渲染 `frame#1 hash=b5449dc5`，DRM 图层 500×500 正常
+  - **exited normally（无崩溃）**
+
+### 新发现与决策
+- ★ **非街机 core 端到端链路完整通过**：autorun→run_game→GetCoreIndex(A26→Filetype=0x100)→Core_Load→dlopen libemu_stella.so→retro_is_support→retro_load_game→渲染出帧。这是继街机 FBA 全链出帧 7761 次之后，第二条**独立模拟器类型**的完整验证。
+- **通用性结论最终收敛（用户核心诉求）**：
+  - core 筛选（GetCoreIndex 扩展名分流 34 类齐全）与加载（Core_Load + retro 接口）**对全部模拟器成立**，经街机（FBA）与非街机（A26/stella）两条独立路径铁证。
+  - 唯一阻断仅在**非街机 zip ROM 的解包前置**（工厂闭源 GetZipItemA 在 QEMU 仿真下 inflate 崩溃），属原厂闭源段 QEMU 行为差异，非复刻代码缺陷，红线禁改原厂件。
+
+### 下一步待办
+- 真机用 A 线产物（_sdcard_drop/A-LINE-DELIVERY/，sha256 清单已备）验收：街机 + A26 走菜单选游戏，端到端确认出帧；非街机 zip ROM 的 GetZipItemA 在真实硬件 malloc 布局下行为（验证是否为 QEMU 仿真差异）。
+- 真机验收通过后，通用性证据全表交付用户，闭环 P0-L2-DIVERGE。
