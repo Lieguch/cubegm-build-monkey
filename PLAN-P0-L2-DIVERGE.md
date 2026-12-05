@@ -249,3 +249,21 @@ progress(2) · xmp3_FDCT32(6) · _mxml_entity_cb · mxmlEntityGetValue · output
 ### 下一步待办
 - 切换代价评估：B 线 v1.7.0 的 game_list_parse_csv bug 必须在 cnb-rkgame-final 修（A 线无此代码）。
 - 决策点：是切回 B 线修 v1.7.0，还是把 game_list.c 移植到 A 线（架构不同，非简单拷贝）。
+
+---
+
+## 2026-12-05（第十三轮·B线废弃+真机换A线）
+### 完成事项
+- 真机跑 B 线 v1.7.0 的铁证闭合：
+  - 版本号：`rkgame v1.7.0 (rebuild, v12 language 1:1 + wqw diag + thumb neg-cache)`（rkgame.log:8）—— 与 cnb-rkgame-final/src/main.c:920 的 LOG 逐字一致。
+  - B 线特征函数名：`game_list_parse_csv`、`wqw_extract`、`try_load_from_root_dat`（game_list.c）—— A 线 rkgame-1to1 无此代码。
+  - A 线版本号：rkgame-1to1/src/proprietary/main = `puts("rkgame v1.42")`。
+- 缝合原因：真机 SD 上装的是 B 线 v1.7.0 产物（25KB 级 output/rkgame），不是 A 线 5.4MB 的 rkgame.rebuilt.elf。投放链路错用了 B 线产物。
+
+### 新发现与决策
+- **责任**：B 线是 Agent 早期误解用户命令（用户从始至终要 1:1 复刻）的产物；投放时错把 B 线 v1.7.0 装到真机，导致一直在用 B 线日志分析 A 线目标。
+- **决策（用户指令）**：废弃 B 线、坚持 A 线。真机换 A 线产物（rkgame.rebuilt.elf），重新取证 A 线行为。不再修 B 线 v1.7.0 的 game_list_parse_csv bug。
+
+### 下一步待办
+- 真机换 A 线产物：将 `build/rkgame.rebuilt.elf`（或诊断版 rkgame.diag）投放覆盖真机 `/sdcard/cubegm/rkgame`，重新跑 33 轮同等测试。
+- A 线"不出帧"问题需在 A 线产物上重新取证（B 线日志作废）。
