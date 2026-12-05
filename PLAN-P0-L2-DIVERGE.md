@@ -560,3 +560,27 @@ progress(2) · xmp3_FDCT32(6) · _mxml_entity_cb · mxmlEntityGetValue · output
 1. 在 InstaBox 装 ziglang==0.16.0(PIP)，跑 `PY=python3 sh tools/link_full.sh build/rkgame.rebuilt.elf` 得无插桩交付版。
 2. 部署新建产物到 /sdcard/cubegm/rkgame，QEMU 重跑 006/GB 与非街机 zip 各桶。
 3. 若仍崩：修 link_full.sh 符号解析（zip/inflate 链单一实现），重新链接。
+
+---
+
+## 2026-12-05（第二十九轮·本地完整重建成功=排除陈旧假设;根因确认为真实链接交互缺陷;部署验证受阻)
+### 完成事项
+- **本地完整重建成功**（3分47秒 rc=0，产物 5,491,408B sha=35a4e7b3），证明当前 git 源码在本机（持有工厂镜像+factory.ld）可完整构建。
+- **重建产物 zip 代码与旧部署一致**：仍含 2 条 UNDEF(e1c022d4) + TUnzip::Get size=808（unzip.cpp 自 Dec 2 未变）。⇒ **旧部署非陈旧，崩溃是真实的链接/上下文缺陷**（排除"陈旧部署"假设）。
+- 发现 `git ls-files src/data/` 为空且 gitignored ⇒ **工厂 2.9MB 机码镜像+856KB rodata 不在 git**，新生效克隆无法构建含镜像的 rkgame。
+
+### 新发现与决策
+- **根因最终定性（硬结论）**：崩溃代码在新旧产物中**逐字节一致**、源码经 `-O1/-Os` 独立 ARM 测例**均能解压成功**、结构布局与原厂反编译吻合。⇒ 缺陷是"复刻 zlib 孤立正常、嵌入工厂镜像+复刻代码共存大二进制时 zip 解包 blx r2 野跳"的**链接/内存布局交互**，非源码逻辑错。
+- 崩溃指令区 = NEON 向量化加载(objdump 误报 UNDEF 的 e1c022d4 实为合法数据加载) + blx r2(函数指针)；r2 在单文件测例合法、在共存大二进制为垃圾 ⇒ 指向**喂给该函数指针的内存上下文在共存二进制里被破坏**。
+
+### 卡点（如实说明，三条验证路径均受阻）
+1. CNB 仓库推送认证故障（token 存在但报"仓库不存在"），git 中转部署中断。
+2. 工厂镜像 gitignored，InstaBox 新生效克隆无法重建含镜像二进制 ⇒ 无法在 InstaBox 本地复现"共存"场景。
+3. 本机无 qemu-arm，put 大文件(4MB gz)超 ARG_MAX。
+4. 且重建产物 zip 代码与旧版一致，即使部署也预期同样崩溃，非有效判据。
+
+### 下一步待办
+1. 修复 CNB 推送认证（重新签发 token 或确认仓库名），恢复 git 中转。
+2. 或改 chunked-put 分块（≤100KB/块）把新产物传 InstaBox。
+3. 决定性判据实验：在 Linux(InstaBox/CNB云开发)编译「unzip.cpp + factory_local.o(需先在本地编好传过去) + 最小 main」，**分离验证工厂镜像与复刻 zlib 的交互**是否即崩（最小复现）。
+4. 若确认是工厂镜像某全局符号(crc_table/m_crctable 等 1128 个 .globl)被复刻 zlib 引用到错误地址，则在 link_full.sh 符号层根治。
