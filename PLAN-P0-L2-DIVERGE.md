@@ -1006,3 +1006,32 @@ progress(2) · xmp3_FDCT32(6) · _mxml_entity_cb · mxmlEntityGetValue · output
 ### 下一步待办（仅剩两条可靠路径，需用户决策）
 - **A. 真机验证（最终裁判）**：R439 产物（`build/_r439_deliver/`，sha 09c5b86b）部署真机 SF3000 跑 GB zip。真机无 QEMU、堆布局真实、无 shim 干预。
 - **B. 工厂 inflate_blocks 机器码替换（唯一保证逐字节 1:1）**：尽管 PC 相对有风险，但这是唯一能排除"我方 inflate_blocks 机器码有工厂没有的越界写"的手段。需先解决字面量池重定向（工厂 inflate_blocks 8 处 PC 相对引用）。
+
+---
+
+## 2026-12-06（第四十九轮·★★★机器码替换路径永久停止：工厂inflate_blocks字面量池指向Thumb子函数(ARM↔Thumb interworking)，搬移必错位；唯一剩余可靠路径=真机验证）
+### 完成事项
+- **工厂 inflate_blocks 字面量池精确解析（8 处 PC 相对引用）**：全部指向 **.text 段 Thumb 代码地址**（0x2d18f8/0x2d18ec/0x2d18e0/0x2d18d4/0x2cc8f0/0x2cc8d4/0x2cc860/0x2cc870），内容为 Thumb 指令（`ff3f01d0`/`80bd00bf` 等）。
+- **判定**：这些 `ldr [pc,#N]` 是 inflate_blocks 调用的 **Thumb 子函数**（memcpy/memset Thumb 实现或 inflate_fast Thumb 版），涉及 **ARM↔Thumb interworking**。搬移到我方 ELF 后引用全错位，**机器码替换路径彻底不可行，永久停止**。
+
+### 新发现与决策
+- **所有路径已穷尽并逐一证伪/排除**：
+  | 路径 | 结果 |
+  |---|---|
+  | 源码逻辑逐行对照 | inflate 全系列+unzReadCurrentFile+结构+宏 全部等价 |
+  | 结构/malloc 尺寸 | file_in_zip 108=0x6c 双方等价 |
+  | 优化级别（e36 -Os） | 尺寸接近工厂仍崩（证伪） |
+  | 编译器（e38 GCC6.3） | 工厂同系产物仍崩（证伪） |
+  | total_out 差分（e40） | 修复对齐工厂但崩点不变（证伪） |
+  | 机器码替换 | 字面量池指向 Thumb 子函数，ARM↔Thumb interworking，不可行（停止） |
+  | gdb watchpoint | 6 次失败，qemu-user 不可靠（停止） |
+- **崩因死结最终定性**：zfree 在 inflate_blocks 入口正确（e19/e26/e27 三验）、blx 前垃圾（e20），但 inflate_blocks 不写 z（0 处）、子函数也不写 z+0x24、s 与 z 不同对象。**所有静态分析排除**。工厂（GCC 产物）QEMU 成功（e28 IBLK 反复 7+ 次）而我方（任何编译器/优化）崩 ⇒ 崩因在 **QEMU 环境下我方二进制的某处隐蔽越界写**，静态分析无法定位，**唯有真机（无 QEMU/shim/堆布局真实）能最终裁决**。
+
+### 下一步待办（唯一可靠路径 = 真机验证，需用户物理操作）
+- **真机验证**：R439 产物（`build/_r439_deliver/`，sha 09c5b86b，含 total_out 差分修复 + 全部结构对齐 + inflate 全系列）部署真机 SF3000：
+  1. 替换 `/sdcard/cubegm/rkgame`（或 rkgame.new）。
+  2. 配 autorun 跑 GB zip（如 `/sdcard/006/gb_test.zip`）。
+  3. 观察是否崩、是否出游戏画面。
+  - 真机成功 ⇒ QEMU 环境放大 benign 越界，复刻本身正确（收尾）。
+  - 真机也崩 ⇒ 需真机端日志（dmesg/trace）定位越界写者。
+- **请求用户执行真机验证**，或提供真机调试通道。
