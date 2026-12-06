@@ -958,3 +958,30 @@ progress(2) · xmp3_FDCT32(6) · _mxml_entity_cb · mxmlEntityGetValue · output
 - **A. 真机验证（首选·最终裁判）**：R435 产物（`build/_r435_deliver/`，sha 71d46cf9）部署真机 SF3000 跑 GB zip。真机无 QEMU、无 zig clang 产物差异暴露路径不同。
 - **B. 用工厂同款 GCC 重编**：InstaBox 缺 cc1plus（C++ 前端），需装 g++-arm-linux-gnueabihf 或用 Docker GCC 6.2/4.9 工具链重编 XUnzip.o，彻底排除 zig clang 产物差异。
 - **C. 定位 zig clang 产物的隐蔽越界**：对 -Os 产物做指令级审计，找工厂 GCC 产物没有的越界写指令。
+
+---
+
+## 2026-12-06（第四十七轮·★★★e38彻底证伪编译器假设：工厂同系GCC6.3产物(inflate_codes 2040≈工厂2148)仍崩同类点⇒根因非源码/非结构/非优化/非编译器；四假设全证伪）
+### 完成事项
+- **★★★ e38 决定性实验（GCC 6.3 buildroot 产物，工厂同系编译器）**：
+  - 用 `/tmp/gd/cubeGM/cache_tc/bootlin63/.../arm-buildroot-linux-gnueabihf-g++`（GCC 6.3.0，与工厂 GCC 6.2 同系）重编 XUnzip.o。
+  - 产物尺寸：huft_build 1408（工厂1432）/ inflate_fast 1000（工厂1140）/ inflate_codes **2040（工厂2148）** / inflate_blocks 2996（工厂2788）——**与工厂最接近**。
+  - R437 重建（sha 07ef7c16）+ e38 验证：**仍崩 `pc=0xff040bc2 lr=0x53dd14`（inflate_blocks blx 野指针，同类点）**。
+- **四假设全部证伪（铁证闭环）**：
+  | 假设 | 实验 | 结果 |
+  |---|---|---|
+  | 源码逻辑分歧 | 逐行对照 inflate 全系列+unzReadCurrentFile+结构+宏 | 全部等价（证伪） |
+  | 结构/malloc 尺寸 | file_in_zip 108=0x6c 双方核对 | 等价（证伪） |
+  | 优化级别 | e36：zig -Os（inflate_codes 2168≈工厂2148） | 仍崩（证伪） |
+  | 编译器产物 | e38：GCC6.3（工厂同系，2040≈工厂2148） | 仍崩（证伪） |
+
+### 新发现与决策
+- **根因最终定性**：源码/结构/优化/编译器四假设全证伪 ⇒ 崩因**不在 inflate 系列本身**，而在：
+  - **(a)** 工厂与我方在 inflate 系列**之外**的某处真实差异（如 run_game 的 ZIP_BUF 管理、unzReadCurrentFile 的 read_buffer、或调用 inflate 的上层逻辑）；或
+  - **(b)** QEMU 环境对我方特定内存布局的放大（工厂 e28 成功也带同 shim，但工厂与我方的**堆分配顺序/相邻对象**不同，使某处 benign 越界写踩到 zfree）。
+- **gdb watchpoint 6 次失败**（qemu-user 不可靠），无法直接抓越界写者。
+
+### 下一步待办（需用户决策）
+- **A. 真机验证（最终裁判）**：R437 产物（`build/_r437_deliver/`，sha 07ef7c16）部署真机 SF3000 跑 GB zip。真机无 QEMU、堆布局真实。
+- **B. 审计 inflate 系列之外的调用方**：对照工厂与我方 run_game/unzReadCurrentFile/unzOpenCurrentFile 的缓冲区管理（read_buffer/ZIP_BUF/rest_read_*），找 inflate 系列之外的真实差异。
+- **C. QEMU 堆布局对照**：对照工厂 e28 与我方 e38 的堆分配顺序（malloc 调用序列），定位我方堆上 zfree 相邻对象是否被越界写。
