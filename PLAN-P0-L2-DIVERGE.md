@@ -689,3 +689,26 @@ progress(2) · xmp3_FDCT32(6) · _mxml_entity_cb · mxmlEntityGetValue · output
 1. **工厂对照法**：反汇编工厂 inflate_blocks（2756B）与我方（4312B）逐块对比，定位我方多出的 1556 字节代码（嫌疑：多出的写 z/写缓冲区逻辑）。
 2. **window 越界检查**：工厂 inflate_codes 的 window 拷贝（strb [r1],[r1],#1，r1=s->window）边界 vs 我方；工厂 window 分配尺寸 vs 我方。
 3. **真机验证**：QEMU 下 factory 渲染 2 帧是菜单非 GB 游戏——需确认工厂在 QEMU 下 GB zip 是否真能解包（若工厂 QEMU 也崩，则"工厂能跑"仅真机成立，QEMU 环境本身不支持 GB 解压，需换真机/更真环境验证）。
+
+---
+
+## 2026-12-06（第三十五轮·★★e28 决定性对照：factory QEMU 下 GB 解包成功（IBLK 反复 7+ 次），确证我方复刻缺陷；写 z 偏移与工厂一致）
+### 完成事项
+- **e28 决定性对照（factory + 真值 key2 + QEMU）**：factory 的 GB zip 解包**完全成功**：
+  - `GZI idx=-1` → `GZI idx=0` → `UZI dst=0x43bb2008 len=0`（UnzipItem 解压）
+  - **`IBLK`（inflate_blocks）连续命中 7+ 次**（s=0x3f0458, z=0x3ec3c4 固定，数据流正常推进），**无崩溃**。
+  - ⇒ **确凿证明：QEMU 环境完全支持 GB zip 解包，factory 能跑而我方崩 = 我方复刻缺陷，不是环境问题**。此前"factory 渲染 2 帧是菜单"的疑虑排除——factory 真解包了。
+- **工厂 inflate_blocks 写 z 偏移全量铁证**（反编译 FUN_0000f4fc）：
+  - `*(byte**)param_2 = __src`（next_in +0x00）、`*(uint*)(param_2+4)=uVar13`（avail_in +0x04）、`*(byte**)(param_2+8)=...`（total_in +0x08）、`*(char**)(param_2+0x18)=pcVar2`（msg +0x18）
+  - ⇒ 工厂写 z 偏移 = +0x00/+0x04/+0x08/+0x18，**与我方 UPDIN/UPDOUT 宏展开完全一致**；工厂**不写 +0x14（total_out）**。
+- **UnzipItem len 对照**：工厂 `UZI len=0`（全部 15 个专有调用点传 len==0），我方源码 4236 行 UnzipItem 同签名。
+
+### 新发现与决策
+- **根因最终状态**：z_stream/inflate_blocks_state/file_in_zip 三结构已对齐工厂；inflate_blocks 写 z 偏移与工厂一致；inflateInit2 初始化正确（e18/e19）。工厂 QEMU 解包成功（e28）而我方崩（e20）。
+- **剩余唯一差异方向**：我方 inflate_blocks 机器码比工厂大 1556B（4312 vs 2756），多出的代码含写 z 的额外路径；或 window/缓冲区边界差异导致越界写踩 z+0x24。
+- 工厂 z=0x3ec3c4（全局/栈），我方 z=0x5503dc（堆 file_in_zip 内）——z 位置不同但布局一致。
+
+### 下一步待办
+1. 逐块对比工厂 inflate_blocks（2756B）与我方（4312B）反编译，定位我方多出的 1556B 代码块（嫌疑：多出的写 z/写缓冲区逻辑）。
+2. 重点核对 window 分配尺寸与拷贝边界（工厂 strb [r1],[r1],#1 的 r1=s->window 边界）。
+3. 候选根治：若我方 inflate_blocks 多出对 z 的额外写（如 total_out），按工厂删除；若 window 越界，按工厂修正边界。
