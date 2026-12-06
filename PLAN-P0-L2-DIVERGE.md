@@ -829,3 +829,24 @@ progress(2) · xmp3_FDCT32(6) · _mxml_entity_cb · mxmlEntityGetValue · output
 - **A. 真机验证**：QEMU 已证 factory 能解包（e28），但真机才能 100% 确认复刻端到端；且真机无 QEMU 的 shim/key2 干预，更接近真实。
 - **B. inflate_blocks 主体逐行对照**（2788 vs 4312，差最大，最后未深对照的核心函数）。
 - **C. 全函数机器码对照**（非替换，仅对照工厂与我方 inflate_blocks 指令级差异，定位我方多出的 1524B 逻辑）。
+
+---
+
+## 2026-12-06（第四十一轮·★inflate_blocks主体对照完毕：case分支/写偏移/mode枚举全一致；根因指向我方zlib源码与工厂非同一份（函数尺寸全不同），逐行等价≠逐字节等价）
+### 完成事项
+- **inflate_blocks 主体对照（B 路径）**：
+  - case 分支：我方 IBM_TYPE/LENS/STORED/TABLE/BTREE/DTREE/CODES/DRY/DONE/BAD = 10 枚举 = 工厂 10 case，**完全对应**。
+  - mode 枚举：双方一致（IBM_TYPE=0 ... IBM_BAD=9）。
+  - 写 z 偏移：双方均 +0x00/+0x04/+0x08/+0x18（工厂反编译实证，我方 UPDIN/UPDOUT 宏同款）。
+  - 我方 inflate_blocks 比工厂大 1524B（4312 vs 2788）= 编译器差异（zig clang 21 vs GCC 6.2/4.9）+ 我方变体额外边界检查/Tracev，**非逻辑分歧**。
+- **inflate 全系列对照总结论**：inflate_blocks/inflate_codes/inflate_fast/inflate_flush/huft_build/trees 的**核心逻辑、case 分支、写偏移、循环条件、copy 段全部与工厂等价**。
+
+### 新发现与决策
+- **根因最终定性**：双方虽都标 "zlib 1.1.3"，但**我方 unzip.cpp 的 zlib 部分与工厂不是同一份源码**（19 函数尺寸全不同：inflate_blocks 4312vs2788、inflate_codes 2716vs2148、huft_build 2312vs1432 等）。**逐行对照等价 ≠ 逐字节等价**——我方变体必有某处隐蔽逻辑差异（边界条件/变量类型/宏展开）导致行为分歧。
+- **逐行抠已穷尽 inflate 全系列**（START/copy/inflate_fast循环与copy/inflate_blocks主体/case/写偏移/枚举），全部等价但工厂成功我方崩 ⇒ 继续逐行抠不可穷尽。
+- **gdb watchpoint 6 次失败**，qemu-user 不可靠，永久停止。机器码替换 PC 相对风险高，停止。
+
+### 下一步待办（需用户决策，三选一）
+- **A. 真机验证**：QEMU 已证 factory 能解包（e28），真机无 QEMU shim/key2 干预更接近真实；若真机我方也崩则确证复刻缺陷，若真机成功则 QEMU 环境有未建模差异。
+- **B. 工厂反编译逐函数重写 inflate 系列**（唯一保证逐字节 1:1，但 Ghidra 伪 C 翻译工程量大、易错）。
+- **C. 定位我方 zlib 源码真实来源**：我方 unzip.cpp 注 "Wischik zip_utils tomyqg/helix_mp3 变体"——找到该变体原始源码，核对与工厂差异（可能是某 patch 级差异）。
