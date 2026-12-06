@@ -645,3 +645,29 @@ progress(2) · xmp3_FDCT32(6) · _mxml_entity_cb · mxmlEntityGetValue · output
 1. 等 1to1-verify(444) 完成，确认两处修复使门禁 PASS（主动监控）。
 2. 若仍有失败，按日志继续定位根因修复。
 3. 1to1-qemu-behav(411) 差分结论（zip 路径）出来后，验证非街机 zip 解包是否仍发散。
+
+---
+
+## 2026-12-06（第三十三轮·★ZIP根因源码级根治推进：z_stream/inflate_blocks_state/file_in_zip 三结构全部对齐工厂；zfree被写坏疑点收窄）
+### 完成事项
+- **z_stream 布局根治（源码级，R416-R418）**：从 1.2.x（msg@0x20/state@0x24/zalloc@0x28/zfree@0x2c）改回工厂 zlib 1.1.3 布局（**反编译 FUN_000103bc/FUN_00010300/FUN_0000f4fc 三处交叉实证**）：
+  - `next_in@0x00 avail_in@0x04 total_in@0x08 next_out@0x0c avail_out@0x10 total_out@0x14 msg@0x18 state@0x1c zalloc@0x20 zfree@0x24 opaque@0x28 data_type@0x2c adler@0x30 reserved@0x34`
+  - 工厂 inflate_flush 实证 total_out@+0x14（`*(param_2+0x14)+=n`）⇒ 加回 total_out 字段（R418），使 zalloc@0x20 对齐。
+  - inflate_flush 恢复 total_out 累加；inflateReset 清 total_in/avail_out/msg（对齐工厂 FUN_00010300）；unzReadCurrentFile/unztell 差分基准对齐工厂（rest_read_uncompressed/piVar5[0x17]）。
+- **inflate_blocks_state 布局核对**：工厂 blocks_new 写 s+0x24(hufts)/+0x28(window)/+0x2c(end)/+0x38(checkfn)/+0x00(mode)——与我方推算**完全一致**（s 尺寸 0x40=64，与 inflate_blocks_new 分配 0x40 一致）。
+- **file_in_zip_read_info_s 核对**：工厂 __ptr[6]=stream+0x14(total_out)、__ptr[0xf]=pos_in_zipfile、__ptr[0x17]=rest_read_uncompressed——字段顺序与我方一致。
+- **gdb 铁证（InstaBox）**：
+  - e18：inflateInit2 入口 z=0x5503dc，zalloc/zfree/opaque 全 nil（初值正确）。
+  - e19：inflate_blocks 入口 z=0x5503dc，**zalloc=0x53f580(zcalloc) zfree=0x53f598(zcfree) 均正确**。
+  - e20：inflate_blocks 内 blx 前 z=0x5503dc，**zfree=0xff040bc3（垃圾）**。
+  - ⇒ **inflate_blocks 入口正确、blx 前被写坏**，但静态扫描（inflate_blocks/codes/fast/inflate 主函数全部 str [z,#0x1c+] 路径）均排除直接写 z+0x24。
+
+### 新发现与决策
+- 三结构（z_stream/inflate_blocks_state/file_in_zip）已全部对齐工厂（反编译实证）。
+- **剩余疑点收窄**：zfree 在 inflate_blocks 入口正确、blx 前垃圾，但所有静态写路径排除 ⇒ 写入发生在 inflate_blocks 调用的子函数经 s->window/write 缓冲区越界，或经计算偏移间接写。工厂同结构不崩 ⇒ 差异在某处尺寸/边界。
+- **卡点处理**：gdb watchpoint/单步在 qemu-user 下多轮不可靠（e21-e25 无命中/语法错），已停止该路径。
+
+### 下一步待办
+1. 对比工厂 inflate_blocks（2756B）与我方（4312B）的指令级差异，定位我方多出的写 z 操作（工厂写 z 仅 2 处 msg，我方 29 处）。
+2. 重点查 inflate_codes 的 window 拷贝（strb [r1],[r1],#1，r1=s->window）是否越界踩 z。
+3. 或直接用工厂二进制对照：工厂 GB zip 在 QEMU 下是否真能解包（此前 factory 渲染 2 帧是菜单，非 GB 游戏——需真机或更深处验证工厂解包成功）。
