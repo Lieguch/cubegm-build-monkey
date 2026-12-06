@@ -671,3 +671,21 @@ progress(2) · xmp3_FDCT32(6) · _mxml_entity_cb · mxmlEntityGetValue · output
 1. 对比工厂 inflate_blocks（2756B）与我方（4312B）的指令级差异，定位我方多出的写 z 操作（工厂写 z 仅 2 处 msg，我方 29 处）。
 2. 重点查 inflate_codes 的 window 拷贝（strb [r1],[r1],#1，r1=s->window）是否越界踩 z。
 3. 或直接用工厂二进制对照：工厂 GB zip 在 QEMU 下是否真能解包（此前 factory 渲染 2 帧是菜单，非 GB 游戏——需真机或更深处验证工厂解包成功）。
+
+---
+
+## 2026-12-06（第三十四轮·★单步追踪铁证：zfree在inflate_blocks前2万步保持正确，blx点未达；卡点纪律触发）
+### 完成事项
+- **e26 单步 4000 条**：zfree_init=0x53f598（正确），全程无 CHG，4000 步后仍在 inflate_blocks（pc=0x53deb8）。
+- **e27 单步 20000 条**：zfree_init=0x53f598，全程无 CHG、无 AT_BLX（未达 blx 点 0x53e190）。
+- **决定性结论**：inflate_blocks 前 2 万步内 zfree 始终正确，blx zfree 指令未执行 ⇒ e20 的 blx 崩溃发生在 **inflate_blocks 的后续迭代/第二次进入**，zfree 被**前一次解压过程**写坏。
+
+### 新发现与决策
+- **根因方向最终收窄**：zfree 在第一次 inflate 期间被写坏（window 缓冲区越界踩 z，或 zcfree 被误调），工厂同结构不崩 ⇒ 差异在 window/缓冲区边界或某尺寸。
+- **卡点纪律触发（严格）**：gdb watchpoint/单步在 qemu-user 下 e21-e27 共 7 轮不可靠或无实质进展（watchpoint 无命中/语法错/单步到不了目标点）。**停止 gdb 追逐路径**。
+- 三结构（z_stream/inflate_blocks_state/file_in_zip）已全部对齐工厂（反编译实证），inflateInit2 初始化正确（e18/e19）。
+
+### 下一步待办（换路径，不再 gdb）
+1. **工厂对照法**：反汇编工厂 inflate_blocks（2756B）与我方（4312B）逐块对比，定位我方多出的 1556 字节代码（嫌疑：多出的写 z/写缓冲区逻辑）。
+2. **window 越界检查**：工厂 inflate_codes 的 window 拷贝（strb [r1],[r1],#1，r1=s->window）边界 vs 我方；工厂 window 分配尺寸 vs 我方。
+3. **真机验证**：QEMU 下 factory 渲染 2 帧是菜单非 GB 游戏——需确认工厂在 QEMU 下 GB zip 是否真能解包（若工厂 QEMU 也崩，则"工厂能跑"仅真机成立，QEMU 环境本身不支持 GB 解压，需换真机/更真环境验证）。
