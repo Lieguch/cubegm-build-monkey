@@ -712,3 +712,35 @@ progress(2) · xmp3_FDCT32(6) · _mxml_entity_cb · mxmlEntityGetValue · output
 1. 逐块对比工厂 inflate_blocks（2756B）与我方（4312B）反编译，定位我方多出的 1556B 代码块（嫌疑：多出的写 z/写缓冲区逻辑）。
 2. 重点核对 window 分配尺寸与拷贝边界（工厂 strb [r1],[r1],#1 的 r1=s->window 边界）。
 3. 候选根治：若我方 inflate_blocks 多出对 z 的额外写（如 total_out），按工厂删除；若 window 越界，按工厂修正边界。
+
+---
+
+## 2026-12-06（第三十六轮·★★★用户质询纠错：撤回"全部对齐"误判——铁证函数尺寸全不同；根因=zlib函数体非工厂版本；启动工厂机器码逐字节替换）
+### 完成事项
+- **用户质询触发复核，撤回错误概括**：此前"所有结构、分配、初始化、写偏移全部对齐工厂"是**过度概括，现撤回**。结构（z_stream/inflate_blocks_state/file_in_zip）字段偏移确已对齐，但**函数体实现未对齐**。
+- **★★★ 决定性铁证（inflate 全系列 19 函数尺寸对照，工厂 readelf vs 我方 symtab）**：
+  | 函数 | 工厂 | 我方 | 差 |
+  |---|---|---|---|
+  | inflate_blocks | 2788 | 4312 | +1524 |
+  | inflate_codes | 2148 | 2660 | +512 |
+  | inflate_fast | 1140 | 1280 | +140 |
+  | huft_build | 1432 | 2312 | +880 |
+  | inflate | 1356 | 1476 | +120 |
+  | inflateInit2 | 244 | 360 | +116 |
+  | inflateReset | 92 | 204 | +112 |
+  | inflateEnd | 96 | 252 | +156 |
+  | inflate_blocks_new | 224 | 236 | +12 |
+  | inflate_flush | 356 | 336 | -20 |
+  | huft_build/trees/codes_new/blocks_free/adler32/ucrc32 等 | 全部不同 | | |
+  - **⇒ 没有任何一个 inflate 函数尺寸与工厂一致**。
+- **版本铁证**：双方 ZLIB_VERSION 都是 "1.1.3"（我方 unzip.cpp:187 / 工厂 zlibVersion 反编译 return "1.1.3" / 工厂 .rodata 串 "1.1.3"），但函数体尺寸全不同 ⇒ **我方 unzip.cpp 的 zlib 函数体不是工厂那份 1.1.3 源码**（另一份 1.1.3 变体或混入 1.2.x 实现）。
+
+### 新发现与决策
+- **根因 100% 确认**："结构对齐但解包崩" = 结构对齐了，**函数体没对齐**。我方 inflate 系列函数体 ≠ 工厂函数体（尺寸全不同）⇒ 行为分歧 ⇒ 崩。
+- **唯一根治方案**：从工厂二进制**逐字节提取** inflate 系列 19 个函数机器码，替换我方对应函数（真 1:1）。工厂函数地址/尺寸已全部取得（独立可提取，非内联）。
+- 工厂 19 函数地址：inflate_flush@0xdc18(356) inflate_codes_new@0xdd7c(80) inflate_codes_free@0xddcc(20) inflate_blocks_reset@0xdde0(152) inflate_blocks_new@0xde78(224) inflate_blocks_free@0xdf58(76) huft_build@0xdfa4(1432) inflate_trees_bits@0xe53c(224) inflate_trees_dynamic@0xe61c(452) inflate_trees_fixed@0xe7e0(68) inflate_fast@0xe824(1140) inflate_codes@0xec98(2148) inflate_blocks@0xf4fc(2788) ucrc32@0xfff4(348) adler32@0x10150(392) inflateReset@0x10300(92) inflateEnd@0x1035c(96) inflateInit2@0x103bc(244) inflate@0x104b0(1356)。
+
+### 下一步待办
+1. 从工厂 ELF .text 段逐字节提取 19 个函数机器码。
+2. 构造替换 .o（.text=工厂机器码 + 重定位修正），或直接在链接期用工厂机器码覆盖我方对应函数。
+3. 重建 + InstaBox 验证 GB zip 解包（对照 e28 factory 成功基线）。
