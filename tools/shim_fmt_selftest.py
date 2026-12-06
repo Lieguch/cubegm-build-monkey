@@ -60,6 +60,7 @@ HARNESS_HEAD = '''#include <stdio.h>
 #include <string.h>
 #include <stdlib.h>
 #include <sys/types.h>
+#include <sys/syscall.h>
 
 static char CAP[8192];
 static size_t CAPN;
