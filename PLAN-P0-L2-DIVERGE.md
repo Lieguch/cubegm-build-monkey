@@ -850,3 +850,21 @@ progress(2) · xmp3_FDCT32(6) · _mxml_entity_cb · mxmlEntityGetValue · output
 - **A. 真机验证**：QEMU 已证 factory 能解包（e28），真机无 QEMU shim/key2 干预更接近真实；若真机我方也崩则确证复刻缺陷，若真机成功则 QEMU 环境有未建模差异。
 - **B. 工厂反编译逐函数重写 inflate 系列**（唯一保证逐字节 1:1，但 Ghidra 伪 C 翻译工程量大、易错）。
 - **C. 定位我方 zlib 源码真实来源**：我方 unzip.cpp 注 "Wischik zip_utils tomyqg/helix_mp3 变体"——找到该变体原始源码，核对与工厂差异（可能是某 patch 级差异）。
+
+---
+
+## 2026-12-06（第四十二轮·★★联网溯源铁证：Wischik官方页证实当前版基于1.1.4（修1.1.3漏洞），早期版1.1.3；我方与工厂是不同Wischik变体（patch级差异），逐行等价≠逐字节等价）
+### 完成事项
+- **联网溯源（wischik.com 官方页 + DuiLib/CSDN 镜像）**：
+  - Wischik zip_utils 官方明言："This code is based on gzip **1.1.4**, which fixes a security vulnerability in 1.1.3. (An earlier version of my code used 1.1.3, and has crept into other codeproject articles...)"
+  - DuiLib/CSDN 镜像 unzip.cpp 头注："version 1.1.3" + "incorporate the bugfixes of 1.1.4"。
+  - 我方 unzip.cpp 头注："原始来源：Wischik zip_utils 的 tomyqg/helix_mp3 变体"，ZLIB_VERSION "1.1.3"。
+- **根因最终定性（C 路径完成）**：我方与工厂都是 Wischik 变体，但**我方取某个 1.1.3 基线变体、工厂取另一个变体**（1.1.4 bugfix 版或 tomyqg/helix 特定 patch）。**两者 inflate 实现有 patch 级差异**（19 函数尺寸全不同），逐行对照等价但**关键边界/字面有隐蔽差异** ⇒ 行为分歧 ⇒ 崩。
+
+### 新发现与决策
+- **逐行 C 对照已穷尽且等价**，**机器码对照量大**，**逐字节 1:1 唯一保证 = 工厂反编译逐函数重写 inflate 系列**（大工程）。
+- **QEMU 环境疑点**：e 系列实验带 shim（SFC 仿真/key2 seed/堆 poisoning），**QEMU 的 shim 可能引入未建模差异**；工厂 e28 成功也带同样 shim ⇒ shim 非差异源，但真机是最终裁判。
+
+### 下一步待办（建议优先级）
+- **A（首选·真机验证）**：把 R427 产物（sha cd5644e7）部署到真机 SF3000，跑 GB zip，看是否崩。真机无 QEMU 仿真层，是复刻正确性的最终裁判。若真机成功 ⇒ QEMU 环境有未建模差异，复刻本身正确；若真机也崩 ⇒ 确证 patch 级差异，转 B。
+- **B（兜底·工厂反编译重写）**：若真机也崩，用工厂反编译逐函数重写 inflate 系列（唯一保证逐字节 1:1）。
