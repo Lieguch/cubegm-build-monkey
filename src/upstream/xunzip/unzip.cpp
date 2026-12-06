@@ -264,14 +264,15 @@ typedef struct z_stream_s {
     uInt     avail_in;  // number of bytes available at next_in   +0x04
     uLong    total_in;  // total nb of input bytes read so far    +0x08
 
-    Byte    *next_out; // next output byte should be put there    +0x10
-    uInt     avail_out; // remaining free space at next_out       +0x14
+    Byte    *next_out; // next output byte should be put there    +0x0c
+    uInt     avail_out; // remaining free space at next_out       +0x10
+    uLong    total_out; // total nb of bytes output so far        +0x14
 
     /* ★★ 1:1 工厂（zlib 1.1.3 布局，反编译 FUN_000103bc/FUN_00010300/FUN_0000f4fc 三处实证）：
-     *   +0x18 msg（工厂 inflate 写 `*(char**)(param_1+0x18)="need dictionary"`；
-     *             1.1.3 无独立 total_out，msg 占此位）
+     *   +0x18 msg（工厂 inflate 写 `*(char**)(param_1+0x18)="need dictionary"`）
      *   +0x1c state（inflateInit2 `*(int*)(param_1+0x1c)=iVar3`；inflateReset `*(param_1+0x1c)`）
      *   +0x20 zalloc / +0x24 zfree / +0x28 opaque（inflateInit2/blocks_new 实证）
+     *   工厂 inflate_flush 实证 total_out@+0x14（`*(param_2+0x14)+=uVar4`）。
      *   此前我方 1.2.x 布局（total_out@0x18 8B / msg@0x20 / state@0x24 / zalloc@0x28 /
      *   zfree@0x2c）与工厂整体错位 ⇒ ZALLOC/ZFREE 宏与 inflate_blocks blx 读错字段 ⇒ 野指针。 */
     char     *msg;      // last error message, NULL if no error   +0x18
@@ -948,8 +949,9 @@ int inflate_flush(inflate_blocks_statef *s,z_streamp z,int r)
   if (n > z->avail_out) n = z->avail_out;
   if (n && r == Z_BUF_ERROR) r = Z_OK;
 
-  // update counters（★ 1:1 工厂：工厂 inflate_flush 只更新 avail_out(+0x14)，无 total_out 字段）
+  // update counters（★ 1:1 工厂 inflate_flush 实证：avail_out(+0x10)-=n 且 total_out(+0x14)+=n）
   z->avail_out -= n;
+  z->total_out += n;
 
   // update check information 
   if (s->checkfn != Z_NULL)
@@ -975,8 +977,9 @@ int inflate_flush(inflate_blocks_statef *s,z_streamp z,int r)
     if (n > z->avail_out) n = z->avail_out;
     if (n && r == Z_BUF_ERROR) r = Z_OK;
 
-    // update counters（★ 1:1 工厂：工厂 inflate_flush 只更新 avail_out(+0x14)，无 total_out 字段）
+    // update counters（★ 1:1 工厂 inflate_flush 实证：avail_out(+0x10)-=n 且 total_out(+0x14)+=n）
     z->avail_out -= n;
+    z->total_out += n;
 
     // update check information 
     if (s->checkfn != Z_NULL)
@@ -2362,8 +2365,8 @@ int inflateReset(z_streamp z)
 {
   if (z == Z_NULL || z->state == Z_NULL)
     return Z_STREAM_ERROR;
-  /* ★ 1:1 工厂（FUN_00010300）：inflateReset 清 total_in(+0x08)/avail_out(+0x14)/msg(+0x18)，
-   *   无 total_out 字段。工厂同时清 avail_out（1.2.x 不清），按工厂补。 */
+  /* ★ 1:1 工厂（FUN_00010300）：inflateReset 清 total_in(+0x08)/avail_out(+0x10)/msg(+0x18)。
+   *   工厂 reset 不清 total_out（+0x14）；total_out 由 unzReadCurrentFile 差分使用。 */
   z->total_in = 0;
   z->avail_out = 0;
   z->msg = Z_NULL;
