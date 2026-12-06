@@ -34,16 +34,16 @@ void progress(double dProgress,char *pszText)
   step.d = step.d + dProgress;       /* 累加增量 = 工厂 vadd.f64 */
   progress_stepcount = step.u;       /* 写回 */
   if (*pszText == '\0') {
-    RARCH_LOG("    %2.2f%%\n",step.d);
-    sprintf(acStack_120,"    %2.2f%%",step.d);
+    RARCH_LOG("    %2.2f%%\n",dProgress,SUB84(step.u,0),(gh_u4)(step.u>>0x20));
+    sprintf(acStack_120,"    %2.2f%%",(gh_u4)step.u,(gh_u4)(step.u>>0x20));
   }
   else if (dProgress == 0.0) {
     RARCH_LOG("00 Loading %s\n",pszText);
     sprintf(acStack_120,"Loading %s        ",pszText);
   }
   else {
-    RARCH_LOG("01 %s: %2.2f%%\n",pszText,step.d);
-    sprintf(acStack_120,"Loading: %2.2f%%",step.d);
+    RARCH_LOG("01 %s: %2.2f%%\n",pszText,SUB84(step.u,0),(gh_u4)(step.u>>0x20));
+    sprintf(acStack_120,"Loading: %2.2f%%",(gh_u4)step.u,(gh_u4)(step.u>>0x20));
   }
   OutRect._16_4_ = 0x500;
   OutRect._20_4_ = 0x2d0;
