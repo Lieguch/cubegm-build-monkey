@@ -911,3 +911,25 @@ progress(2) · xmp3_FDCT32(6) · _mxml_entity_cb · mxmlEntityGetValue · output
   - 真机成功 ⇒ QEMU 堆布局放大 benign 越界，复刻本身正确（可收尾，或进一步加固越界写）。
   - 真机也崩 ⇒ 需定位 QEMU 与真机的堆布局差异，或加固 COPY/copy 段的越界保护。
 - **请求用户真机部署验证**，或授权在源码层加固越界保护（如 COPY 段 f 加 window 边界 clamp，防御性但可能偏离工厂）。
+
+---
+
+## 2026-12-06（第四十五轮·★写指令对照：工厂inflate_codes 2处strb vs 我方3处（多1处LIT写），但属编译器展开差异不足以定性；源码级彻底穷尽全部等价）
+### 完成事项
+- **写指令对照（工厂 objdump vs 我方 capstone）**：
+  - 工厂 inflate_codes：**2 处 strb**（`ed74: strb r0,[lr]` LIT / `f160: strb r2,[lr]` COPY）+ str 字写。
+  - 我方 inflate_codes：**3 处 strb**（`0x53cbb8` COPY / `0x53cc0c` COPY / `0x53cd08` LIT）+ 113 str。
+  - 我方多 1 处 strb（0x53cd08 = LIT 的 OUTBYTE `*q++=c->sub.lit`，`ldr r1,[sb,#8]` 取字面量 + `strb r1,[r0],#1` 写 window）。
+  - **判定**：2vs3 差异属编译器展开差异（zig 把 LIT OUTBYTE 展开独立 strb，GCC 合并），**不足以定性为根因**。
+- **工厂 z=0x3ec3c4 段归属复核**：不在任何加载段（.bss 0x3b2178-0x3e1ad3，0x3ec3c4 超出）⇒ **工厂 z 也是堆上**（malloc），与我方（z=0x5503dc 堆上）一致 ⇒ "工厂 z 在 ELF 段内"假设证伪。
+- **双方 file_in_zip sizeof=108=0x6c 一致**（我方 4+56+48，工厂 malloc 0x6c）。
+
+### 新发现与决策
+- **源码级彻底穷尽，全部等价**：inflate_codes/inflate_fast/inflate_blocks/inflate_flush/unzReadCurrentFile 逐行等价；z_stream/inflate_blocks_state/file_in_zip 结构等价；malloc 尺寸等价；写指令基本等价（2vs3 strb 属编译器差异）。
+- **崩因最终定性**：源码逻辑等价但工厂成功我方崩 ⇒ 崩因**非源码逻辑**，而是 **QEMU 环境下我方二进制的内存布局/编译器产物差异**使某处 benign 越界写踩到关键数据。工厂（GCC 6.2/4.9）与我方（zig clang 21）编译产物不同是直接诱因。
+- **逐行源码对照、机器码对照、gdb watchpoint 全部穷尽/不可靠**。
+
+### 下一步待办（需用户决策）
+- **A. 真机验证（首选）**：R432 产物（`build/_r432_deliver/`，sha cd5644e7）部署真机 SF3000 跑 GB zip。真机无 QEMU/无 zig clang 产物差异，是最终裁判。
+- **B. 工厂 inflate_codes 机器码替换实验**：仅替换崩点所在单函数，验证是否我方 inflate_codes 机器码有越界 bug（PC 相对需修复，有风险）。
+- **C. 换编译器重编**：用 arm-linux-gnueabihf-gcc（与工厂同 GCC 系）重编 XUnzip.o，排除 zig clang 产物差异（最直接验证"编译器产物差异"假设）。
