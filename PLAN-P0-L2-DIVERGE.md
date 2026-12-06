@@ -783,3 +783,25 @@ progress(2) · xmp3_FDCT32(6) · _mxml_entity_cb · mxmlEntityGetValue · output
 3. 对外 3 条 bl→0x96d0（PLT）：解析其导入符号，重定位到我方对应 PLT/外部符号。
 4. 构造工厂 inflate.o（.text + 符号表 + 重定位），链接替换我方 inflate 系列。
 5. InstaBox 验证（对照 e28 factory 成功基线）。
+
+---
+
+## 2026-12-06（第三十九轮·★工厂inflate_codes完整反编译逐行对照：copy段f计算数学等价、m==0处理等价；s->write被踩行仍未定位；机器码替换有PC相对风险）
+### 完成事项
+- **工厂 inflate_codes 完整反编译（404行）逐行读取并对照我方**：
+  - **copy 段 f 源指针计算**（工厂第356-367行 LAB_0000f0cc）：`f = (q-window)<dist ? s->end+((q-window)-dist)（无符号回绕） : q-dist`；我方：`f = (q-window)<dist ? s->end-(dist-(q-window)) : q-dist`。**数学等价**（都 = s->end-dist+(q-window)），仅无符号回绕 vs 有符号减之分。
+  - **copy 循环 m==0 处理**（工厂第368-424行）：m==0 时判 `s->end==q` 回绕 → inflate_flush → 重算 m → m仍0 才 `goto ee8c`（退出+flush+return）；我方 NEEDOUT `if(m==0){WRAP if(m==0){FLUSH WRAP if(m==0) LEAVE}}`。**等价**。
+  - **START case0 do-while 循环**（R423 已修）。
+- **e30/e29 铁证复核**：inflate_codes 入口 s 全合法（e30），崩时 s->write=0x032be020 非法（e29）⇒ s->write 在执行中被踩，但工厂同结构不踩。
+- **机器码整体替换方案评估**：工厂 19 函数机器码已提取（build/_factory_inflate.json + _factory_inflate.S，35 处内部 bl 符号化），**但 PC 相对引用（字面量池/inflate_mask 表/字符串常量）搬移后会错位**，风险高。
+
+### 新发现与决策
+- **copy 段数学等价、m==0 处理等价** ⇒ s->write 被踩的确切行**不在 copy 段的显然分歧处**，逐行抠已多轮无果。
+- **gdb watchpoint 5 次失败（e21/e22/e23/e24/e31）**，qemu-user 下不可靠，永久停止。
+- **两条可行根治路径**（需用户决策）：
+  - **A. 工厂反编译人工翻译成可编译 C 重写 inflate_codes**（保证 1:1，但 Ghidra 伪 C 翻译易错，工程量大）。
+  - **B. 工厂机器码整体替换 + 修复 PC 相对引用**（逐字节 1:1，但需处理字面量池/inflate_mask/字符串的重定位，工程量大且需逐函数验证）。
+
+### 下一步待办
+1. 等用户决策 A/B 路径，或提出更优方案。
+2. 若继续：优先 A（人工翻译工厂 inflate_codes 为 C），因 B 的 PC 相对修复极易引入新错。
