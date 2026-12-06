@@ -1076,3 +1076,23 @@ progress(2) · xmp3_FDCT32(6) · _mxml_entity_cb · mxmlEntityGetValue · output
   - 真机也崩 ⇒ 真机日志定位越界写者。
 - **请求用户执行真机验证**（QEMU 侧已彻底穷尽，这是唯一能推进的确证手段）。
 - **备选（若用户不便真机）**：授权用工厂 inflate_blocks 机器码 + 修复 ARM↔Thumb interworking（工程极大），或接受"QEMU 验证止步、真机为最终验收"。
+
+---
+
+## 2026-12-06（第五十二轮·★★★e44工厂blx铁证+hufts分配对照：工厂blx时zfree=0xdc04/0xdc10有效而我方0xff040bc3垃圾；hufts分配8×1440双方一致；inflate链彻底穷尽，死结确认）
+### 完成事项
+- **★★★ e44 工厂 blx 铁证（决定性对照）**：工厂 inflate_blocks 的 4 处 blx（ZFREE/ZALLOC 调用点）目标：`r3=0xdc10`（BLX-1）/`r9=0xdc04`（BLX-2）——**都是有效代码地址**（工厂 .text 内 zfree/zcalloc 实现），**全程有效**，IBLK 7+ 次成功。**对照我方 e20：blx 目标 r2=0xff040bc3（垃圾）**。
+- **hufts 分配对照**：工厂 `zalloc(8, 0x5a0=1440)` = 8×1440；我方 `ZALLOC(z, sizeof(inflate_huft)=8, MANY=1440)` = 8×1440。**分配尺寸一致**。
+- **inflate_huft 结构**：word(4: Exop+Bits+pad) + base(4) = 8 字节，双方一致。
+
+### 新发现与决策
+- **根因最终铁证（死结确认）**：工厂 blx 时 zfree 有效（0xdc04/0xdc10）而我方垃圾（0xff040bc3）⇒ **我方二进制某处特有越界写踩 z->zfree**，工厂产物无此越界写。
+- **inflate 链彻底穷尽**：逻辑（逐行）/结构（z_stream/inflate_blocks_state/file_in_zip/internal_state/inflate_huft）/分配（hufts 8×1440/codes/window 32KB）/初始化（inflateInit2/blocks_new）/堆布局（z/s 相距 0x4094）——**全部与工厂等价**。
+- **越界写定位失败**：所有静态分析（逐行/结构/指令/分配）找不到我方特有越界写；gdb watchpoint 6 次失败（qemu-user 不可靠）。
+
+### 下一步待办（唯一可靠路径 = 真机验证，需用户物理操作）
+- **真机验证**：R439 产物（`build/_r439_deliver/`，sha 09c5b86b）部署真机 SF3000 跑 GB zip。
+  - 真机成功 ⇒ QEMU 放大 benign 越界，复刻正确（收尾）。
+  - 真机也崩 ⇒ 真机日志（dmesg/trace）定位越界写者。
+- **请求用户执行真机验证**（QEMU 侧已彻底穷尽，e44 已确证我方特有越界写但静态无法定位，真机是唯一裁决）。
+- **备选**：若用户不便真机，需授权"接受 QEMU 验证止步、真机为最终验收"，或投入工厂机器码 + ARM↔Thumb interworking 修复（工程极大）。
