@@ -15913,3 +15913,142 @@ QEMU 现实：`Load firmware.upk fail!` 打印后 **exited normally** ⇒ Update
 **新 classic PAT（scope=`repo`+`workflow`）**。拿到后即时路径：
 Contents API 逐文件推 或 Git Data API，全部 `--resolve api.github.com:443:20.205.243.168` 直连。
 （用户 MEMORY.md 已实证配方：bash 直调 curl、`cat x.json | curl -d @-`。）
+
+---
+
+## R374b · GitHub 推送完成（PAT 定位 + 通道恢复后当轮复测→推送→逐字节验证）
+
+### PAT 定位（用户提示检索项目记忆）
+`PROJECT-MEMORY.md:489` 记载：本项目专属 PAT 在 `D:/output/rkgame-1to1/.pat`（2026-11-30 更新，前缀 `github_pat_`，账号 Lieguch，用途=Contents API 推送 + dispatch diag-build）。此前只搜过 `ghp_` 前缀/grep include 模式，漏了隐藏文件 `.pat`——已找到（93 字符）。
+
+### 通道恢复当轮复测
+| 项 | 状态 |
+|---|---|
+| DNS api.github.com | 20.205.243.168（真实 IP，劫贴解除） |
+| 代理 api.github.com | 200 |
+| GET /user | **200 login=Lieguch** |
+| GET repos/Lieguch/cubegm-build-monkey | 200 |
+
+### 推送执行（tools/push_1to1.py，既定工作流）
+- `main`: `ff2e1212` → **`9bf7383a37f1`**（2026-12-04 06:17Z = 14:17 CST）
+- tree：**2052 文件**，truncated=False
+- workflow YAML 5 文件自检通过并推送（PAT 含 workflow scope）
+- blob sha 逐字节比对：`cgm_wrap.c c656f2c38f` ✓ / `cgm_diag.c d10fa61eba` ✓ / `fake_mem.c c415a3300eb5` ✓ / `drm_stub.c 984a1e527db6` ✓（本地算 sha1 blob 格式 == 远端）
+
+### 双托管现状
+| 托管 | ref | commit |
+|---|---|---|
+| GitHub | main | `9bf7383a`（Contents API 推送态） |
+| GitHub | master | `ff2e1212`（旧线，未动） |
+| CNB | master | `dbe2c4b`（git push 线，= 本地 HEAD） |
+
+---
+
+## R375 · 第33轮真机日志全量取证 + 整体问题定性（PauseMenu this_frame=0）
+
+### 33 轮时间线铁证（s1945p，街机 path）
+| ms | 事件 |
+|---|---|
+| 63530-64867 | ZIPNAME s1945p_000/001 扫描（12937 次 / 1.3s，slot 定位正常） |
+| 65366 | dlopen libemu_neogeo FAIL / libemu_capcom FAIL / **libemu_pgm OK / libemu_fba OK** + retro_* 全套 dlsym + access saves/ARCADE/s1945p.scf |
+| 65366→82849 | **17.5s retro_load_game 内部**（进度条来自 core progress_cb，对应用户"30秒ROM加载进度"） |
+| 82849 | dlsym retro_run / SetFrameSkip |
+| 82849→83866 | IOEV K 按键流 113 次（用户按键，声音有反馈） |
+| 83866→108630 | **24.7s 完全静默**（无任何 IOEV D/V/ENTER/EXIT，但 KS 心跳 24 次全程正常） |
+| 108630 | **SIGSEGV si_addr=0x00000000，PauseMenu+0x0 ← blockadaptive+0x0**（用户 select+start） |
+| 110458 | driver.so 二次 dlopen（= 设备重启后第二轮，A/S/D/V 各16次是重启后启动期） |
+
+### 根因链（源码+反汇编铁证）
+1. `DrawFrame.c:36 if (FrameSkip != 0) return;` → **this_frame 不更新**
+2. `Load_Proc2.c:130 FrameSkip = (skipCounter > 0)`，skipCounter 在**帧落后时 ++**（maxSkips=2）
+3. `PauseMenu` blk[0] = this_frame._0_4_（=BSS 初值 0）→ `blockadaptive` `iVar7 = *param_1` → **NULL 解引用**
+4. **工厂反汇编逐指令等价**（golden/factory.rkgame.bin 铁证）：
+   - 工厂 PauseMenu 0x300d8: `ldm r3,{r0-r3}` → `str r0,[sp,#0x20]` → `bl 0x27288` **无 NULL 检查**
+   - 工厂 DrawFrame 0x2b53ac: `subs r6,r0,#0`+`popeq`（NULL 退）/ `cmp r3,#0`+`popne`（FrameSkip 退）/ `str r6,[r3]`~`str r7,[r3,#0xc]`（this_frame 写）——与我们的源码**逐条对应**
+5. ⇒ **非复刻缺陷**：复刻版行为与工厂一致；真机崩 = **core（libemu_fba.so 原厂件，红线不动）不出帧** + **工厂原生脆弱性**（this_frame=0 时 PauseMenu 必崩）的组合。
+
+### 整体问题结论（对“所有街机 core”共性成立）
+- 共性链：`retro_run 后 core 不出帧（无 IOEV D/V）→ this_frame 保持 0 → select+start 暂停菜单 → blockadaptive NULL 解引用 → 重启`。
+- KOF（第32轮）与 1945（第33轮）同一脆弱性，只是前者崩在更早的 Core_Load。
+- **复刻侧若要"比原厂稳"= 显式偏离工厂**（如 PauseMenu 加 this_frame 保护 / 不出帧时不给暂停）——属产品决策，需用户确认；默认 1:1 口径 = 不偏离。
+
+### QEMU 侧状态（环境层障碍，铁证）
+- autorun 被 spi_driver_init()==0 挡（shim SFC 仿真应答 CRC32=0000 不符原厂）：375c/375d/375e(×3) 均 BOOT 即退；375b 时序偶发可过。
+- gdb `return 1` 受 debug 信息限制失败；内存 patch（`movs r0,#1; bx lr`）执行成功（bp1 命中+patch）但程序后续仍在 firmware.upk 后退出（spi 之外还有拦路点，未定位到 MAIN）。
+- ⇒ QEMU 复现 core 不出帧需先解决 SPI 环境链（`UpdateROM`/`ShareMemCreat` 之后的拦路点），列为 QEMU 侧独立任务。
+
+---
+
+## R376 · 日志体系澄清（用户质询“即 diag 又 rkgame.log 怎么安排的”）+ 安排认领
+
+### 三层日志事实（铁证，非编排）
+| 层 | 文件 | 归属 | 写什么 | 谁消费 |
+|---|---|---|---|---|
+| 1 原厂机制 | `menu.log` | **复刻版保留的原厂功能**（LoadMenuLog/SaveMenuLog，444B） | 光标/收藏/recent 持久化 | behav_capture 主判据 |
+| 2 复刻版业务日志 | `rkgame.log` | **我们 rebuild 自写**（RARCH_LOG；设备日志头 `rkgame v1.7.0 (rebuild)`） | 启动/config/UI/menu 业务语义 | stage_sd_round5.py:93 要求随卡发我 |
+| 3 诊断仪 | `_diag/trace.log`+`crash.txt`+`env.txt`+`maps` | cgm_diag（编进 rkgame.diag） | IO/DL/ring/maps/崩点 | 主证据源 |
+
+原始依据：`tools/behav_capture.sh:14,22`（menu.log 才是真机日志名，rkgame.log 仅兼容兜底——**指采集判据主次**）；`tools/stage_sd_round5.py:93`（rkgame.log = 应用自己的日志，RARCH_LOG 写在那里）。
+
+### 认领（安排失误）
+- 33 轮第一轮“选中→retro_load_game→不出帧”的**业务语义**本应由 rkgame.log 承载，而它**被设备重启 truncate 丢了**（K 盘现存仅两轮后 42 秒）。
+- 前序轮次我把 rkgame.log 定为“兜底”后**没有盯它的健壮性缺口**（重启丢日志）——这是安排失误：应在第一阶段就要求日志 append 或双文件轮转。
+- 所幸“core 不出帧”的定性不依赖它（trace 的 dlopen/retro_/无帧事件链已足够，见 R375）。
+
+### 修正安排（本轮起）
+1. 真机采集清单：`rkgame.log` 与 `_diag/` **同级必采**（已有 stage 脚本要求，本周起执行）。
+2. 复刻侧待办（诊断设施，不触及 1:1 判据）：rkgame.log 写打开模式 `w`→`a`（append，重启不丢）；若写入点在 rebuild 日志模块，随 R364 一起改。
+
+---
+
+## R377 · 计划建立 + 根因链收敛（纠正两处上一轮错误）
+
+### 计划
+- 名称/路径：`PLAN-P0-L2-DIVERGE.md`，四段式增量记录契约已立。
+
+### 纠正（上一轮两处错，铁证）
+1. "FilePreEmu/SeletEmuCore=游戏路径唯一 DIVERGE" **错** —— 是 INLINE-MOVE 判据缺口（strlen 被内联），`dce_ref_diff.txt` 两函数 Δ=0 通过；§0.41(R93) 已收紧判据，真实 DIVERGE=27。
+2. "load_game 期 ROM 零读取" **错** —— SUMMARY `fread1=23920273`（23.9MB 大读），core 确实读了 ROM。
+
+### 铁证结论
+- IOEV tag：D=dispFlip入口 / V=dispFlip返回 / A=AudioProcess / K=ReadJoystick（cgm_probe_io 调用点逐一定位）。
+- **打点饱和伪影**：D/V/A 均 `if(c++<16)` 只打前 16 次 ⇒ "游戏期 D=0≠不出帧"（不可作判据）。
+- 唯一硬判据 = `this_frame=0`（si_addr=0 铁证）。this_frame._0_4_ 唯一正常写入点=DrawFrame，工厂反汇编逐指令对齐（R375）⇒ 根因在 core 未回 video_refresh（DrawFrame 未被调 或 param_1==NULL），**非复刻侧 DrawFrame/dispFlip 缺陷**。
+- 注册链 Load_Proc1 源码+工厂反汇编+rodata 字符串三者对齐。
+
+### 卡点（已在计划中登记）
+QEMU 卡 spi_driver_init()==0 环境链，动态观察 DrawFrame 回调不可行。下一步解锁 SPI 环境链。
+
+---
+
+## R380 · QEMU 街机路径首次打通 + 崩点定位（DAT_003af29c 画布未分配）
+
+### 铁证
+- QEMU autorun=/000/1941.zip → run_game(0x5d2934) → FBA_Load(0x5d1f74) 断点命中，lr=0x5d29f0=run_game 返回处 ⇒ autorun→run_game→FBA_Load 全链复现。
+- 崩点：core 回调 progress(0x5c89e8=progress+0x138)→memset(r0=0xD2000, 0, 0x167f8) SIGSEGV。
+- 根因：progress 用 `DAT_003af29c`（游戏画布）作 memset 基址，但该画布仅 main_Menu.c:57/JoystickTest.c:41 malloc；autorun 路径 InitScr 只分配 scr_buf，不分配 DAT_003af29c ⇒ 画布=0 ⇒ 野地址崩。
+
+### 判定
+- QEMU autorun 崩 = 环境前置缺失（真机从菜单进入，不走 autorun 直进游戏）。非复刻缺陷。
+- 真机 33 轮 this_frame=0 "不出帧" 是独立 L3 问题，需重点继续。
+
+### 下一步
+- QEMU 改走 main_Menu 路径（清 autorun）复现真机完整链路，或 autorun 路径补画布分配。
+- 真机：诊断仪打点放开覆盖游戏期（用户侧拷贝新诊断版）。
+
+---
+
+## R383 · DrawFrame 判定实验（决定性）+ core 分发差异闭合
+
+### 铁证
+- 决定性 gdb（跳过 progress 断 DrawFrame）：1941.zip 走 mame2000 core，崩在 retro_load_game（libemu_mame2000.so+0x21fda8，`ldr r6,[r5,#0x18]` r5=0 野指针）。
+- core 分发差异铁证：真机 33 轮 s1945p = neogeo FAIL→capcom FAIL→pgm→fba（retro_run 来自 fba）；QEMU 1941 = mame2000（1941 属 CPS，config.xml libemu_cps2.so）。
+- 真机 ROM = /mnt/sdcard/000/s1945p.zip（散落独立 zip）。
+
+### 判定
+- QEMU 缺 pgm/fba 系 ROM（仅 1941=CPS），无法复现 s1945p 出帧路径。环境 ROM 缺口，非复刻缺陷。
+- DrawFrame 是否被 core 回调，需真机同款 pgm/fba ROM 或真机下轮诊断日志。
+
+### 下一步
+- 用户提供 s1945p.zip（或 pgm/fba 系街机 ROM）→ QEMU 断 DrawFrame。
+- 真机：拷新诊断版，D/V/A 打点放开。
