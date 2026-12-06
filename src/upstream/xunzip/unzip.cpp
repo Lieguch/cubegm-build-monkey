@@ -3593,9 +3593,14 @@ int unzOpenCurrentFile (unzFile file)
 
 	if (!Store)
 	{
-	  pfile_in_zip_read_info->stream.zalloc = (alloc_func)0;
+	  /* ★ 1:1 工厂（FUN_000120b4）：工厂清零序列 = __ptr[9]/[10]/[0xb]=0，
+	   *   即 stream+0x24(zfree)/+0x28(opaque)/+0x2c(data_type)；
+	   *   此前 1.2.x 只清 zalloc/zfree/opaque 三项，malloc 不清零 ⇒ data_type 残留垃圾
+	   *   ⇒ inflateInit2 里 ZALLOC 读到垃圾 zalloc。按工厂补全（含 data_type）。 */
 	  pfile_in_zip_read_info->stream.zfree = (free_func)0;
 	  pfile_in_zip_read_info->stream.opaque = (voidpf)0;
+	  pfile_in_zip_read_info->stream.data_type = 0;
+	  pfile_in_zip_read_info->stream.zalloc = (alloc_func)0;
 
           err=inflateInit2(&pfile_in_zip_read_info->stream);
 	  if (err == Z_OK)
