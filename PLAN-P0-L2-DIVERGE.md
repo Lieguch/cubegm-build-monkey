@@ -623,3 +623,25 @@ progress(2) · xmp3_FDCT32(6) · _mxml_entity_cb · mxmlEntityGetValue · output
 1. 等 `1to1-qemu-behav`（run 410）与 `1to1-verify`（run 443）完成，查差分结论（zip 路径 factory vs rebuild）。
 2. 若差分确认 rebuild 在 zip 路径与 factory 发散，结合 CI 构建产物定位并修复（源码级，不再反汇编）。
 3. 持续监控 Actions 状态，主动修复（不等催促）。
+
+---
+
+## 2026-12-06（第三十二轮·GitHub构建打通+1to1-verify门禁失败定位与根因修复）
+### 完成事项
+- GitHub Actions 构建链路已通（R413：src/data+golden 入库后 commit 触发 `rkgame-rebuild` success + qemu e2e PASS）。
+- **1to1-verify(443) failure，精确定位两个门禁失败（过程可查错）**：
+  1. **宿主编译失败**：`shim_fmt_selftest.py` 生成的 `_fmt_test.c` 缺 `sys/syscall.h` ⇒ `syscall`/`__NR_openat/__NR_write/__NR_fdatasync/__NR_close` 未声明。
+  2. **新增漏参 2 处**（真实复刻缺陷）：`FUN_00029b44_progress` 调用 `RARCH_LOG`/`sprintf`，**工厂反编译 4 参、复刻源码 2-3 参**（少传增量/step 高4字节）⇒ ARM 上漏参寄存器垃圾。
+- **根因修复（源码级，非临时补丁）**：
+  - `progress.c`：4 处 `RARCH_LOG`/`sprintf` 对齐工厂反编译 4 参（`dProgress` + `SUB84(step.u,0)` + `(gh_u4)(step.u>>0x20)`）。
+  - `shim_fmt_selftest.py`：HARNESS_HEAD 补 `#include <sys/syscall.h>`。
+  - 提交 R414，推送 commit `97cb04a`，触发 4 个 workflow 重跑（1to1-verify 444 / rkgame-rebuild 1462 / 1to1-qemu-behav 411 / toolchain-ab 146）。
+
+### 新发现与决策
+- 门禁失败是复刻源码真实缺陷（漏参），根因对齐工厂反编译修复，非环境问题。
+- 本机 Windows(mingw) 无 sys/syscall.h 属环境差异；CI(Linux) 有，修复有效。
+
+### 下一步待办
+1. 等 1to1-verify(444) 完成，确认两处修复使门禁 PASS（主动监控）。
+2. 若仍有失败，按日志继续定位根因修复。
+3. 1to1-qemu-behav(411) 差分结论（zip 路径）出来后，验证非街机 zip 解包是否仍发散。
