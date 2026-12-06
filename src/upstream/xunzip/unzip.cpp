@@ -1094,16 +1094,32 @@ int inflate_codes(inflate_blocks_statef *s, z_streamp z, int r)
   {             // waiting for "i:"=input, "o:"=output, "x:"=nothing
     case START:         // x: set up for LEN
 #ifndef SLOW
-      if (m >= 258 && n >= 10)
+      /* ★★ 1:1 工厂（FUN_0000ec98 case0 / switchD_0000ed00_caseD_0 反编译实证）：
+       *   工厂是 **do-while 循环反复调 inflate_fast** 直到 m/n 不足，而我方原版是
+       *   **单次 if** 调一次就 fall through 进 LEN。当一块数据需多次 inflate_fast
+       *   解压时，我方提前进 LEN 逐字节解码 ⇒ 与工厂数据流分歧 ⇒ 踩坏 z_stream
+       *   （zfree 被写坏 ⇒ inflate_blocks 的 ZFREE blx 野指针）。
+       *   工厂进入条件（反编译）：bVar24=(0x100<m) && !bVar23，bVar23=(m==0x101)，
+       *   且 m>0x101 时改用 (8<n)&&(n==9)——即 m>256&&n>8 排除 m==257/n==9。
+       *   因 m>=258 时 m 不可能==257、n>=10 时 n 不可能==9，该排除冗余，
+       *   等价于 zlib 1.1.3 官方 inffast.c 注释的 "m>=258 && n>=10"。
+       *   改为循环：r==Z_OK 时继续反复 inflate_fast（工厂 LAB_0000ed8c 回环），
+       *   r!=Z_OK 时按 Z_STREAM_END→WASH / 其它→BADCODE 退出。 */
+      for (;;)
       {
-        UPDATE
-        r = inflate_fast(c->lbits, c->dbits, c->ltree, c->dtree, s, z);
-        LOAD
-        if (r != Z_OK)
+        if (m >= 258 && n >= 10)
         {
-          c->mode = r == Z_STREAM_END ? WASH : BADCODE;
-          break;
+          UPDATE
+          r = inflate_fast(c->lbits, c->dbits, c->ltree, c->dtree, s, z);
+          LOAD
+          if (r != Z_OK)
+          {
+            c->mode = r == Z_STREAM_END ? WASH : BADCODE;
+            break;
+          }
+          /* r == Z_OK：工厂回环继续反复 inflate_fast（LOAD 已刷新 m/n） */
         }
+        else break;   /* m/n 不足 → 退出循环进 LEN（工厂 LAB_0000ed8c 之后） */
       }
 #endif // !SLOW
       c->sub.code.need = c->lbits;
