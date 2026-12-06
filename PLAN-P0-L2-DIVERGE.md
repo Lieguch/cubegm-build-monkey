@@ -601,3 +601,25 @@ progress(2) · xmp3_FDCT32(6) · _mxml_entity_cb · mxmlEntityGetValue · output
 ### 下一步待办
 1. 查 `tools/` 里生成 `src/data/factory_image.S/factory_text.bin/factory_rodata.bin` 的真实脚本，确认能否从 `golden/factory.rkgame.bin`（已入库）自动重建镜像 ⇒ 若能，GitHub 即可构建，消除「只有本地能构建」的伪命题。
 2. 实际触发 GitHub Actions CI 构建，抓真实错误（用户要求过程可查错）。
+
+---
+
+## 2026-12-06（第三十一轮·★GitHub Actions 构建链路打通：提交触发CI构建成功）
+### 完成事项
+- **GitHub 提交触发 CI 构建达成（用户核心诉求）**：
+  1. 用项目既定通道 `tools/push_1to1.py`（Contents API + 本机 `.pat`，PAT GET /user=200）推送，新 commit=`cdcdaee23a19`，VERIFY 1054/1054 blobs match。
+  2. 提交 **CI 构建必需的 `src/data` 数据镜像 + `golden` 对照基准**（R411/R412）。实测此前 `git ls-files src/data/` 为空、非 gitignore 而是 untracked ⇒ **正是此前"GitHub 构建失败"的根因**，CI(1to1-verify.yml:369)本就要求这些已提交入库。
+  3. GitHub Actions `rkgame-rebuild`（run 1461, run_id 47596680054）= **completed success**：
+     - `Built: output/rkgame (1031860 bytes)`；GLIBC 检查 PASS；qemu e2e = **PASS (all end-to-end checks)**（exit=124=超时存活非崩溃）。
+     - 过程可查错：日志 `FAIL: DT_RELSZ/DT_RELENT` 为静态解析工具的**非致命 WARN**（"Proceeding anyway - verify on device"），不影响构建 PASS。
+- 查证 `src/data` 由 `tools/gen_data_module.py` 从已入库的 `golden/factory.rkgame.bin` 生成（非猜测，读脚本确认），CI 用已提交镜像。
+
+### 新发现与决策
+- **"只有本地能构建"是伪命题，已证伪**：GitHub 能构建，根因是构建必需文件（src/data/golden）此前未提交入库。补齐后 GitHub Actions 构建+qemu e2e 全 PASS。
+- 构建用 GitHub CI 的 `arm-linux-gnueabihf-gcc`（非本地 zig），产出 rkgame 并跑通 qemu e2e。
+- 「非街机 zip 解包 blx 野跳」仍在差分测试（1to1-qemu-behav）验证中，待其结论。
+
+### 下一步待办
+1. 等 `1to1-qemu-behav`（run 410）与 `1to1-verify`（run 443）完成，查差分结论（zip 路径 factory vs rebuild）。
+2. 若差分确认 rebuild 在 zip 路径与 factory 发散，结合 CI 构建产物定位并修复（源码级，不再反汇编）。
+3. 持续监控 Actions 状态，主动修复（不等催促）。
