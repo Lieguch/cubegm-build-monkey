@@ -1035,3 +1035,25 @@ progress(2) · xmp3_FDCT32(6) · _mxml_entity_cb · mxmlEntityGetValue · output
   - 真机成功 ⇒ QEMU 环境放大 benign 越界，复刻本身正确（收尾）。
   - 真机也崩 ⇒ 需真机端日志（dmesg/trace）定位越界写者。
 - **请求用户执行真机验证**，或提供真机调试通道。
+
+---
+
+## 2026-12-06（第五十轮·★★e42工厂s结构对照：双方window 32KB/write/read/window初始同址完全等价；internal_state也等价(state+0x14=blocks双方一致)；QEMU全实验穷尽）
+### 完成事项
+- **e42 工厂 s 结构对照（决定性）**：工厂 inflate_blocks 入口 `s=0x3f0458 z=0x3ec3c4 s.write=0x3f31a8 s.end=0x3fb1a8 s.window=0x3f31a8 s.read=0x3f31a8 s.mode=0`，window=0x8000=32KB，write/read/window 初始同址，mode 0→6 推进正常（IBLK 反复 7+ 次）。**与我方 e30（s=0x554470 window 32KB write/read/window 同址）完全等价**。
+- **internal_state 对照**：工厂 inflateInit2 `ZALLOC(1,0x18)` 分配 24 字节，`state+0x14=blocks` 写 0；我方 internal_state sizeof=24=0x18（mode4+sub8+nowrap4+wbits4+blocks4），blocks@+0x14。**双方等价**。
+- **shim poisoning 审视**：POISON_DEPTH=192 硬编（不可 env 禁），但 poisoning 在 constructor（main 前）污染**栈**，z/s 在**堆**上，不该被踩；且崩溃值 0xff040bc2 ≠ poison 字节 0xA5A5A5A5 ⇒ 非 poisoning 直接踩。
+
+### 新发现与决策
+- **QEMU 全实验穷尽**：inflate 系列逻辑/结构/s/z 初始状态/internal_state/shim poisoning——全部等价或排除。工厂 IBLK 反复 7+ 次成功而我方第一次 inflate_blocks 就崩，**双方 s/z/结构/逻辑全等价**。
+- **崩因最终定性（死结）**：崩因在 **QEMU 环境下我方二进制的某处隐蔽越界写**（发生在 inflate_blocks 被调用前的初始化链，或 inflate 执行中经 s 间接），静态分析（逐行/结构/指令）与 QEMU 动态（gdb watchpoint 6 次失败）均无法定位。**工厂（GCC 产物）与我方（任何编译器/优化）二进制不同 ⇒ 越界写行为不同**。
+- **唯一可靠裁决 = 真机**（无 QEMU/shim/堆布局真实）。
+
+### 下一步待办（唯一可靠路径，需用户物理操作）
+- **真机验证**：R439 产物（`build/_r439_deliver/`，sha 09c5b86b，含 total_out 差分修复 + 全部结构对齐 + inflate 全系列 + GCC6.3 验证过的源码）部署真机 SF3000 跑 GB zip：
+  1. 替换真机 `/sdcard/cubegm/rkgame`。
+  2. autorun 跑 GB zip（如 `/sdcard/006/gb_test.zip`）。
+  3. 观察崩/游戏画面。
+  - 真机成功 ⇒ QEMU 放大 benign 越界，复刻正确（收尾）。
+  - 真机也崩 ⇒ 真机端日志（dmesg/trace）定位越界写者。
+- **请求用户执行真机验证**（这是当前唯一能推进的确证手段；QEMU 侧已彻底穷尽）。
