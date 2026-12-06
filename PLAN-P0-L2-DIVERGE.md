@@ -933,3 +933,28 @@ progress(2) · xmp3_FDCT32(6) · _mxml_entity_cb · mxmlEntityGetValue · output
 - **A. 真机验证（首选）**：R432 产物（`build/_r432_deliver/`，sha cd5644e7）部署真机 SF3000 跑 GB zip。真机无 QEMU/无 zig clang 产物差异，是最终裁判。
 - **B. 工厂 inflate_codes 机器码替换实验**：仅替换崩点所在单函数，验证是否我方 inflate_codes 机器码有越界 bug（PC 相对需修复，有风险）。
 - **C. 换编译器重编**：用 arm-linux-gnueabihf-gcc（与工厂同 GCC 系）重编 XUnzip.o，排除 zig clang 产物差异（最直接验证"编译器产物差异"假设）。
+
+---
+
+## 2026-12-06（第四十六轮·★★e36证伪优化级别假设：-Os尺寸接近工厂(inflate_codes 2168vs2148)但仍崩(blx野指针同点)⇒根因非优化级别；所有不需真机手段穷尽）
+### 完成事项
+- **优化级别对照实验（C 路径）**：
+  - zig -O0：inflate_codes 46272 / blocks 58808 / huft 16168（过大）。
+  - zig -Os：inflate_codes **2168** / blocks 3396 / huft 1268（**最接近工厂 2148/2788/1432**）。
+  - zig -O2：inflate_codes 2716 / blocks 4312 / huft 2312（偏大）。
+  - **e36（-Os 重建 sha 71d46cf9）**：仍崩 `pc=0xff040bc2 lr=0x53da84`（inflate_blocks blx 野指针，与 R421 前同类）。
+- **结论**：**-Os 尺寸接近工厂但仍崩 ⇒ 优化级别差异假设证伪**。根因既非源码逻辑（已等价）、亦非优化级别、亦非结构/malloc 尺寸（已等价）。
+
+### 新发现与决策
+- **所有不需真机的手段已穷尽**：
+  - 逐行源码对照（inflate 全系列 + unzReadCurrentFile + 结构 + 宏）：全部与工厂/官方等价。
+  - 结构/malloc 尺寸对照：全部等价（file_in_zip 108=0x6c 双方一致）。
+  - 优化级别对照：-Os 接近工厂仍崩（证伪）。
+  - 机器码对照/替换：工具链不可靠（字面量解析误读）。
+  - gdb watchpoint：6 次失败（qemu-user 不可靠）。
+- **崩因最终定性**：源码逻辑等价、结构等价、优化级别非根因，但工厂（GCC 6.2/4.9 产物）QEMU 成功而我方（zig clang 21 产物）崩 ⇒ 崩因在 **zig clang 编译产物的某处与 GCC 产物的隐蔽差异**（非优化级别，可能是指令选择/寄存器分配/UB 处理），使某处 benign 越界写踩到 zfree。
+
+### 下一步待办（需用户决策，真机为首选）
+- **A. 真机验证（首选·最终裁判）**：R435 产物（`build/_r435_deliver/`，sha 71d46cf9）部署真机 SF3000 跑 GB zip。真机无 QEMU、无 zig clang 产物差异暴露路径不同。
+- **B. 用工厂同款 GCC 重编**：InstaBox 缺 cc1plus（C++ 前端），需装 g++-arm-linux-gnueabihf 或用 Docker GCC 6.2/4.9 工具链重编 XUnzip.o，彻底排除 zig clang 产物差异。
+- **C. 定位 zig clang 产物的隐蔽越界**：对 -Os 产物做指令级审计，找工厂 GCC 产物没有的越界写指令。
