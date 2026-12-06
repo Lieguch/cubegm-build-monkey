@@ -744,3 +744,23 @@ progress(2) · xmp3_FDCT32(6) · _mxml_entity_cb · mxmlEntityGetValue · output
 1. 从工厂 ELF .text 段逐字节提取 19 个函数机器码。
 2. 构造替换 .o（.text=工厂机器码 + 重定位修正），或直接在链接期用工厂机器码覆盖我方对应函数。
 3. 重建 + InstaBox 验证 GB zip 解包（对照 e28 factory 成功基线）。
+
+---
+
+## 2026-12-06（第三十七轮·★用户纠错回归源码级：inflate_codes START 循环改造生效（崩点从 inflate_blocks 移到 inflate_codes），暴露下一处分歧 s->write 被踩）
+### 完成事项
+- **用户纠错**：停止对比机器码尺寸，回归源码级调试/修复/复刻（本地有工厂反编译 C 代码 + 我方源码）。
+- **源码级根因①（R423 已修）**：我方 inflate_codes START case 是**单次 if** 调 inflate_fast，工厂（FUN_0000ec98 case0/switchD_0000ed00_caseD_0）是 **do-while 循环反复调**直到 m/n 不足。已改为循环（unzip.cpp START case），inflate_codes 2660→2716。
+- **e29 验证（R423）**：崩点**完全改变**——旧 `pc=0xff040bc2 lr=0x53e194`（inflate_blocks blx zfree 野指针）→ 新 `pc=0x53cc90 lr=0xfffdfff7`（inflate_codes 内 strb 写非法地址）。**循环改造生效**（不再崩 inflate_blocks），但暴露下一处分歧。
+- **源码级根因②（新崩点）**：e29 崩在 inflate_codes COPY 段 `strb r2,[r1],#1`，r1=q=0x032be020（非法）。q 来自 LOAD（q=s->write）⇒ **s->write 被写坏**。r5=0x5503dc（z 正确）。
+- **官方源码核对**：zlib 1.1.3 inffast.c 注释 "m>=258 && n>=10"，与我方条件一致；工厂排除 m==257/n==9 冗余（m>=258 时不可能==257）。
+
+### 新发现与决策
+- **R423 循环改造方向正确**（崩点移动证明），但 inflate_codes 仍与工厂不同源（2716 vs 2148），还有未对齐分歧。
+- **新分歧**：s->write 被写坏（→ q 非法 → strb 踩非法地址）。s 是 inflate_blocks_new 分配（0x40 字节），write@+0x34。谁写坏 s->write 待查。
+- **决策**：inflate_codes 与我方不同源，逐点修不可穷尽。**最可靠根治 = 用工厂反编译逐行重写我方 inflate 系列**（尤其 inflate_codes/inflate_blocks/inflate_fast）。
+
+### 下一步待办
+1. 用工厂反编译 FUN_0000ec98（inflate_codes）逐行对照我方 inflate_codes，定位 s->write 被踩的确切源码分歧。
+2. 或系统性用工厂反编译重写 inflate_codes/inflate_blocks/inflate_fast 三个核心函数。
+3. 每改一处即 InstaBox 验证（对照 e28 factory 成功基线 + e29 新崩点）。
