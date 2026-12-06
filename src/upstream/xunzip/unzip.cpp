@@ -260,24 +260,30 @@ typedef void   (*free_func)  (voidpf opaque, voidpf address);
 struct internal_state;
 
 typedef struct z_stream_s {
-    Byte    *next_in;  // next input byte
-    uInt     avail_in;  // number of bytes available at next_in
-    uLong    total_in;  // total nb of input bytes read so far
+    Byte    *next_in;  // next input byte            +0x00
+    uInt     avail_in;  // number of bytes available at next_in   +0x04
+    uLong    total_in;  // total nb of input bytes read so far    +0x08
 
-    Byte    *next_out; // next output byte should be put there
-    uInt     avail_out; // remaining free space at next_out
-    uLong    total_out; // total nb of bytes output so far
+    Byte    *next_out; // next output byte should be put there    +0x10
+    uInt     avail_out; // remaining free space at next_out       +0x14
 
-    char     *msg;      // last error message, NULL if no error
-    struct internal_state *state; // not visible by applications
+    /* ★★ 1:1 工厂（zlib 1.1.3 布局，反编译 FUN_000103bc/FUN_00010300/FUN_0000f4fc 三处实证）：
+     *   +0x18 msg（工厂 inflate 写 `*(char**)(param_1+0x18)="need dictionary"`；
+     *             1.1.3 无独立 total_out，msg 占此位）
+     *   +0x1c state（inflateInit2 `*(int*)(param_1+0x1c)=iVar3`；inflateReset `*(param_1+0x1c)`）
+     *   +0x20 zalloc / +0x24 zfree / +0x28 opaque（inflateInit2/blocks_new 实证）
+     *   此前我方 1.2.x 布局（total_out@0x18 8B / msg@0x20 / state@0x24 / zalloc@0x28 /
+     *   zfree@0x2c）与工厂整体错位 ⇒ ZALLOC/ZFREE 宏与 inflate_blocks blx 读错字段 ⇒ 野指针。 */
+    char     *msg;      // last error message, NULL if no error   +0x18
+    struct internal_state *state; // not visible by applications   +0x1c
 
-    alloc_func zalloc;  // used to allocate the internal state
-    free_func  zfree;   // used to free the internal state
-    voidpf     opaque;  // private data object passed to zalloc and zfree
+    alloc_func zalloc;  // used to allocate the internal state    +0x20
+    free_func  zfree;   // used to free the internal state        +0x24
+    voidpf     opaque;  // private data object passed to zalloc and zfree  +0x28
 
-    int     data_type;  // best guess about the data type: ascii or binary
-    uLong   adler;      // adler32 value of the uncompressed data
-    uLong   reserved;   // reserved for future use
+    int     data_type;  // best guess about the data type: ascii or binary  +0x2c
+    uLong   adler;      // adler32 value of the uncompressed data  +0x30
+    uLong   reserved;   // reserved for future use                +0x34
 } z_stream;
 
 typedef z_stream *z_streamp;
@@ -942,9 +948,8 @@ int inflate_flush(inflate_blocks_statef *s,z_streamp z,int r)
   if (n > z->avail_out) n = z->avail_out;
   if (n && r == Z_BUF_ERROR) r = Z_OK;
 
-  // update counters
+  // update counters（★ 1:1 工厂：工厂 inflate_flush 只更新 avail_out(+0x14)，无 total_out 字段）
   z->avail_out -= n;
-  z->total_out += n;
 
   // update check information 
   if (s->checkfn != Z_NULL)
@@ -970,9 +975,8 @@ int inflate_flush(inflate_blocks_statef *s,z_streamp z,int r)
     if (n > z->avail_out) n = z->avail_out;
     if (n && r == Z_BUF_ERROR) r = Z_OK;
 
-    // update counters 
+    // update counters（★ 1:1 工厂：工厂 inflate_flush 只更新 avail_out(+0x14)，无 total_out 字段）
     z->avail_out -= n;
-    z->total_out += n;
 
     // update check information 
     if (s->checkfn != Z_NULL)
@@ -1421,7 +1425,7 @@ int inflate_blocks(inflate_blocks_statef *s, z_streamp z, int r)
       if ((s->sub.left -= t) != 0)
         break;
       Tracev((stderr, "inflate:       stored end, %lu total out\n",
-              z->total_out + (q >= s->read ? q - s->read :
+              (q >= s->read ? q - s->read :
               (s->end - s->read) + (q - s->window))));
       s->mode = s->last ? IBM_DRY : IBM_TYPE;
       break;
@@ -1550,7 +1554,7 @@ int inflate_blocks(inflate_blocks_statef *s, z_streamp z, int r)
       inflate_codes_free(s->sub.decode.codes, z);
       LOAD
       Tracev((stderr, "inflate:       codes end, %lu total out\n",
-              z->total_out + (q >= s->read ? q - s->read :
+              (q >= s->read ? q - s->read :
               (s->end - s->read) + (q - s->window))));
       if (!s->last)
       {
@@ -2358,7 +2362,10 @@ int inflateReset(z_streamp z)
 {
   if (z == Z_NULL || z->state == Z_NULL)
     return Z_STREAM_ERROR;
-  z->total_in = z->total_out = 0;
+  /* ★ 1:1 工厂（FUN_00010300）：inflateReset 清 total_in(+0x08)/avail_out(+0x14)/msg(+0x18)，
+   *   无 total_out 字段。工厂同时清 avail_out（1.2.x 不清），按工厂补。 */
+  z->total_in = 0;
+  z->avail_out = 0;
   z->msg = Z_NULL;
   z->state->mode = z->state->nowrap ? IM_BLOCKS : IM_METHOD;
   inflate_blocks_reset(z->state->blocks, z, Z_NULL);
@@ -3580,7 +3587,9 @@ int unzOpenCurrentFile (unzFile file)
 	pfile_in_zip_read_info->file=s->file;
 	pfile_in_zip_read_info->byte_before_the_zipfile=s->byte_before_the_zipfile;
 
-    pfile_in_zip_read_info->stream.total_out = 0;
+    /* ★ 1:1 工厂（FUN_000120b4）：工厂无 stream.total_out 字段（zlib 1.1.3 布局），
+     *   清零序列 = __ptr[9]/[10]/[0xb]=0（stream.zfree/opaque/data_type）后 inflateInit2。
+     *   此前 1.2.x 的 stream.total_out=0 删除。 */
 
 	if (!Store)
 	{
@@ -3675,24 +3684,27 @@ int unzReadCurrentFile  (unzFile file, voidp buf, unsigned len)
       pfile_in_zip_read_info->stream.avail_out -= uDoCopy;
       pfile_in_zip_read_info->stream.next_out += uDoCopy;
       pfile_in_zip_read_info->stream.next_in += uDoCopy;
-      pfile_in_zip_read_info->stream.total_out += uDoCopy;
+      /* ★ 1:1 工厂（FUN_00011cd8）：工厂用 piVar5[6]=rest_read_uncompressed 差分计数，
+       *   无 stream.total_out 字段；此前 1.2.x 的 total_out+=uDoCopy 删除。 */
       iRead += uDoCopy;
     }
     else
-    { uLong uTotalOutBefore,uTotalOutAfter;
+    { uLong uOutBefore,uOutAfter;
       const Byte *bufBefore;
       uLong uOutThis;
       int flush=Z_SYNC_FLUSH;
-      uTotalOutBefore = pfile_in_zip_read_info->stream.total_out;
+      /* ★ 1:1 工厂：工厂用 rest_read_uncompressed 差分（inflate 前读、后读、相减），
+       *   无 total_out；此前 uTotalOutBefore/After 改用 rest_read_uncompressed。 */
+      uOutBefore = pfile_in_zip_read_info->rest_read_uncompressed;
       bufBefore = pfile_in_zip_read_info->stream.next_out;
       //
       err=inflate(&pfile_in_zip_read_info->stream,flush);
       //
-      uTotalOutAfter = pfile_in_zip_read_info->stream.total_out;
-      uOutThis = uTotalOutAfter-uTotalOutBefore;
+      uOutAfter = pfile_in_zip_read_info->rest_read_uncompressed;
+      uOutThis = uOutBefore-uOutAfter;
       pfile_in_zip_read_info->crc32 = ucrc32(pfile_in_zip_read_info->crc32,bufBefore,(uInt)(uOutThis));
       pfile_in_zip_read_info->rest_read_uncompressed -= uOutThis;
-      iRead += (uInt)(uTotalOutAfter - uTotalOutBefore);
+      iRead += (uInt)(uOutBefore - uOutAfter);
       if (err==Z_STREAM_END) return (iRead==0) ? UNZ_EOF : iRead;
       if (err!=Z_OK) break;
     }
@@ -3716,7 +3728,9 @@ z_off_t unztell (unzFile file)
 	if (pfile_in_zip_read_info==NULL)
 		return UNZ_PARAMERROR;
 
-	return (z_off_t)pfile_in_zip_read_info->stream.total_out;
+	/* ★ 1:1 工厂（FUN_00011ef4）：工厂 unztell 返回 pfile+0x18 = rest_read_uncompressed，
+	 *   无 total_out 字段；此前 1.2.x 返回 stream.total_out 改。 */
+	return (z_off_t)pfile_in_zip_read_info->rest_read_uncompressed;
 }
 
 
