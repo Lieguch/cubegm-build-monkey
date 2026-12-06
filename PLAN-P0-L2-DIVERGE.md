@@ -805,3 +805,27 @@ progress(2) · xmp3_FDCT32(6) · _mxml_entity_cb · mxmlEntityGetValue · output
 ### 下一步待办
 1. 等用户决策 A/B 路径，或提出更优方案。
 2. 若继续：优先 A（人工翻译工厂 inflate_codes 为 C），因 B 的 PC 相对修复极易引入新错。
+
+---
+
+## 2026-12-06（第四十轮·★inflate全系列核心逻辑逐行对照完毕（全部等价）；R423循环改造证伪已回退；e32确认崩点回inflate_blocks blx zfree）
+### 完成事项
+- **R423 循环改造证伪并回退（R427）**：工厂 case0 实证 `inflate_fast 返回 Z_OK(0) → goto LAB_0000ed8c（设 mode=LEN 退出，不回环）`，R423 误改为"Z_OK 回环继续"与工厂相反。已恢复单次 if（工厂同款）。e32 确认崩点回到 `pc=0xff040bc2 lr=0x53e194`（inflate_blocks blx zfree）。
+- **inflate 全系列核心逻辑逐行对照完毕（全部与工厂等价）**：
+  - START case0：单次 if 调 inflate_fast（工厂同款，r==Z_OK fall through 进 LEN）。
+  - inflate_fast 循环条件：`m>=258&&n>=10`（工厂 `!(m>256&&n>8)||(m==257||n==9)` 退出 = 等价）。
+  - inflate_fast copy 段：标准 Wischik 1.1.3（工厂同款回绕）。
+  - inflate_codes copy 段 f 计算：数学等价（`s->end-dist+(q-window)`）。
+  - inflate_codes copy 段 m==0 处理：等价（WRAP/FLUSH/LEAVE vs 工厂回绕/flush/退出）。
+  - UnzipItem len：我方 0 = 工厂 e28 的 0。
+- **机器码整体替换评估**：工厂 19 函数 40+ 处 PC 相对引用（字面量池/inflate_mask/字符串），搬移错位需逐一修复，风险过高，停止。
+
+### 新发现与决策
+- **重大新线索**：工厂 e28 的 z=0x3ec3c4 在 **ELF 加载段内**（全局/静态），我方 z=0x5503dc 在**堆上**（malloc file_in_zip 内）。工厂 s/z 固定地址、IBLK 反复 7+ 次成功；我方堆上 s/z 第一次就崩。
+- **根因状态**：inflate 系列函数体已逐行对照全部等价，但工厂成功我方崩 ⇒ 根因**不在已对照的函数体**，可能在 inflate_blocks 主体（差 1524B 最大未深对照）或 inflate 依赖的数据被我方其它代码破坏。
+- **gdb watchpoint 6 次失败**（e21-e24/e31 + 本次），qemu-user 不可靠，永久停止。
+
+### 下一步待办（需用户决策）
+- **A. 真机验证**：QEMU 已证 factory 能解包（e28），但真机才能 100% 确认复刻端到端；且真机无 QEMU 的 shim/key2 干预，更接近真实。
+- **B. inflate_blocks 主体逐行对照**（2788 vs 4312，差最大，最后未深对照的核心函数）。
+- **C. 全函数机器码对照**（非替换，仅对照工厂与我方 inflate_blocks 指令级差异，定位我方多出的 1524B 逻辑）。
