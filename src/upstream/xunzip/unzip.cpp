@@ -1193,6 +1193,10 @@ int inflate_codes(inflate_blocks_statef *s, z_streamp z, int r)
       Tracevv((stderr, "inflate:         distance %u\n", c->sub.copy.dist));
       c->mode = COPY;
     case COPY:          // o: copying bytes in window, waiting for space 
+      /* ★ 1:1 工厂（FUN_0000ec98 LAB_0000f0cc 反编译实证）：工厂 COPY 段 f 计算用
+       *   三元式（非 while 回绕）：f = (q-window)<dist ? s->end+((q-window)-dist) : q-dist。
+       *   工厂 QEMU 解包成功（e28）⇒ 三元式本身正确，此前误改为 while 回绕已回退。
+       *   （Wischik 官方 gitee 版用 while 回绕，但工厂/我方变体用三元式，以工厂为准。） */
       f = (uInt)(q - s->window) < c->sub.copy.dist ?
           s->end - (c->sub.copy.dist - (q - s->window)) :
           q - c->sub.copy.dist;
@@ -3703,22 +3707,26 @@ int unzReadCurrentFile  (unzFile file, voidp buf, unsigned len)
       iRead += uDoCopy;
     }
     else
-    { uLong uOutBefore,uOutAfter;
+    { uLong uTotalOutBefore,uTotalOutAfter;
       const Byte *bufBefore;
       uLong uOutThis;
       int flush=Z_SYNC_FLUSH;
-      /* ★ 1:1 工厂：工厂用 rest_read_uncompressed 差分（inflate 前读、后读、相减），
-       *   无 total_out；此前 uTotalOutBefore/After 改用 rest_read_uncompressed。 */
-      uOutBefore = pfile_in_zip_read_info->rest_read_uncompressed;
+      /* ★★ 1:1 工厂（FUN_00011cd8 第88-96行反编译实证）：工厂 inflate 后用
+       *   **stream.total_out 差分**算输出字节（`piVar5[6] - iVar7`，piVar5[6]=stream.total_out）。
+       *   此前误用 rest_read_uncompressed 差分——但 inflate 只更新 stream.total_out
+       *   （inflate_flush 954/982 `z->total_out += n`），**不修改 rest_read_uncompressed**
+       *   ⇒ rest 差分恒 0 ⇒ crc32/iRead/rest_read_uncompressed 全错 ⇒ 解压数据流错乱。
+       *   改回 stream.total_out 差分（工厂同款）。 */
+      uTotalOutBefore = pfile_in_zip_read_info->stream.total_out;
       bufBefore = pfile_in_zip_read_info->stream.next_out;
       //
       err=inflate(&pfile_in_zip_read_info->stream,flush);
       //
-      uOutAfter = pfile_in_zip_read_info->rest_read_uncompressed;
-      uOutThis = uOutBefore-uOutAfter;
+      uTotalOutAfter = pfile_in_zip_read_info->stream.total_out;
+      uOutThis = uTotalOutAfter-uTotalOutBefore;
       pfile_in_zip_read_info->crc32 = ucrc32(pfile_in_zip_read_info->crc32,bufBefore,(uInt)(uOutThis));
       pfile_in_zip_read_info->rest_read_uncompressed -= uOutThis;
-      iRead += (uInt)(uOutBefore - uOutAfter);
+      iRead += (uInt)(uTotalOutAfter - uTotalOutBefore);
       if (err==Z_STREAM_END) return (iRead==0) ? UNZ_EOF : iRead;
       if (err!=Z_OK) break;
     }
