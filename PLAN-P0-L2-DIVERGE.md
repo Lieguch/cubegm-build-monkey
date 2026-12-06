@@ -888,3 +888,26 @@ progress(2) · xmp3_FDCT32(6) · _mxml_entity_cb · mxmlEntityGetValue · output
   - 若真机成功 ⇒ QEMU 环境有未建模差异，复刻本身正确（可收尾）。
   - 若真机也崩 ⇒ 确证 patch 级差异，转工厂反编译逐函数重写（B，大工程但唯一保证）。
 - **请求用户提供真机验证结果**，或授权其它推进方式。
+
+---
+
+## 20-26-12-06（第四十四轮·★★联网取Wischik官方unzip.cpp逐行对照：我方变体=官方-COPY while回绕+三元式，而工厂亦三元式⇒inflate解压逻辑源码层面已无差异；unzReadCurrentFile亦等价）
+### 完成事项
+- **联网取 Wischik 官方 unzip.cpp（gitee DuiLib 镜像）逐行对照我方**：
+  - **官方 inflate_codes COPY 段**：`f = q - dist; while (f < s->window) f += s->end - s->window;`（while 回绕，handles invalid distances）。
+  - **我方/工厂 COPY 段**：`f = (q-window)<dist ? s->end-(dist-(q-window)) : q-dist;`（三元式）。
+  - **工厂反编译（LAB_0000f0cc）实证工厂也是三元式**（非 while）⇒ 工厂 QEMU 成功（e28）⇒ **三元式本身正确**。
+  - 曾误将我方 COPY 改 while 回绕（偏离工厂），**已回退三元式**（R432，sha cd5644e7 与 R427 同）。
+  - **其余全部一致**：START/LEN/LENEXT/DIST/DISTEXT/LIT/WASH/END/BADCODE、NEEDOUT/WRAP/FLUSH/OUTBYTE 宏、inflate_fast（GRABBITS/UNGRAB/copy 回绕/循环条件 m>=258&&n>=10）、z_stream/inflate_blocks_state 结构——**我方变体 = Wischik 官方 - COPY while 回绕 + 三元式，与工厂完全一致**。
+- **unzReadCurrentFile 对照**：我方（3668-3672）`stream.next_out=buf; avail_out=len; if(len>rest_read_uncompressed) avail_out=rest` 与工厂（piVar5[4]/[5]）等价。
+
+### 新发现与决策
+- **源码级最终确证**：inflate 解压逻辑（inflate_codes/inflate_fast/inflate_blocks/inflate_flush/unzReadCurrentFile）**我方与工厂源码层面已无差异**（COPY 段同为三元式）。
+- **崩溃本质重新定性**：源码逻辑等价但工厂成功我方崩 ⇒ 崩因**非源码逻辑**，而是 **QEMU 环境下我方内存布局/堆状态与工厂不同**，使某处 benign 越界写踩到 zfree/s->write 等关键数据。工厂堆布局（z=0x3ec3c4 在 ELF 段内）与我方（z=0x5503dc 在堆上）不同是直接诱因。
+- **逐行源码对照已彻底穷尽**（inflate 全系列 + unzReadCurrentFile + 结构 + 宏，全部与工厂/官方等价）。
+
+### 下一步待办（唯一可靠推进 = 真机验证）
+- **真机验证**：R432 产物（`build/_r432_deliver/`，sha cd5644e7）部署真机 SF3000 跑 GB zip。
+  - 真机成功 ⇒ QEMU 堆布局放大 benign 越界，复刻本身正确（可收尾，或进一步加固越界写）。
+  - 真机也崩 ⇒ 需定位 QEMU 与真机的堆布局差异，或加固 COPY/copy 段的越界保护。
+- **请求用户真机部署验证**，或授权在源码层加固越界保护（如 COPY 段 f 加 window 边界 clamp，防御性但可能偏离工厂）。
