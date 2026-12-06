@@ -1057,3 +1057,22 @@ progress(2) · xmp3_FDCT32(6) · _mxml_entity_cb · mxmlEntityGetValue · output
   - 真机成功 ⇒ QEMU 放大 benign 越界，复刻正确（收尾）。
   - 真机也崩 ⇒ 真机端日志（dmesg/trace）定位越界写者。
 - **请求用户执行真机验证**（这是当前唯一能推进的确证手段；QEMU 侧已彻底穷尽）。
+
+---
+
+## 2026-12-06（第五十一轮·★★e28时序复核澄清：工厂IBLK7+次=zip解压成功推进(UnzipItem解gb_test.zip)，工厂也卡libemu_tgbdual.so缺失；对照成立工厂zip解压成功我方崩）
+### 完成事项
+- **e28 时序复核（澄清关键误读）**：工厂 e28 日志 `run_game gb_test.zip → open libemu_tgbdual.so fail`，IBLK 7+ 次在 UZI 之后 = **UnzipItem 解 gb_test.zip 的 inflate 过程**（zip 解压成功推进），**非 GB 游戏运行**。工厂与我方**都卡 GB core（libemu_tgbdual.so）缺失**，但**工厂 zip 解压完整成功（IBLK 7+ 次解完），我方第一次 IBLK 就崩**——对照成立。
+- **堆布局对照**：工厂 z=0x3ec3c4/s=0x3f0458 相距 0x4094；我方 z=0x5503dc/s=0x554470 相距 0x4094（**相同**）。双方 window 32KB、s/z 相对布局相似。
+
+### 新发现与决策
+- **对照最终确认**：工厂 zip 解压（UnzipItem→inflate→inflate_blocks IBLK）完整成功，我方崩在同样环节。双方源码/结构/s/z/堆布局全等价。
+- **崩因死结（最终）**：QEMU 下我方二进制某处隐蔽越界写踩 zfree，静态（逐行/结构/指令）与 QEMU 动态（gdb 6 次失败）均无法定位。**工厂 GCC 产物与我方产物二进制不同 ⇒ 越界写行为不同**。
+- **QEMU 侧已彻底穷尽**，无更多可靠实验可做。
+
+### 下一步待办（唯一可靠路径 = 真机验证，需用户物理操作）
+- **真机验证**：R439 产物（`build/_r439_deliver/`，sha 09c5b86b）部署真机 SF3000 跑 GB zip。
+  - 真机成功 ⇒ QEMU 放大 benign 越界，复刻正确（收尾）。
+  - 真机也崩 ⇒ 真机日志定位越界写者。
+- **请求用户执行真机验证**（QEMU 侧已彻底穷尽，这是唯一能推进的确证手段）。
+- **备选（若用户不便真机）**：授权用工厂 inflate_blocks 机器码 + 修复 ARM↔Thumb interworking（工程极大），或接受"QEMU 验证止步、真机为最终验收"。
