@@ -985,3 +985,24 @@ progress(2) · xmp3_FDCT32(6) · _mxml_entity_cb · mxmlEntityGetValue · output
 - **A. 真机验证（最终裁判）**：R437 产物（`build/_r437_deliver/`，sha 07ef7c16）部署真机 SF3000 跑 GB zip。真机无 QEMU、堆布局真实。
 - **B. 审计 inflate 系列之外的调用方**：对照工厂与我方 run_game/unzReadCurrentFile/unzOpenCurrentFile 的缓冲区管理（read_buffer/ZIP_BUF/rest_read_*），找 inflate 系列之外的真实差异。
 - **C. QEMU 堆布局对照**：对照工厂 e28 与我方 e38 的堆分配顺序（malloc 调用序列），定位我方堆上 zfree 相邻对象是否被越界写。
+
+---
+
+## 2026-12-06（第四十八轮·★★e40证伪total_out差分假设：修复对齐工厂但崩点不变(inflate_blocks blx zfree同点)⇒total_out差分在inflate返回后才用,不影响inflate内部崩溃；inflate执行链全环节穷尽）
+### 完成事项
+- **真正源码级根因候选（R439）及证伪**：
+  - 发现 unzReadCurrentFile 压缩分支误用 rest_read_uncompressed 差分（inflate 只更新 stream.total_out 不改 rest ⇒ 差分恒 0）。
+  - 对照工厂 FUN_00011cd8 第88-96行实证工厂用 **stream.total_out 差分**（piVar5[6]）。
+  - R439 修复改回 total_out 差分（sha 09c5b86b）。
+  - **e40 验证：仍崩 `pc=0xff040bc2 lr=0x53e194`（inflate_blocks blx zfree，R421 前同点）**。
+  - **证伪**：total_out 差分是 inflate **返回后**才用（unzReadCurrentFile 层），不影响 inflate **内部**崩溃（崩在 inflate→inflate_blocks→blx zfree）。修复正确但非崩溃根因。
+- **工厂 inflate 主函数对照**：工厂用 `z->state`（state@+0x1c，与我方新布局一致），case 0 读 avail_in/next_in——与我方一致。
+
+### 新发现与决策
+- **inflate 执行链全环节穷尽**：inflate 主函数/inflate_blocks/inflate_codes/inflate_fast/inflate_flush/unzReadCurrentFile 全部与工厂等价或假设证伪。
+- **崩因死结**：zfree 在 inflate_blocks 入口正确（e19/e26/e27）、blx 前垃圾（e20），但 inflate_blocks 不写 z（0 处）、子函数（codes/fast/flush）也不写 z+0x24、s 与 z 不同对象。**所有静态分析排除，gdb watchpoint 6 次失败**。
+- **五假设全证伪**：源码逻辑/结构malloc/优化级别/编译器/total_out差分——全部等价或证伪，但工厂成功我方崩。
+
+### 下一步待办（仅剩两条可靠路径，需用户决策）
+- **A. 真机验证（最终裁判）**：R439 产物（`build/_r439_deliver/`，sha 09c5b86b）部署真机 SF3000 跑 GB zip。真机无 QEMU、堆布局真实、无 shim 干预。
+- **B. 工厂 inflate_blocks 机器码替换（唯一保证逐字节 1:1）**：尽管 PC 相对有风险，但这是唯一能排除"我方 inflate_blocks 机器码有工厂没有的越界写"的手段。需先解决字面量池重定向（工厂 inflate_blocks 8 处 PC 相对引用）。
