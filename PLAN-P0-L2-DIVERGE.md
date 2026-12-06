@@ -764,3 +764,22 @@ progress(2) · xmp3_FDCT32(6) · _mxml_entity_cb · mxmlEntityGetValue · output
 1. 用工厂反编译 FUN_0000ec98（inflate_codes）逐行对照我方 inflate_codes，定位 s->write 被踩的确切源码分歧。
 2. 或系统性用工厂反编译重写 inflate_codes/inflate_blocks/inflate_fast 三个核心函数。
 3. 每改一处即 InstaBox 验证（对照 e28 factory 成功基线 + e29 新崩点）。
+
+---
+
+## 2026-12-06（第三十八轮·★e30铁证：inflate_codes入口s全合法，执行中s->write被踩成0x032be020；决策工厂机器码整体替换19函数）
+### 完成事项
+- **e30 铁证**：inflate_codes 入口 `s=0x554470 s.write=0x5571c0 s.end=0x55f1c0 s.window=0x5571c0 s.read=0x5571c0`（全合法，window 32KB）。但 e29 崩时 q=s->write=0x032be020 非法 ⇒ **s->write 在 inflate_codes 执行中被写坏**（我方变体特有 bug，工厂无）。
+- **R423 循环改造已证有效**（崩点从 inflate_blocks 移到 inflate_codes）。
+- **逐行抠不可穷尽**：我方 inflate_codes（2716B）与工厂（2148B）不同源，copy 段/NEEDOUT/WRAP 逐行对照多轮仍定位不到 s->write 被踩的确切行。
+
+### 新发现与决策
+- **决策（唯一保证 1:1）**：工厂 inflate 系列 19 函数**自包含**（e 系列已证：内部 21 条 bl 边全在 19 函数内闭环，对外仅 3 条 bl→PLT 0x96d0 + 经 z_stream 函数指针调 zalloc/zfree + adler32/ucrc32 外部符号）。**用工厂二进制逐字节提取 19 函数机器码，内部 bl 重定位到我方对应函数，构造工厂 inflate.o 替换我方 XUnzip.o 的 inflate 系列**。
+- 工厂 19 函数地址/尺寸已全取得（R422 台账）；我方 19 函数地址已取（R422）；内部调用图已取（R422，21 条边）。
+
+### 下一步待办
+1. 从工厂 ELF .text 提取 19 函数机器码（逐函数，处理 gap）。
+2. 内部 bl 目标重定位：工厂 callee 地址 → 我方 callee 地址（映射表已建）。
+3. 对外 3 条 bl→0x96d0（PLT）：解析其导入符号，重定位到我方对应 PLT/外部符号。
+4. 构造工厂 inflate.o（.text + 符号表 + 重定位），链接替换我方 inflate 系列。
+5. InstaBox 验证（对照 e28 factory 成功基线）。
