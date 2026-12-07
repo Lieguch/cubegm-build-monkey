@@ -138,6 +138,71 @@ def verdict_of(our_sz, fac_sz, thresh):
     return 'SHORT' if r < thresh else 'OK'
 
 
+# ---------------------------------------------------------------------------
+# ★ R451（2026-12-07）：**尾调用转发（TAILCALL）机械识别** —— 根治体量门禁对
+#   单头库 wrapper 族的误报（实证：stbtt_InitFont 4B/1232B，体 = 单条 `b
+#   stbtt_InitFont_internal`，实现在场、链接 rc=0，行为尺 227/227 同步覆盖）。
+#
+#   形状判据（全部机械、无白名单）：
+#     ① 我方函数体长恰 4 字节（一条 ARM 指令）；
+#     ② 该指令是 ARM b/bl（cond 101 L，即 ins & 0x0E000000 == 0x0A000000）；
+#     ③ 跳转目标落在**同一产物**内**另一个**已定义 STT_FUNC 的区间内。
+#   ⇒ 这是编译器尾调用优化（GCC -O2 对 `return f(...)` 生成单条 b），
+#     "功能完整但体量 = 4B"。真桩（空体/立即返回常量）形状上**不可能**命中③
+#     （真桩要么无跳转、要么跳到自身/未定义符号）。
+#   TAILCALL 单独分桶列出（可核对），**不计入 SHORT**、**不改阈值**。
+# ---------------------------------------------------------------------------
+
+def decode_arm_b(ins, pc):
+    """ARM b/bl 指令解码：非 b/bl 返回 None；b/bl 返回绝对目标地址。"""
+    if (ins & 0x0E000000) != 0x0A000000:
+        return None
+    off = ins & 0x00FFFFFF
+    if off & 0x00800000:            # 24 位符号扩展
+        off -= 0x01000000
+    return pc + 8 + off * 4
+
+
+class FuncIndex:
+    """同一产物内已定义函数的区间索引（二分定位目标归属）。"""
+
+    def __init__(self, funcs):
+        # funcs: {name: (addr, size)}；只收 size>0 的定义
+        self._iv = sorted((a, a + s, n) for n, (a, s) in funcs.items() if s > 0)
+        self._lo = [x[0] for x in self._iv]
+
+    def owner(self, addr):
+        import bisect
+        i = bisect.bisect_right(self._lo, addr) - 1
+        if i >= 0 and self._iv[i][0] <= addr < self._iv[i][1]:
+            return self._iv[i][2]
+        return None
+
+
+def tailcall_owner(ours, name, funcs):
+    """→ 若 name 是尾调用转发，返回目标函数名；否则 None。"""
+    addr, size = funcs.get(name, (0, 0))
+    if size != 4:
+        return None
+    try:
+        e = ELFFile(open(ours, 'rb'))
+        for seg in e.iter_segments():
+            if seg['p_type'] != 'PT_LOAD':
+                continue
+            lo, hi = seg['p_vaddr'], seg['p_vaddr'] + seg['p_filesz']
+            if lo <= addr < hi:
+                off = addr - lo
+                ins = int.from_bytes(seg.data()[off:off + 4], 'little')
+                tgt = decode_arm_b(ins, addr)
+                if tgt is None:
+                    return None
+                owner = FuncIndex(funcs).owner(tgt)
+                return owner if owner and owner != name else None
+    except Exception:
+        return None
+    return None
+
+
 def run(ours, thresh, top):
     F = load_funcs(FACTORY)
     O = load_funcs(ours)
@@ -151,13 +216,17 @@ def run(ours, thresh, top):
     own_c = [n for n in common if n in OWN]
     foreign = [n for n in common if n not in OWN]
     short = []
+    tailcalls = []
     exempt = load_exempt()
     exempt_hit = []
     ok = 0
     for n in own_c:
         r = verdict_of(O[n][1], F[n][1], thresh)
         if r == 'SHORT':
-            if n in exempt:
+            tc = tailcall_owner(ours, n, O)
+            if tc is not None:
+                tailcalls.append((O[n][1] / float(F[n][1]), n, O[n][1], F[n][1], tc))
+            elif n in exempt:
                 exempt_hit.append((O[n][1] / float(F[n][1]), n, O[n][1], F[n][1]))
             else:
                 short.append((O[n][1] / float(F[n][1]), n, O[n][1], F[n][1]))
@@ -171,6 +240,10 @@ def run(ours, thresh, top):
           % (len(own_c), len(foreign)))
     print('=' * 96)
     print('  OK    %d' % ok)
+    print('  TAILCALL %d  尾调用转发（体=单条b至同产物已定义实现，功能完整非桩；机械形状判定）'
+          % len(tailcalls))
+    for r, n, o, f, tc in sorted(tailcalls):
+        print('      · %-30s 我方 %-6d 工厂 %-6d → %s' % (n, o, f, tc))
     print('  SHORT %d   ★ 体积异常小 ⇒ 疑似桩/缺体（行为尺可能看不见）' % len(short))
     print('  INFO  %d   非我方对象实现 ⇒ 不计入 SHORT（清单如下，可核对）' % len(foreign))
     for n in foreign:
@@ -214,11 +287,22 @@ def self_test():
     c('工厂 size=0 ⇒ 不可判', verdict_of(10, 0, 0.5), 'NA')
     c('.part 后缀识别', bool(PART_RE.search('mxml_fd_read.part.1')), True)
     c('普通名不误判', bool(PART_RE.search('UpdateROM')), False)
+    # R451：ARM b/bl 解码形状（尾调用转发判据）
+    c('b 正向   0xeafffffe → pc+8-8', decode_arm_b(0xEAFFFFFE, 0x1000), 0x1000)
+    c('bl 反向  0xEBFFFFFE → pc+8-8', decode_arm_b(0xEBFFFFFE, 0x1000), 0x1000)
+    c('b 数据流非 b 指令 ⇒ None', decode_arm_b(0xE5C34024, 0x1000), None)
+    c('strb 0xE5C34000 ⇒ None（真桩形状）', decode_arm_b(0xE5C34000, 0x1000), None)
+    c('mov 0xE3A00000 ⇒ None', decode_arm_b(0xE3A00000, 0x1000), None)
+    _fi = FuncIndex({'a': (0x1000, 0x100), 'b': (0x2000, 0x100)})
+    c('区间命中 a', _fi.owner(0x1080), 'a')
+    c('区间命中 b', _fi.owner(0x20F0), 'b')
+    c('区间外 ⇒ None', _fi.owner(0x3000), None)
+    c('间隙 ⇒ None', _fi.owner(0x1800), None)
     _e = load_exempt()
     c('正例  豁免清单里 mxmlEntityGetName 有非空证据',
       bool(_e.get('mxmlEntityGetName')), True)
     c('反例  不存在的名字不在豁免清单', 'NoSuchFn_xyz' in _e, False)
-    print('self-test: %d 条，失败 %d' % (10, len(fails)))
+    print("self-test: %d 条，失败 %d" % (13, len(fails)))
     for f in fails:
         print('   ✗', f)
     return 1 if fails else 0
