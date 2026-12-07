@@ -28,7 +28,7 @@ SRCDIR="$ROOT/src/proprietary"
 #   `... -fno-stack-protector ...`，且二进制中 stack_chk/FORTIFY/__memcpy_chk 出现次数均为 0）。
 #   Ubuntu 的 GCC 默认插 canary 并开 FORTIFY ⇒ 重建产物会 abort（*** stack smashing detected ***），
 #   那是工具链差异，不是代码差异 ⇒ 必须显式关掉，否则行为差分永远有一处假分歧。
-FIDELITY="-fno-stack-protector -U_FORTIFY_SOURCE -D_FORTIFY_SOURCE=0"
+FIDELITY="-fno-stack-protector -U_FORTIFY_SOURCE -D_FORTIFY_SOURCE=0 -D_FILE_OFFSET_BITS=32 -D_TIME_BITS=32"
 # ★ CC 自适应：**zig 的 gnueabihf 目标不支持 `-fno-pic`**（会报 unsupported），
 #   而 GCC 需要它。此前这里把 `-march=… -fno-pic` 写死，导致 CI 一旦改用 zig cc
 #   就会在编译步骤直接失败（本地用 recon_local.sh 因此没暴露）。

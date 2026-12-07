@@ -47,7 +47,9 @@ case "$CC" in
   *)     ARCH="-march=armv7-a -mfloat-abi=hard -mfpu=neon -fno-pic" ;;
 esac
 # ★ 与工厂对齐（见 recon_build.sh 顶部说明）
-FIDELITY="-fno-stack-protector -U_FORTIFY_SOURCE -D_FORTIFY_SOURCE=0"
+# ★★ R445（2026-12-07）：钉 _FILE_OFFSET_BITS=32/_TIME_BITS=32（理由同 link_audit.sh：
+#   Debian 13 armhf gcc14 默认 64 位偏移重定向，工厂全部 32 位 open/mmap，须逐字对齐）。
+FIDELITY="-fno-stack-protector -U_FORTIFY_SOURCE -D_FORTIFY_SOURCE=0 -D_FILE_OFFSET_BITS=32 -D_TIME_BITS=32"
 # ★ 2026-09-28：优化档可覆盖（构建事实对齐实验用）。
 #   实测证据（mxml 单变量，见 BUILD-FACT-ALIGNMENT.md）：工厂 = **真 glibc 2.24 头 + -O2**。
 #     · 真头：`putc`→`_IO_putc`、`getc`→`_IO_getc`
@@ -345,7 +347,7 @@ if [ -s "$XU/unzip.cpp" ] && [ -s "$XU/zip.cpp" ]; then
         #   （报 `EXTRA_XU_FLAGS: unbound variable`），连编译都没开始、错误日志为空。
         #   潜伏原因是早先 `_need` 分支从未真正执行到。现已改为 `${EXTRA_XU_FLAGS:-}`，
         #   与本文件其它 `EXTRA_INC_TRAIL` 的写法对齐。
-        if $CXX -c $ARCH $CGM_FID_EXTRA $XU_STD -O2 -w -fno-exceptions -fno-rtti ${EXTRA_XU_FLAGS:-} \
+        if $CXX -c $ARCH $CGM_FID_EXTRA $XU_STD -O2 -w -fno-exceptions -fno-rtti -D_FILE_OFFSET_BITS=32 -D_TIME_BITS=32 ${EXTRA_XU_FLAGS:-} \
              -I"$(winpath "$XU")" -I"$(winpath "$XU/posix")" \
              "$(winpath "$XU/unzip.cpp")" -o "$(winpath "$XU_O")" 2>"$OUT/_err_xunzip.txt"; then
             echo "   OK XUnzip.o（$(wc -c < "$XU_O") B，$XU_STD）"
