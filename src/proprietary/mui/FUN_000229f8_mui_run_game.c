@@ -50,8 +50,12 @@ gh_u4 mui_run_game(char *param_1)
   }
   SoundClose(0);
   DisplayThumbnailflag = DisplayThumbnailflag & 0xfe;
-  (SoundPlayer_blob)._0_4_ = 0;
-  (SoundPlayer_blob)._36_4_ = 0;
+  /* ★ R450（2026-12-07）：显式 32 位写，钉死访存宽度。
+   *   工厂机器码两处均为字写（Ghidra: SoundPlayer._0_4_/_36_4_ = 0；宽度门禁：工厂宽[4]）。
+   *   GCC 14.2 -Os 对 union int 成员写会拆成 4×strb（实测产物 0x4ead70），工厂 GCC 6.3 生成 str
+   *   ⇒ 编译器版本行为差异，非源码语义错误 ⇒ 用显式字指针写消除 union 拆分不确定性。 */
+  *(volatile gh_u4 *)((unsigned char *)&SoundPlayer + 0) = 0;
+  *(volatile gh_u4 *)((unsigned char *)&SoundPlayer + 36) = 0;
   while (DisplayThumbnailflag != 0) {
     usleep(1000);
   }
