@@ -68,7 +68,10 @@ SHIM_GLIBC="${CGM_SHIM_GLIBC:-2.29}"
 #   作为输入文件 ⇒ 符号版本需求由 2.29 libc 决定（实测降为 GLIBC_2.4，与 zig .2.29 同效果）。
 case "$CC" in
   *zig*) ARCH="-target arm-linux-gnueabihf.${SHIM_GLIBC} -mfloat-abi=hard -mfpu=neon" ;;
-  *)     ARCH="-march=armv7-a -mfloat-abi=hard -mfpu=neon"
+  *)     ARCH="-std=gnu11 -march=armv7-a -mfloat-abi=hard -mfpu=neon"
+         # ★★ R451l：-std=gnu11 钉死——Debian gcc14 默认 gnu23 ⇒ strtol 被重定向到
+         #   __isoc23_strtol@GLIBC_2.38（abi_probe.c 实测）⇒ 2.29 环境加载失败。
+         #   gnu11 = 工厂 CFLAGS 同款口径（先例：XUnzip 钉 gnu++11，R130）。
          if [ -n "${CGM_SHIM_SYSROOT_LIB:-}" ] && [ -f "$CGM_SHIM_SYSROOT_LIB" ]; then
              ARCH="$ARCH $CGM_SHIM_SYSROOT_LIB"
          fi ;;
