@@ -74,6 +74,10 @@ case "$CC" in
          #   gnu11 = 工厂 CFLAGS 同款口径（先例：XUnzip 钉 gnu++11，R130）。
          if [ -n "${CGM_SHIM_SYSROOT_LIB:-}" ] && [ -f "$CGM_SHIM_SYSROOT_LIB" ]; then
              ARCH="$ARCH $CGM_SHIM_SYSROOT_LIB"
+             # ★ R451q：dladdr/dlvsym 同理——Debian libdl 标 GLIBC_2.34，2.29 libdl 标 2.4；
+             #   显式链设备 libdl ⇒ 版本需求降到 2.29 可加载（实测铁证）。
+             _dldl="$(dirname "$CGM_SHIM_SYSROOT_LIB")/libdl.so.2"
+             [ -f "$_dldl" ] && ARCH="$ARCH $_dldl"
          fi ;;
 esac
 echo "  [shim] CC=$CC  目标 glibc=${SHIM_GLIBC}"
