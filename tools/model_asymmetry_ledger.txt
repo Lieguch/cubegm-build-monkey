@@ -5,3 +5,5 @@ _ITM_deregisterTMCloneTable	GCC crt 标准弱引用桩(transactional memory),无
 _ITM_registerTMCloneTable	同上(ITM 同族)。 登记 2026-12-07 第57轮
 _Jv_RegisterClasses	GCC crt 标准弱引用桩(libgcj 类注册遗留),无实现且永不被调用。 登记 2026-12-07 第57轮
 __gmon_start__	GCC crt 标准弱引用桩(profiling 入口,无 -pg 时为空),工厂亦仅弱引用;非行为差异。 登记 2026-12-07 第57轮
+__aeabi_unwind_cpp_pr0	ARM EABI C++ 异常展开标准助手(libsupc++/libgcc 弱符号,XUnzip C++ 引入);无异常抛出路径时永不被调用,非行为差异。 登记 2026-12-07 第58轮
+__aeabi_unwind_cpp_pr1	同上(pr1 变体)。 登记 2026-12-07 第58轮
