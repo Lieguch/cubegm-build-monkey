@@ -1152,3 +1152,18 @@ progress(2) · xmp3_FDCT32(6) · _mxml_entity_cb · mxmlEntityGetValue · output
 - **+36 访存宽度偏差根治**：filelist_run_game/mui_run_game 偏移 +36 处源码改字访问（对照原厂反编译），消除 rc=16。
 - **体量门禁基准复核**（此前 rc=17 FAIL 随 R447b 后未复现，确认基准口径）。
 - **CNB 镜像纪律**：此后所有提交立即 push CNB（git 通道已通），杜绝再出现"本地已修、镜像未同步"类假偏差。
+
+---
+
+## 2026-12-07（第五十六轮·R450访存宽度根修：rc=16门禁PASS，R450差分回归M0-M7全✓与R448完全一致）
+### 完成事项
+- **+36 访存宽度根修（R450，eb6bb15）**：filelist_run_game/mui_run_game 中 `SoundPlayer._0_4_/_36_4_=0` 工厂均为字写（宽[4]门禁铁证），GCC 14.2 -Os 对 union int 成员写拆成 4×strb（产物 0x4ead70 `strb r4,[r3,#36..39]` 铁证）而工厂 GCC 6.3 生成 str ⇒ **编译器版本行为差异，非源码语义错误**。改显式 `*(volatile gh_u4*)((unsigned char*)&SoundPlayer+0/+36)=0`（工厂 Ghidra 语义直译，ALL.c:18730 同款）钉死宽度。
+- **门禁验证**：重编后"全部共同偏移上我们的访存宽度均不窄于工厂"——**设备访存类级门禁 PASS**（rc=16 消除）。
+- **R450 差分回归**：M0-M7 全 ✓、差集空、exit=124/124/124、**B2 events 227/227 行一致**、B6R 2048/2048、B8a 4/4、B8b 180/180——与 R448 完全一致，改动零回归。
+### 新发现与决策
+- **体量门禁 rc=17 = 误报（判定）**：stbtt_InitFont 4B = **合法尾调用转发**（`b stbtt_InitFont_internal`，实现在场、链接 rc=0）；stb v1.22 wrapper 族（InitFont/GetFontOffsetForIndex 等）被 GCC -O2 转发优化 ⇒ 门禁基线未识别 wrapper 形态。R448 同批 wrapper 已被 227/227 行为同步覆盖 ⇒ 非假桩。门禁 wrapper 白名单列入待办。
+- **纪律沉淀**：①union int 成员写在 GCC 14.2 -Os 下宽度不确定 ⇒ 涉设备/工厂宽度语义的清零一律显式字指针写；②git checkout 后 mtime 相同会让新鲜度检查误跳过 ⇒ 构建前 rm 旧 .o（XUnzip.o 33064B 陈旧事故已证）。
+### 下一步待办
+- **体量门禁 wrapper 白名单**：识别"4B 尾调用转发至同文件 internal 实现"形态（机械可判：指令为单条 b + 目标在 .o 内有 T 定义），消除 rc=17 误报。
+- **B6A 帧哈希 ABI 观测**（CGM_ABI_PROBE=1 构建）：B6/B6R 已达 2048 帧，下一步开 ABI 探针取像素级差分（观测点天花板提升）。
+- 剩余 29 处"范围外窄字段噪声"逐项复核（不判决但登记）。
