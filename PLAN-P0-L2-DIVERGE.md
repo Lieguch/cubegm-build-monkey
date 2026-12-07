@@ -1223,3 +1223,22 @@ progress(2) · xmp3_FDCT32(6) · _mxml_entity_cb · mxmlEntityGetValue · output
 ### 下一步待办
 - **背景已同 → 下一层像素差分**：进入游戏 ROM 运行画面（run_game 路径）的 B6A 取帧，同法逐像素对齐。
 - 29 处窄字段噪声复核；GitHub push 通道；体量门禁 wrapper 白名单（TAILCALL 已覆盖主族）。
+
+---
+
+## 2026-12-07（第六十轮·进游戏前置取证：按键注入链完整定性——0x400 确认键不在 USB 路径，需 PS2 路径或 gdb poke）
+### 完成事项
+- **abi_probe 变化帧 dump 机制落地**（R452：hash 变化帧序号落盘前 24 个）——两侧逐帧二进制 diff 的观测基建完成。
+- **首帧一致性铁证**：diff_bytes=0（两侧 disp#1 逐字节相同）——菜单初始画布 1:1 ✓。
+- **注入事件链定性（全部原厂反编译铁证）**：
+  ① ReadJoystickProc = ReadUSBJoy(0..3) 或合入 joy_key[4]；
+  ② ReadUSBJoy：button(type=1) → 位 = `USB_Table[js*0x18 + number]`（**每 js 仅 6 按钮项**）；axis(type=2) → ±22799 阈值 + 同表轴映射；
+  ③ USB_Table js0 实测（gdb 0x3af0d4）：按钮表 0x2000/0x4000/0/0x1000/0/0、轴表 +0x40 起 0/1/6/7/2/3/8/9；
+  ④ ReadJoystick **39 帧防抖**（Joy1_Delay<0x27 ⇒ 返回 0）——恒按注入会被吞，必须 press+release 周期（CGM_INPUT_FILL 已支持）；
+  ⑤ mui_ReadJoystick = ReadJoystick() & 0xefffffff；mui_setting 菜单键：0x400(确认)/0x20/0x10/0x40/0x80/0x2000。
+### 新发现与决策
+- **菜单确认键 0x400 不在 USB_Table 任何表项** ⇒ 0x400 经 **ReadPS2JS（内置手柄 PS2 协议路径）** 或 ui 层合成——**CGM_INPUT_HEX(USB 路径) 注不进确认键**。
+- **进游戏帧差分的根治路线**（下轮）：**gdb poke joy_key（两侧同法，观测工具非复刻代码）**——nm 定位 joy_key/joy_key_tmp 地址，断 ReadJoystick 返回点写 0x400 模拟确认，两侧同序推进菜单→run_game，取游戏帧 B6A 对比。USB 注入路径保留作外接手柄场景。
+### 下一步待办
+- **gdb poke 进游戏**：joy_key 写 0x400 → 菜单确认 → run_game 载入 ROM → 游戏画面 B6A 逐帧对比（首分歧帧→像素 diff→原厂反编译对照根修）。
+- 29 处窄字段噪声复核；GitHub push 通道。
