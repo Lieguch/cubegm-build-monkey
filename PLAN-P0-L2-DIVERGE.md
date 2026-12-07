@@ -1242,3 +1242,18 @@ progress(2) · xmp3_FDCT32(6) · _mxml_entity_cb · mxmlEntityGetValue · output
 ### 下一步待办
 - **gdb poke 进游戏**：joy_key 写 0x400 → 菜单确认 → run_game 载入 ROM → 游戏画面 B6A 逐帧对比（首分歧帧→像素 diff→原厂反编译对照根修）。
 - 29 处窄字段噪声复核；GitHub push 通道。
+
+---
+
+## 2026-12-07（第六十一轮·poke 进游戏首次触发菜单跳转：新崩溃点 mui_do_file_list 锁定；前置链路三项铁证）
+### 完成事项
+- **进游戏三前提补齐**：①sdcard_min 实测无任何游戏 ROM（确认键无目标=0x400 无反应必然）⇒ 自造最小合法 NES ROM（iNES 头+32KB PRG+8KB CHR，40976B）放 /sdcard/cubegm（work_path=可执行目录，get_executable_path 铁证 ALL.c:65）；②poke 链路验证（joy_key_tmp 0→0x400 写入成功）；③attach/detach 模式给菜单消费窗口。
+- **★★ poke 生效铁证**：菜单跳转发生 → **新崩溃** @pc=0x4e54b0（r5=0，空指针解引用），lr=0x51f2b4——**确认键路径首次走到 mui_do_file_list**。
+- **崩溃点锁定**：`mui_do_file_list`（复刻@0x4e547c）DAT_003af394==0 分支 `ldrb r3,[r5]` **r5 悬空未赋值**；工厂对照（0x186a4，1296B vs 复刻 972B）：**r4=param_2 在函数头赋值**，遍历无条件；复刻产物把遍历放在 DAT==0 分支且 r5 缺失。
+- **按键链路定性完成**（第 60 轮延续）：USB_Table 按钮 6 项/轴表/39 帧防抖/0x400 非 USB——**gdb poke joy_key_tmp=0x3b21b0 是进游戏唯一可行通道**（两侧同法，观测工具）。
+### 新发现与决策
+- **filelist_run_game(完整路径)**：param_1=ROM 完整路径（fopen 直开，ALL.c:14 铁证）——菜单选中后传 work_path+文件名 ⇒ ROM 放 /sdcard/cubegm 即可被菜单列出。
+- **待深挖**：复刻 mui_do_file_list 972B vs 工厂 1296B 体量差 + r5 悬空——源码 param_2 用法 16 处签名正常 ⇒ 疑**源码遍历段与原厂结构错位**（LAB_00018754 的 goto 链在 Ghidra 转译时丢失入口赋值）——下轮对照原厂伪代码 LAB 段逐行核，**不做无意义重逆向**（原厂伪代码在手）。
+### 下一步待办
+- **mui_do_file_list r5 悬空根治**：对照原厂 FUN_000186a4 伪代码（LAB_00018754/74/88/98 goto 链），补 param_2 初始化路径 → 重编 → poke 进 run_game → 游戏帧 B6A 对比。
+- 29 处窄字段噪声复核；GitHub push 通道。
