@@ -33,8 +33,13 @@ winpath() {
 }
 WINROOT=$(winpath "$ROOT")
 # CC 自适应：zig(cc/clang) 用 -target，GCC 用 -march/-mfloat-abi
+# ★★ R447（2026-12-07）：zig cc 对 `-target arm-linux-gnueabihf` **默认生成 Thumb 代码**（16 位指令），
+#   而原厂二进制整体是 **ARM 模式**（32 位指令，Ghidra 反编译与工厂反汇编铁证）。
+#   实测偏差：sfc_init.o 默认 Thumb（b537/2102/4815 全 16 位）⇒ 代码布局与原厂不同 ⇒ 出现
+#   源码/原厂都没有的 `strb r4,[r7,#0xb]` 偏差指令 ⇒ 访问 [0xb] ⇒ @0xb 崩溃（M2 卡死，zip 验证受阻）。
+#   -mno-thumb 强制 ARM 模式（实测生成 push{fp,lr}/mov fp,sp/bl 等 32 位指令，与原厂一致）。
 case "$CC" in
-  *zig*) ARCH="-target arm-linux-gnueabihf -mfloat-abi=hard -mfpu=neon" ;;
+  *zig*) ARCH="-target arm-linux-gnueabihf -mno-thumb -mfloat-abi=hard -mfpu=neon" ;;
   *)     ARCH="-march=armv7-a -mfloat-abi=hard -mfpu=neon -fno-pic" ;;
 esac
 # ★ 与工厂对齐（见 recon_build.sh 顶部说明）：关掉 canary 与 FORTIFY

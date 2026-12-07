@@ -42,8 +42,10 @@ winpath() {
     if command -v cygpath >/dev/null 2>&1; then cygpath -m "$1"; else printf '%s' "$1"; fi
 }
 
+# ★★ R447（2026-12-07）：zig cc 默认 Thumb ⇒ 与原厂 ARM 模式不符（见 link_audit.sh 同款根因）。
+#   -mno-thumb 强制 ARM 模式，与原厂逐字对齐。
 case "$CC" in
-  *zig*) ARCH="-target arm-linux-gnueabihf -mfloat-abi=hard -mfpu=neon" ;;
+  *zig*) ARCH="-target arm-linux-gnueabihf -mno-thumb -mfloat-abi=hard -mfpu=neon" ;;
   *)     ARCH="-march=armv7-a -mfloat-abi=hard -mfpu=neon -fno-pic" ;;
 esac
 # ★ 与工厂对齐（见 recon_build.sh 顶部说明）
@@ -180,12 +182,13 @@ ICONV_CC="${ICONV_CC:-$CC}"
 #   不能复用上面只跟 $CC 分支的 $ARCH —— 否则本机/CI 的 zig 会收到 `-march=armv7-a` 而无
 #   `-target` ⇒ 默认 x86_64 target 直接报 "unsupported option -march"（回归）。
 case "$ICONV_CC" in
-  *zig*) ICONV_ARCH="-target arm-linux-gnueabihf -mfloat-abi=hard -mfpu=neon" ;;
+  *zig*) ICONV_ARCH="-target arm-linux-gnueabihf -mno-thumb -mfloat-abi=hard -mfpu=neon" ;;
   *)     ICONV_ARCH="-march=armv7-a -mfloat-abi=hard -mfpu=neon -fno-pic" ;;
 esac
-# -mthumb：zig cc（clang 驱动）对该 target 静默忽略 ⇒ 回到旧 ARM 行为（不回归）；
-#          真 GCC 产出 Thumb2 ⇒ 根修生效。收敛验证交 `tools/isa_mode_gate.py`。
-ICONV_FLAGS="-c $LIBOPT -mthumb -fno-sanitize=all -w -fno-strict-aliasing $ICONV_ARCH $FIDELITY"
+# ★★ R447：原 `-mthumb` 的注释「zig cc 静默忽略 ⇒ 回到 ARM」是**错误假设** ——
+#   实测 zig cc 对 `-target arm-linux-gnueabihf` **默认就生成 Thumb**（16 位指令），
+#   并非忽略 -mthumb。⇒ 去掉 -mthumb，由 ICONV_ARCH 的 -mno-thumb 统一钉 ARM 模式。
+ICONV_FLAGS="-c $LIBOPT -fno-sanitize=all -w -fno-strict-aliasing $ICONV_ARCH $FIDELITY"
 
 say() { echo "== $* =="; }
 
