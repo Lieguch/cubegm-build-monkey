@@ -247,6 +247,31 @@ static int probe_disp_frame(void *data, unsigned w, unsigned h, unsigned pitch)
                     emit(MSG_DUMPFAIL, slen(MSG_DUMPFAIL));
                 }
             }
+            /* ★ R452（2026-12-07）：**变化帧序号 dump** —— 首帧 dump 已证两侧逐字节一致
+             *   （diff_bytes=0），分歧在后续帧 ⇒ 每个 hash 变化帧单独落盘
+             *   `<dump_path>.<序号>`（前 24 个），供两侧逐帧二进制 diff 定位第一分歧帧。 */
+            if (g_dump_path != 0 && changed && g_calls < 24) {
+                char seqp[256];
+                unsigned k2 = 0;
+                const char *sp = g_dump_path;
+                while (*sp && k2 < 240) seqp[k2++] = *sp++;
+                seqp[k2++] = '.';
+                { unsigned v = (unsigned)g_calls, d = 100000000u;
+                  while (d && v < d) d /= 10;
+                  if (d == 0) d = 1;
+                  while (d) { seqp[k2++] = (char)('0' + (v / d) % 10); d /= 10; } }
+                seqp[k2] = 0;
+                long fd = sc3(SYS_OPEN, (long)seqp, 0x241, 0644);
+                if (fd >= 0) {
+                    unsigned long off = 0;
+                    long wr = 1;
+                    while (wr > 0 && off < bytes) {
+                        wr = sc3(SYS_WRITE, fd, (long)((const char *)data + off), (long)(bytes - off));
+                        if (wr > 0) off += (unsigned long)wr;
+                    }
+                    sc3(SYS_CLOSE, fd, 0, 0);
+                }
+            }
 
             per = (unsigned)(bytes / ABI_BANDS);
             bq = put_s(bq, "[abiprobe] bands#1");
