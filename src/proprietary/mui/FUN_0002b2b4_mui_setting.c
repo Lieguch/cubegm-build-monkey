@@ -7,6 +7,14 @@
 #include "ghidra_compat.h"
 #include "globals.h"
 #include "proto.h"
+/* ★★ R452（2026-12-07）：setting.raw 描述符的**字节算术**——原厂铁证（0x4f1454 finish 停点
+ *   反汇编 + Ghidra `(int)DAT_003af294 + *DAT_003af294` 显式 int cast）：
+ *   off=@+0(u32, 字节加)、w=@+4、h=@+6（**字节偏移**，非 gh_u4* 元素 +24）、len=w*h*2。
+ *   DAT_003af294 被 retyped 成 gh_u4* 后，指针算术把 +6 变 +24、+off 变 off*4
+ *   ⇒ 背景 memcpy 全错 ⇒ 菜单背景丢失（帧 diff 铁证：重建 29% 纯黑 vs 工厂渐变，
+ *   重建帧 vs setting.raw 匹配率 0.256 vs 工厂 0.969）。
+ *   全部算术点显式 (unsigned char*) 字节化，与原厂逐字对齐。 */
+#define SPB ((unsigned char *)DAT_003af294)
 
 void mui_setting(void)
 
@@ -62,8 +70,8 @@ LAB_0002b3b4:
     mui_LoadUIResource(&DAT_003af294,"setting.raw");
   }
   iVar11 = 0;
-  memcpy(DAT_003af29c,(void *)(DAT_003af294 + *DAT_003af294),
-         (gh_uint)*(gh_ushort *)(DAT_003af294 + 6) * (gh_uint)*(gh_ushort *)(DAT_003af294 + 1) * 2);
+  memcpy(DAT_003af29c,(void *)(SPB + *(gh_u4 *)SPB),
+         (gh_uint)*(gh_ushort *)(SPB + 6) * (gh_uint)*(gh_ushort *)(SPB + 4) * 2);
   /* ★ 2026-10-23（R262）第 4 实参修复：工厂该处 `mov r3,#1` ⇒ 块索引 1（不是省略）。
    *   同函数后续调用依次是 2/3/4，构成"背景块 1,2,3,4"的序列 ⇒ 丢参数会画错块。 */
   mui_DispBlock(DAT_003af29c,DAT_003af2a0 << 1,DAT_003af294,1);
@@ -115,13 +123,13 @@ LAB_0002b7a8:
   if (uVar1 < 0x401) {
     if (uVar1 == 0x20) {
       if (local_724 == 0) {
-        if ((int)(gh_uint)*(gh_ushort *)(DAT_003af294 + 6) < DAT_003af6f0) {
+        if ((int)(gh_uint)*(gh_ushort *)(SPB + 6) < DAT_003af6f0) {
           local_724 = 1;
           DAT_003af27c = -1;
           iVar11 = iVar9;
         }
       }
-      else if (DAT_003af6f0 < (int)(gh_uint)*(gh_ushort *)(DAT_003af294 + 6)) {
+      else if (DAT_003af6f0 < (int)(gh_uint)*(gh_ushort *)(SPB + 6)) {
         iVar11 = -1;
         local_724 = 0;
       }
@@ -209,8 +217,8 @@ LAB_0002b828:
             piVar13 = piVar12;
           } while (local_56c + DAT_003af30c * 4 != piVar12);
         }
-        memcpy(DAT_003af29c,(void *)(DAT_003af294 + *DAT_003af294),
-               (gh_uint)*(gh_ushort *)(DAT_003af294 + 6) * (gh_uint)*(gh_ushort *)(DAT_003af294 + 1) * 2);
+        memcpy(DAT_003af29c,(void *)(SPB + *(gh_u4 *)SPB),
+               (gh_uint)*(gh_ushort *)(SPB + 6) * (gh_uint)*(gh_ushort *)(SPB + 4) * 2);
         /* ★ 2026-10-23（R262）第 4 实参修复：工厂该处 `mov r3,#1` ⇒ 块索引 1（不是省略）。
    *   同函数后续调用依次是 2/3/4，构成"背景块 1,2,3,4"的序列 ⇒ 丢参数会画错块。 */
   mui_DispBlock(DAT_003af29c,DAT_003af2a0 << 1,DAT_003af294,1);
@@ -302,8 +310,8 @@ LAB_0002be88:
       if (DAT_003af294 == (int *)0x0) {
         mui_LoadUIResource(&DAT_003af294,"setting.raw");
       }
-      memcpy(DAT_003af29c,(void *)(DAT_003af294 + *DAT_003af294),
-             (gh_uint)*(gh_ushort *)(DAT_003af294 + 6) * (gh_uint)*(gh_ushort *)(DAT_003af294 + 1) * 2);
+      memcpy(DAT_003af29c,(void *)(SPB + *(gh_u4 *)SPB),
+             (gh_uint)*(gh_ushort *)(SPB + 6) * (gh_uint)*(gh_ushort *)(SPB + 4) * 2);
       mui_DispBlock(DAT_003af29c,DAT_003af2a0 << 1,DAT_003af294,2);
       iVar6 = dir_serial_list(iVar9,(char *)&DAT_002dd860);
       DisplayPage_list(iVar9,iVar10,iVar6);
@@ -484,8 +492,8 @@ LAB_0002c094:
               mui_LoadUIResource(&DAT_003af294,"setting.raw");
             }
 LAB_0002c7b8:
-            memcpy(DAT_003af29c,(void *)(DAT_003af294 + *DAT_003af294),
-                   (gh_uint)*(gh_ushort *)(DAT_003af294 + 6) * (gh_uint)*(gh_ushort *)(DAT_003af294 + 1) *
+            memcpy(DAT_003af29c,(void *)(SPB + *(gh_u4 *)SPB),
+                   (gh_uint)*(gh_ushort *)(SPB + 6) * (gh_uint)*(gh_ushort *)(SPB + 4) *
                    2);
             mui_DispBlock(DAT_003af29c,DAT_003af2a0 << 1,DAT_003af294,3);
             OutRect._8_4_ = 0;
@@ -509,9 +517,9 @@ LAB_0002c7b8:
                   if (DAT_003af294 == (int *)0x0) {
                     mui_LoadUIResource(&DAT_003af294,"setting.raw");
                   }
-                  memcpy(DAT_003af29c,(void *)(DAT_003af294 + *DAT_003af294),
-                         (gh_uint)*(gh_ushort *)(DAT_003af294 + 6) *
-                         (gh_uint)*(gh_ushort *)(DAT_003af294 + 1) * 2);
+                  memcpy(DAT_003af29c,(void *)(SPB + *(gh_u4 *)SPB),
+                         (gh_uint)*(gh_ushort *)(SPB + 6) *
+                         (gh_uint)*(gh_ushort *)(SPB + 4) * 2);
                   mui_DispBlock(DAT_003af29c,DAT_003af2a0 << 1,DAT_003af294,4);
                   OutRect._16_4_ = 0x500;
                   OutRect._20_4_ = 0x2d0;
@@ -562,9 +570,9 @@ LAB_0002c7b8:
                   if (DAT_003af298 != 0) {
                     mui_LoadUIResource(&DAT_003af298,"type.raw");
                   }
-                  memcpy(DAT_003af29c,(void *)(DAT_003af294 + *DAT_003af294),
-                         (gh_uint)*(gh_ushort *)(DAT_003af294 + 6) *
-                         (gh_uint)*(gh_ushort *)(DAT_003af294 + 1) * 2);
+                  memcpy(DAT_003af29c,(void *)(SPB + *(gh_u4 *)SPB),
+                         (gh_uint)*(gh_ushort *)(SPB + 6) *
+                         (gh_uint)*(gh_ushort *)(SPB + 4) * 2);
                   uVar8 = (gh_u4)GetWorkPath();
                   sprintf(acStack_42c,"%s/setting.xml",uVar8);
                   pFVar3 = fopen(acStack_42c,"r");
@@ -662,13 +670,13 @@ LAB_0002c004:
     }
     if (uVar1 != 0x80) goto LAB_0002b800;
     if (local_724 == 0) {
-      if (DAT_003af6f0 < (int)(gh_uint)*(gh_ushort *)(DAT_003af294 + 6)) {
+      if (DAT_003af6f0 < (int)(gh_uint)*(gh_ushort *)(SPB + 6)) {
         local_724 = 1;
         DAT_003af27c = -1;
         iVar11 = iVar9;
       }
     }
-    else if ((int)(gh_uint)*(gh_ushort *)(DAT_003af294 + 6) < DAT_003af6f0) {
+    else if ((int)(gh_uint)*(gh_ushort *)(SPB + 6) < DAT_003af6f0) {
       iVar11 = -1;
       local_724 = 0;
     }
