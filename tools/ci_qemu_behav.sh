@@ -174,6 +174,7 @@ if [ -n "${CGM_SHIM_SO:-}" ]; then
     fi
 elif [ "${CGM_GUEST_SHIM:-1}" = "1" ] && [ -n "$CC_FOR_SHIM" ] && \
      CC="$CC_FOR_SHIM" CGM_ABI_PROBE_BUILD="${CGM_ABI_PROBE_BUILD:-1}" \
+     CGM_SHIM_SYSROOT_LIB="${CGM_SHIM_SYSROOT_LIB:-$SYSROOT/lib/libc.so.6}" \
      sh "$ROOT/tools/build_guest_shim.sh" "$SHIM" > "$OUT/shim_build.txt" 2>&1; then
     SHIM_ON=1
     echo "guest shim = $SHIM（已构建；两侧都加载它）"
