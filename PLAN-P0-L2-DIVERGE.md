@@ -1302,3 +1302,19 @@ progress(2) · xmp3_FDCT32(6) · _mxml_entity_cb · mxmlEntityGetValue · output
 ### 下一步待办
 - **真机 io 序列取证**（30/ 日志）：root.dat 加载时机与 root_path 实值 → 模拟前置 → 进 run_game → 游戏帧 B6A 逐帧对齐。
 - 29 处窄字段噪声复核；GitHub push 通道。
+
+---
+
+## 2026-12-07（第六十五轮·真机时序铁证：root.dat=tick 7852 时间驱动自动加载；qemu 触发器天花板定性收束）
+### 完成事项
+- **真机 trace.log（30/，5416601B，kof96 验收现场）io 全序列取证**：
+  `setting.xml(3673) → ui_cn.zip×3(4952-5092) → joystick.zip×2(5329) → controller_db(5333) → ui_cn.zip 第4次大读(7180) → root.dat(7852) → 000/000.dat(8026)`。
+- **root.dat 加载=时间自动触发**（tick 7852，**早于首个按键事件 tag=K 11680**）——真机 7180-7852 间无用户输入，纯 usleep 渲染循环推进。
+- **qemu 触发器天花板实证**：45s/120s 长跑 root.dat 均不触发（仍 3×ui_cn.zip）——**触发条件疑 BGM(mp3) 线程状态/时间驱动的 guest 内部条件**，qemu 下不满足（与 B6 全零同类的环境天花板，非复刻缺陷）。
+- **ReadJoystickProc 我方在跑**（gdb 断点命中 ✓）；shim js read 语义（真文件 EOF=0 vs 真机非阻塞 -1/EAGAIN）已记录为候选差异（非本次卡点主因）。
+### 新发现与决策
+- **真机 root_path=/mnt/sdcard**（trace 2175：fopen "/mnt/sdcard/root.dat"）——非 work_path 拼接产物；真机 root.dat 加载后紧跟 000/000.dat（每游戏信息包）。
+- **当前卡点定级**：进游戏画面差分依赖 root.dat 加载，触发器为 guest 内部时间/线程条件——**qemu 观测环境天花板**。**两条突破路线（下轮二选一）**：①**root.dat 直载**：python 解 root.dat（key2/WQW 格式）取 fileinfo.txt 内容 → gdb poke 进 af2ac（观测工具，两侧同法）；②**BGM 线程对拍**：mp3 播放状态两侧 diff，找 qemu 侧卡点。
+### 下一步待办
+- root.dat 直载实验（fileinfo.txt → af2ac poke）→ run_game → 游戏帧 B6A 逐帧对齐。
+- 29 处窄字段噪声复核；GitHub push 通道。
