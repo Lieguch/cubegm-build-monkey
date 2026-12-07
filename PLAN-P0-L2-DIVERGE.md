@@ -1167,3 +1167,23 @@ progress(2) · xmp3_FDCT32(6) · _mxml_entity_cb · mxmlEntityGetValue · output
 - **体量门禁 wrapper 白名单**：识别"4B 尾调用转发至同文件 internal 实现"形态（机械可判：指令为单条 b + 目标在 .o 内有 T 定义），消除 rc=17 误报。
 - **B6A 帧哈希 ABI 观测**（CGM_ABI_PROBE=1 构建）：B6/B6R 已达 2048 帧，下一步开 ABI 探针取像素级差分（观测点天花板提升）。
 - 剩余 29 处"范围外窄字段噪声"逐项复核（不判决但登记）。
+
+---
+
+## 2026-12-07（第五十七轮·R451后置门禁链首次全绿：rc=0×5判决+rc=19/17/16逐门根治；R451差分回归227/227零回归）
+### 完成事项
+- **TAILCALL 机械识别（R451，根治门禁误报）**：size_coverage_gate.py 新增形状判定（体=4B 单条 ARM b/bl 且目标落在同产物另一已定义函数区间⇒尾调用转发，真桩形状不可能命中③）；selftest+5 用例。实测 stbtt_InitFont/GetFontOffsetForIndex 正确分桶。
+- **+36 访存宽度根修（R450）与 sunxi 实体补齐（R451e）**：sunxi_gpio_output/set_cfgpin 的 Ghidra 空 if 体=反编译偏差，按工厂机器码铁证重构（GPIO0 pin3/GPIO1 pin0/GPIO2 pin1；output 写 *(GPIOx)，set_cfgpin 写 *(GPIOx+4)，volatile 字写）——这是"反编译代码偏差"类修复的典型样板。
+- **GetWorkPath/cff_get_index/stb wrapper 族 7 项豁免登记（全部带对拍铁证）**：工厂 PIC GOT 间接 vs 我方绝对寻址；工厂内联 buf helper vs 我方 bl 调用（同源 v1.22，编译器内联决策差异）。
+- **NDEBUG 对齐（R451g）**：工厂无 __assert_fail 铁证 ⇒ 工厂 NDEBUG 编译 ⇒ 四构建脚本 FIDELITY 统一加 -DNDEBUG（assert 消除，与工厂一致）。
+- **单侧未建模 ledger 建立（R451i/j）**：stderr/stdout（FILE* 全局，B2 已覆盖）+ crt 弱符号桩 4 项（ITM×2/Jv/gmon，无实现永不被调用）——tools/model_asymmetry_ledger.txt 两列格式。
+- **★★ 后置门禁链首次全绿：link_full rc=0，5 项判决全 PASS**（体量 TAILCALL 2+EXEMPT 8+SHORT 0 / UB / 单侧未建模 / 宽度 / dyn_audit）。
+- **R451 差分回归**：M0-M7 全 ✓ 差集空、exit=124×3、B2 227/227、B6R 2048/2048、B8a 4/4、B8b 180/180——零回归。
+### 新发现与决策
+- **两类"未入库资产"造成新环境假偏差**（上游库源码 R448 / ledger 门禁基线 R451b / 产物 elf 误入库 R451c）：入库旧产物被 reset 恢复 ⇒ 门禁对旧产物假绿（stbtt_InitFont 1224B 铁证）——**红线 3（产物不入库）再次验证为必要**，已 git rm --cached + .gitignore 防再入库。
+- **NDEBUG 改变体量分布**：assert 消除暴露新一批 wrapper SHORT——门禁与编译口径联动变化属预期，逐项带证据处置。
+- **豁免机制纪律保持**：全部 8 项豁免每行带可复核铁证（对拍地址/指令级差异），阈值未放宽，TAILCALL 为机械形状判定非白名单。
+### 下一步待办
+- **B6A ABI 像素级探针**（CGM_ABI_PROBE=1 构建）：突破 B6 全零观测天花板，取帧哈希真值。
+- **29 处"范围外窄字段噪声"逐项复核**（登记不判决）。
+- **环境定义落实**：GitHub 提交触发 CI 构建（本机 GitHub SSL 仍不通，待网络修复或经 InstaBox 中转 push GitHub）。
