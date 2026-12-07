@@ -1206,3 +1206,20 @@ progress(2) · xmp3_FDCT32(6) · _mxml_entity_cb · mxmlEntityGetValue · output
 ### 下一步待办
 - **B6A 内容分歧逐字节定位**：abi_probe 加 dump（或 gdbstub 读 0x44ef0008 帧缓冲），两侧 1.8MB 逐字节 diff ⇒ 定位第一分歧字节/像素（文字渲染差异 or 图形数据差异），对照原厂反编译根治。
 - 剩余：29 处窄字段噪声复核；GitHub push 通道。
+
+---
+
+## 2026-12-07（第五十九轮·★★★B6A PASS：两侧帧内容哈希完全一致 dfdaf563==dfdaf563——菜单背景字节算术根修+像素级1:1达成）
+### 完成事项
+- **B6A 内容分歧逐字节定位链**：abi_probe 变化帧序号 dump（R452，hash 变化帧单独落盘）⇒ 首帧逐字节一致（diff_bytes=0）⇒ 变化帧#1 全屏分歧（130 万字节/全 720 行）⇒ 调色板定性（重建 29% 纯黑+白文字 vs 工厂渐变 14267 色）⇔ gdb finish 停点（0x4f1454）反汇编铁证。
+- **★★★ 根因（反编译代码偏差又一例）**：setting.raw 描述符的**字节算术**被 retyped 指针算术翻车——原厂 Ghidra `(int)DAT_003af294 + *DAT_003af294`（off 字节加）、`+6`（h 在**字节偏移 6**）；复刻产物 `add r1,r3,r1,lsl#2`（off×4）+ `ldrh [r3,#24]`（+24）⇒ 背景 memcpy src/len 全错 ⇒ 菜单背景丢失。
+- **R452b 根修**：SPB 宏 `((unsigned char*)DAT_003af294)` 全文件 19 处算术点显式字节化（off@+0/w@+4/h@+6 与原厂逐字对齐）。
+- **强制全量重编**（rm -rf build/obj）——R448/R450 时代的绿可能含旧 .o 混用（mtime 新鲜度误跳过）；R452c 补登 aeabi_unwind_cpp_pr0/1（ARM EABI 标准弱符号）⇒ **link_full rc=0、5 判决全 PASS 保持**。
+- **★★★ 终验（behav_r452 全差分）**：**B6A frame_hash_abi PASS：dfdaf563(1280x720x2560) == dfdaf563(1280x720x2560)**——两侧像素级一致；单变量验证背景匹配率 0.256→**0.969（=工厂水平）**、0x0 占比 0.256→0.003；M0-M7 全 ✓ 差集空、B1-B5/B6R/B7/B8 全 PASS。
+### 新发现与决策
+- **B6A 正式取代 B6 为像素真判据**：B6 全零基线是观测点天花板（driver.so 自封 mmap），B6A（disp 入参）可见真画面且两侧一致 ⇒ **像素级 1:1 达成**（菜单画布）。
+- **"retyped 类型 + 指针算术"是系统性风险**：与 R450 访存宽度同族——Ghidra 的显式 int cast 表达**字节语义**，retyped 后指针算术改变偏移。凡复刻 `((int)PTR + off)` 形态必须 (unsigned char*) 字节化。**link_full 后置门禁对新产物全部重跑**（全量重编暴露新符号属预期，逐项带证据处置）。
+- **旧 .o 混用假绿实锤**：R448/R450 的"绿"可能建立在旧类型时代 .o 上（B6A 未开看不出像素差）——**此后构建默认 rm -rf build/obj**（全量 2-3 分钟可接受）。
+### 下一步待办
+- **背景已同 → 下一层像素差分**：进入游戏 ROM 运行画面（run_game 路径）的 B6A 取帧，同法逐像素对齐。
+- 29 处窄字段噪声复核；GitHub push 通道；体量门禁 wrapper 白名单（TAILCALL 已覆盖主族）。
