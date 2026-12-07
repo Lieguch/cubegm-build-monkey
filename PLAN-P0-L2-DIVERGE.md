@@ -1318,3 +1318,19 @@ progress(2) · xmp3_FDCT32(6) · _mxml_entity_cb · mxmlEntityGetValue · output
 ### 下一步待办
 - root.dat 直载实验（fileinfo.txt → af2ac poke）→ run_game → 游戏帧 B6A 逐帧对齐。
 - 29 处窄字段噪声复核；GitHub push 通道。
+
+---
+
+## 2026-12-07（第六十六轮·gdb call 链基建全通：fopen 权限根修+lasterrorU 观测；剩 mode 参数精确匹配）
+### 完成事项
+- **root.dat 直载 call 链基建全通（8 项迭代收敛）**：
+  ①gdb call guest 函数在 qemu gdbstub 可用（递归断点⇒call 前 delete）；
+  ②**fopen 权限根修**：/root.dat root 644 ⇒ fopen("r+b") EACCES=NULL（ZR_NOFILE 0x200="couldn't create/open the file"，unzip.cpp 公共域库 ZRESULT 联网核实）——**/tmp/root.dat chmod 666 ⇒ fopen 成功 0x542170**；
+  ③lasterrorU@0x3b221c 观测 ✓（mode2→512 ZR_NOFILE / mode3→-1）；
+  ④OpenZipU 伪代码链核实：OpenZipU→TUnzip::Open→lufopen（mode 分支：param_3-1==2⇒内存流；param_3≠1⇒fopen("r+b")）→unzOpenInternal。
+### 新发现与决策
+- **lasterrorU=512（ZR_NOFILE）的精确定位**：文件权限已修，仍 NULL ⇒ 剩余嫌疑 = **OpenZipU 参数组合**（原厂伪代码实锤 mui_menu 用 mode 2；真机 ZIPOPEN 未记录 mode）与 **root.dat 容器格式**（WQW 无 PK 结构——unzOpenInternal 找 EOCD 失败类）——**需真机 caller 0x5c11f8 反汇编**（从 trace.log 其它行换算加载基址）或**复刻 OpenZipU 单步**。
+- **成本评估**：call 链调试 8 迭代，root.dat 直载已到"最后一层"（参数/格式匹配）；**备选路线保持有效**：BGM 线程对拍（触发器根修）。
+### 下一步待办
+- **OpenZipU 参数精确匹配**：真机 caller 换算或复刻 OpenZipU/lufopen 单步（对照原厂伪代码），root.dat 直载成功 → af2ac 就位 → poke 进 run_game → 游戏帧 B6A。
+- 29 处窄字段噪声复核；GitHub push 通道。
