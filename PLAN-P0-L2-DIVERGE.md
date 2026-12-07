@@ -1351,3 +1351,18 @@ progress(2) · xmp3_FDCT32(6) · _mxml_entity_cb · mxmlEntityGetValue · output
 ### 下一步待办
 - **路线①变体（最快）**：gdb 手工构造 root.dat 内存缓冲（读文件进 guest 堆）→ 填 LUFILE+0x10/0x14 → call OpenZipU mode 3（内存流）→ FindZipItemA/UnzipItem → af2ac 就位 → poke → run_game → 游戏帧 B6A。
 - 29 处窄字段噪声复核；GitHub push 通道。
+
+---
+
+## 2026-12-07（第六十八轮·root.dat 通道定性修正+合规清理+合成列表链路触发成功）
+### 完成事项
+- **★ root.dat 定性重大修正（真机 trace 反查）**：真机 ZIPNAME 循环 idx=0..8 全 cmp=-1（000.raw-008.raw），**idx=9 才命中 fileinfo.txt（tick 7854 cmp=0）**——root.dat 加载本身成功（SearchCentralDir 尾部 1028B 匹配）；**但 root.dat 原文无任何明文文件名/PK 头**（python 三模式扫描实锤）⇒ **解密发生在 lufread 的 SPI_MODE≠0 路径**（`if (SPI_MODE==0) memcpy else spi_memcpy()`——真机 spi_memcpy 含 WQW 流解密）；**qemu 下 SPI_MODE 全局恒 0（无赋值点，spi 硬件初始化不达）⇒ 密文直进 ⇒ 解密不可达 = 环境天花板**（同 B6 全零族；工厂在 qemu 同样 SPI_MODE=0，行为一致）。
+- **★★ 合规清理（新红线执行）**：删除我们放置的全部非原厂文件（min_test.nes、/sdcard/cubegm/root.dat、/root.dat、/tmp/root.dat、/sdcard/rom/）——**只调试复刻侧 rkgame**，SD 原厂文件一律不动。
+- **★★ 合成列表链路触发成功（纯内存 gdb 注入，不碰任何文件）**：poke af2ac="1,/tmp/min_test.nes\n"（gdb write_memory）→ poke joy_key_tmp=0x400 → **菜单跳转发生 → Segfault（崩点待 gdb 捕获，本轮 stderr 配置失误未留痕）**。
+### 新发现与决策
+- **fileinfo.txt 格式实锤**：`,`分字段/`\n`分行；字段 0=数字（strtol→索引|0x80=IsShoucang 标志）、字段 1=路径（iconv GB2312→UTF8+extract_basepath）。
+- **root.dat 解密 = spi_memcpy 路径专属**（SPI_MODE qemu 恒 0）——**root.dat 直载路线正式封存**（解密算法在未还原的 spi_memcpy 内，破密成本超收益）；**BGM 长跑路线同封**（解码墙钟不可达）。
+- **进游戏差分的唯一合规路线**：合成 fileinfo 文本 gdb 注入（观测工具）→ 链路验证（menu→do_file_list→filelist_run_game→emu core）→ 两侧同法同结果 = 1:1 判据。
+### 下一步待办
+- **崩点捕获**：gdb 断 SIGSEGV（ poke 后 attach 等待），定位合成列表下的崩溃点 → 若为复刻缺陷则根修 → filelist_run_game 到达 → emu core 加载验证。
+- 29 处窄字段噪声复核；GitHub push 通道。
