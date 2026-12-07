@@ -1334,3 +1334,20 @@ progress(2) · xmp3_FDCT32(6) · _mxml_entity_cb · mxmlEntityGetValue · output
 ### 下一步待办
 - **OpenZipU 参数精确匹配**：真机 caller 换算或复刻 OpenZipU/lufopen 单步（对照原厂伪代码），root.dat 直载成功 → af2ac 就位 → poke 进 run_game → 游戏帧 B6A。
 - 29 处窄字段噪声复核；GitHub push 通道。
+
+---
+
+## 2026-12-07（第六十七轮·触发器定性收束：Mp3DecodeLoop 活跃+qemu 解码墙钟瓶颈；三路线并列待专项）
+### 完成事项
+- **Mp3DecodeLoop@0x4ed440 活跃铁证**（gdb 断点命中）——qemu 下 BGM 解码线程在跑，**触发器非"线程死"而是"BGM 播放进度"**：真机 tick 7180≈BGM 起播 ~2s 的进度点，**qemu arm 模拟 mp3 解码慢数十倍 ⇒ 墙钟不可达**（120s 只解几帧）。
+- **确认键路径全图（原厂伪代码实锤）**：mui_menu 0x400 → `SeletEmuCore(cfg)` → `filelist_run_game(rom路径)`（158 行）→ ROM 载入。root.dat/fileinfo.txt 是 do_file_list 的数据前提。
+- **lufread mode 2 数据源定性**：`memcpy(buf, *(int*)(LUFILE+0x10)+pos, len)`——**LUFILE+0x10/0x14（内存缓冲指针/大小）在 lufopen mode 2 分支未填**（只 new+置标志）⇒ 复刻模式 2 下缓冲为空 ⇒ SearchCentralDir 必败。真机该缓冲的填充点在 guest 深层（key2 流协议）。
+### 新发现与决策
+- **触发器根因链闭环（最强候选）**：BGM 播放进度 →（某进度点）触发 ui 资源重读+root.dat 加载 → 文件列表就位。qemu 下 BGM 解码墙钟不可达 = 观测环境天花板（同 B6 全零族）。
+- **三路线并列（均为专项轮次，非本轮可毕）**：
+  ①**root.dat 直载**：剩 mode 2 内存流语义（LUFILE+0x10/0x14 填充协议）——**可在 gdb 手工填**（malloc+读 root.dat 进 guest 内存+填 LUFILE——gdb 全程可控，免逆向协议）；
+  ②**BGM 状态 gdb 修改**：定位播放进度变量后快进（需变量定位）；
+  ③**真机日志换算**：caller 0x5c11f8 基址换算（需真机内存基线）。
+### 下一步待办
+- **路线①变体（最快）**：gdb 手工构造 root.dat 内存缓冲（读文件进 guest 堆）→ 填 LUFILE+0x10/0x14 → call OpenZipU mode 3（内存流）→ FindZipItemA/UnzipItem → af2ac 就位 → poke → run_game → 游戏帧 B6A。
+- 29 处窄字段噪声复核；GitHub push 通道。
