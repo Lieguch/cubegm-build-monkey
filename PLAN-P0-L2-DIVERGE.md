@@ -1096,3 +1096,59 @@ progress(2) · xmp3_FDCT32(6) · _mxml_entity_cb · mxmlEntityGetValue · output
   - 真机也崩 ⇒ 真机日志（dmesg/trace）定位越界写者。
 - **请求用户执行真机验证**（QEMU 侧已彻底穷尽，e44 已确证我方特有越界写但静态无法定位，真机是唯一裁决）。
 - **备选**：若用户不便真机，需授权"接受 QEMU 验证止步、真机为最终验收"，或投入工厂机器码 + ARM↔Thumb interworking 修复（工程极大）。
+
+---
+
+## 2026-12-07（第五十三轮·★★★ZIPENTRY布局+编译标志双根修：源码级根治ZIP解压崩溃链；QEMU深口径推进至M2，新卡点sfc_init）
+### 完成事项
+- **R445 ZIPENTRY 布局根修（源码级）**：ZIPENTRY 补齐 304B（新增 crc 尾字段，工厂 Get.part.5 `str r1,[r6,#0x12c]` 铁证），czei 落 this+0x138 与工厂 OpenZipU `str -1,[this,#0x138]` 写偏移对齐；删 password 成员（工厂无，sizeof=576=0x240 不变）；TUnzip::Get 填 ze->crc。汇编铁证：`ldr r0,[sl,#0x138]`（czei 读偏移）+ `mov r2,#0x130`（缓存 memcpy 304B），与工厂逐字一致。
+- **R446 编译标志根修（源码级）**：Debian13 armhf gcc14 默认 `_FILE_OFFSET_BITS=64`（glibc 头文件强制）⇒ open→open64、mmap→mmap64 重定向，与工厂（全 32 位 open/mmap）不一致；shim 只拦 mmap 不拦 mmap64 ⇒ QEMU 深口径重建侧 sunxi_gpio_init 的 mmap64 返回真实映射落 poison 区 ⇒ 读 [CRU+0xf0] Bus error。FIDELITY 四处（link_audit/build_upstream/build_diag/recon_build）+ XUnzip 编译统一加 `-D_FILE_OFFSET_BITS=32 -D_TIME_BITS=32`。符号实测 `U open@GLIBC_2.4`/`U mmap@GLIBC_2.4`，与工厂逐字一致，open64/mmap64 消除。
+- **QEMU 深口径环境建立（InstaBox）**：zig 编 glibc2.29 shim（仅要求 GLIBC_2.4，设备可加载）+ 三桩（libkms/libdrm/libasound，zig 编）+ key2seed/key2hook。差分从"两侧启动即死"推进到可观测 M0-M4。
+- **差分推进**：重建侧从 M0 崩 → 修编译标志后推进到 M2（sfc_init）；工厂侧 M2/M5/M6/M6R/M7 全 ✓（zip 解压成功、菜单存活）。
+
+### 新发现与决策
+- **ZIP 解压崩溃根因链闭环（源码级根治，非补丁）**：ZIPENTRY 300→304 错位 ⇒ czei@0x134 未被 wrapper 初始化 ⇒ 新堆零页 czei=0 ⇒ Get(0) 误命中缓存 ⇒ memcpy 全 0 cze ⇒ unc_size=0 ⇒ malloc(16) ⇒ 1MB 解压溢出覆盖 z_stream ⇒ zfree 被 ROM 字节覆盖 ⇒ inflate_blocks blx 野指针 SIGSEGV。修复后汇编级布局铁证成立。
+- **编译保真差异（新发现）**：工具链默认标志导致符号重定向，虽真机行为等价（mmap/mmap64 同走 mmap2 syscall），但符号层面与工厂不一致，且在 shim 差分环境暴露为行为差异。1:1 复刻须符号逐字对齐。
+- **新卡点（M2 sfc_init，连续第二轮卡 M2）**：重建侧 `g_sfc_reg=0x4080f000`（shim SFC 页，DIAG 实测正确），但崩溃 @0x0000000b（SFC 区域外），与反汇编 `ldr r1,[r3,#44]`（应访问 0x4080f02c，区域内）**矛盾**。shim handler 对区域内所有指令应答或跳过，真崩溃只在区域外。工厂侧同函数机器码等价（`ldr r3,[r2,#44]`）且 M2 ✓。静态分析（反汇编/源码/DIAG）无法定位 @0xb 来源。
+
+### 下一步待办
+- **动态取证 sfc_init 崩溃**：gdb 单步 sfc_init，或完整环境（三桩+shim+key2seed）qemu -d in_asm，确定崩溃指令与 g_sfc_reg 实际访问地址，解开 @0xb 矛盾。
+- **判定 sfc_init 崩溃性质**：复刻缺陷（指令/访问方式/写回行为与工厂不同）vs shim 应答局限（shim 对重建指令编码解析异常）。依据：工厂同函数机器码等价 + g_sfc_reg 值正确 ⇒ 倾向 shim 应答或写回行为差异，需动态证据。
+- **解决 M2 后重跑差分**：验证 ZIP（M6/M6R）是否通过 —— ZIPENTRY 修复的端到端确认。当前 ZIP 修复（R445+R446）源码级与汇编铁证已完成，端到端验证被 M2 卡住。
+- **卡点处理**：连续两轮卡 M2（sunxi_gpio_init 已修，sfc_init 待定）。若动态取证仍无法定位，按纪律停止当前路径，联网检索 SFC 设备仿真/MMIO 差分更优方案后重新评估。
+
+---
+
+## 2026-12-07（第五十四轮·★★★ARM编译模式根修：M2-M6R全部打通，zip解压链端到端跑通；新卡点M7 mui_setting memcpy越界）
+### 完成事项
+- **@0xb 根源定位（in_asm 动态铁证）**：4f219c 实际执行 `strb r4,[r7,#0xb]`（r7=0 ⇒ 写 [0xb] ⇒ 崩），静态反汇编该处是 `movw r2,#0xfffc` 后半——指令解码边界分歧的根源是**编译模式**。
+- **R447 编译模式根修**：zig cc 对 `-target arm-linux-gnueabihf` **默认生成 Thumb**（sfc_init.o b537/2102 全 16 位铁证），原厂整体 **ARM 模式**（32 位）⇒ 代码布局与原厂不同 ⇒ 偏差指令。zig 分支加 `-mno-thumb`（本地实测有效：push{fp,lr} 等纯 ARM）。
+- **R447b GCC 分支补 -marm**：InstaBox 实际用 Debian armhf GCC 14.2，其**默认 Thumb-2**（实测无 -marm 产 b537、有 -marm 产 e92d4030 铁证）；原厂 Buildroot/Bootlin GCC 默认 ARM。GCC 分支 ARCH/ICONV_ARCH 加 `-marm`；修正 ICONV_FLAGS 错误注释（"zig 静默忽略 -mthumb"系误判，zig 默认即 Thumb）。两工具链均强制 ARM，与原厂一致。
+- **QEMU 深口径差分（behav_r447）里程碑突破**：M2 SPI/SFC ✓（此前 @0xb 崩）→ M5 main_Menu ✓ → **M6 UI 资源包打开 ✓** → **M6R 资源条目读取 ✓（ui.cfg+menu.raw 均读到）**。**ZIP 解压链端到端跑通**——R445 ZIPENTRY 304B 布局修复经真实解压验证生效。
+### 新发现与决策
+- **用户判据验证成立**："静态穷尽无法定位 = 反编译代码偏差"。@0xb 的偏差不在伪代码文本，而在**工具链默认值**（Thumb vs ARM）——伪代码逐字一致但编译产物指令布局不同。1:1 复刻必须钉死编译模式。
+- **M6R ✓ 证明**：ZIPENTRY 304B（czei@0x138）修复后，OpenZipU→Get→UnzipItem→inflate 全链与工厂行为一致（此前崩在第一次 inflate）。
+- **新卡点（M7 菜单存活，exit=139）**：mui_setting 内 `bl mui_LoadUIResource` 后 `[r6]` 有效（后续 ldrh/memcpy 正常执行），`bl memcpy(r1=r3+[r3], len=[r3+4]×[r3+6]×2)` 之后 `[r6]` 被覆写为 0x450b3008（野值）⇒ mui_DispBlock 收到野 rect 指针 ⇒ ldrh [r4,#10] 崩。**memcpy 越界覆盖资源结构**——疑似解压出的资源内容/结构字段与工厂有差异（ZIP 解压成功但数据或解析有 1:1 偏差）。
+### 下一步待办
+- **M7 根治方向**：对比 mui_LoadUIResource/mui_setting 复刻伪代码与原厂反编译（FUN_00017dac_mui_LoadUIResource.c / FUN_000171f8_mui_LoadSetting.c），核对 memcpy 长度公式 [r3+4]×[r3+6]×2 的字段来源；取证解压出的 ui.cfg/menu.raw 内容与工厂侧读到的差异（两侧行为差分 @63 起分歧）。
+- **体量覆盖门禁 FAIL（rc=17）**：ARM 模式后函数体量分布变化，需复核门禁基准是否按 ARM 口径更新（禁止拿 Thumb 时代基准判 ARM 产物）。
+- **CNB 推送待办**：R445/R446/R447/R447b（bb1119a/7e941ef/c8241c2/7cb6541）已本地提交，CNB https 推送缺凭据待补（或经 cnb-api）。
+
+---
+
+## 2026-12-07（第五十五轮·★★★M7根修+环境全量自举：深口径差分227/227事件一致，M0-M7全✓，重建与工厂行为完全同步）
+### 完成事项
+- **M7 根因铁证（gdbstub 断点 0x4f22b8 取证）**：断点命中时 DAT_003af294=0x450bf008、w=1280/h=720/len=0x1c2000 全部正常 ⇒ 排除资源数据偏差；差分崩点 r3=0x3af2a0（&DAT_003af2a0 地址被当块索引，r4=r2+(r3<<4) 精确吻合 0x48ba5a08）⇒ **调用点 r3 残留未设块索引**。
+- **M7 根因=CNB 镜像缺 R275 修复**：InstaBox 源码 mui_setting 前 3 处 mui_DispBlock 调用是 3 参（本地 71811f9 "mui_DispBlock +1" 已修 4 参）⇒ 产物 r3 残留 ⇒ mui_DispBlock 野读崩。
+- **R447b 部署链全量重建（根源性，非补丁）**：CNB push 打通（`!cnb git-credential`，7996b52..7cb6541）⇒ InstaBox reset 到本地 master（根结构）；**R448 上游库源码入库**（mxml/mp3/libiconv17/libcharset 此前从未入 git，新环境必然缺）⇒ 5a3ce57 推送 ⇒ InstaBox 拉取后 build_upstream rc=0（mxml 10/mp3 12/libiconv/XUnzip 39408B 全自举）+ link_audit rc=0 + 链接 rc=0。
+- **golden/sdcard_min（173MB）经 instabox CLI push 上云**（用户指定通道，68.5MiB 压缩，sha256 fd529d41…）⇒ QEMU 差分环境齐备。
+- **★★★ 深口径差分（behav_r448）里程碑全通**：**M0-M7 全 ✓，差集空（完全同步）**；B1 exit 124/124、**B2 events 227/227 行一致**、B3/B4/B5 PASS、**B6R frame_commits 2048/2048（两侧真实刷帧）**、B7 shm、B8a sfc_cmds 4/4、B8b sfc_faults 180/180 全 PASS。
+### 新发现与决策
+- **唯一 FAIL = B6 frame_hash b5449dc5 全零基线（诚实红）**：R171b 已单变量钉死（driver.so 自封 mmap 私有画布，fb 实体从未被写入），两侧完全对称 ⇒ 观测点天花板，非行为分歧。
+- **zip 解压主线（用户卡点）正式闭环**：OpenZipU→FindZipItemA→Get（ZIPENTRY 304B）→UnzipItem→inflate→mui_LoadUIResource→mui_setting 全链与工厂行为一致。
+- **工具链三重默认值偏差教训**（R446/R447/R447b）：①Debian13 gcc14 默认 _FILE_OFFSET_BITS=64；②zig cc 默认 Thumb；③Debian armhf gcc 默认 Thumb-2。原厂三项全反（32 位偏移/ARM/ARM）⇒ 1:1 复刻必须逐项钉死编译器默认值。
+- **设备访存门禁新 FAIL（rc=16，登记）**：filelist_run_game/mui_run_game +36 处"我们宽1 工厂宽4"——真实伪代码偏差，下一轮根治。
+### 下一步待办
+- **+36 访存宽度偏差根治**：filelist_run_game/mui_run_game 偏移 +36 处源码改字访问（对照原厂反编译），消除 rc=16。
+- **体量门禁基准复核**（此前 rc=17 FAIL 随 R447b 后未复现，确认基准口径）。
+- **CNB 镜像纪律**：此后所有提交立即 push CNB（git 通道已通），杜绝再出现"本地已修、镜像未同步"类假偏差。

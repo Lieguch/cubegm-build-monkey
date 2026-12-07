@@ -1080,8 +1080,30 @@ int drmModeSetPlane(int fd, u32 plane, u32 crtc, u32 fb, u32 flags,
 
 int drmModePageFlip(int fd, u32 crtc, u32 fb, u32 flags, void *user_data)
 {
+    /* ★ R367：局部声明（本文件无 libc 头，构建脚本不注入）—— 只用标准 POSIX 签名。 */
+    extern char *getenv(const char *);
+    extern int atoi(const char *);
     drmstub_once("drmModePageFlip");
     (void)fd; (void)crtc; (void)flags; (void)user_data;
+    /* ★ R367（2026-12-03）：可选帧限速（环境变量 CGM_STUB_FPS）。
+     *   动机：真实硬件有 vsync（60fps），本桩立即返回 ⇒ 菜单以最高速重绘 ⇒ 每次重绘
+     *   都重开 000.dat 重扫 CD（230MB×3906条）⇒ 单次扫描永远无法完成 ⇒ 复现不到 core。
+     *   CGM_STUB_FPS=30 ⇒ 每帧 usleep(33ms) ≈ 真实 vsync 节奏。默认不设 = 原行为不变。 */
+    {
+        static int fps = -1;
+        if (fps < 0) {
+            const char *e = getenv("CGM_STUB_FPS");
+            fps = (e && *e) ? atoi(e) : 0;
+        }
+        if (fps > 0) {
+            /* ARM EABI __NR_nanosleep = 162；结构 = {tv_sec, tv_nsec} 两个 long */
+            extern long syscall(long number, ...);
+            long ts[2];
+            ts[0] = 0;
+            ts[1] = 1000000000L / (long)fps;
+            syscall(162L, (long)ts, 0L);
+        }
+    }
     drmstub_note2("PageFlip_fb", fb, (u32)(unsigned long)g_fb2_buf);
     /* ★ R189：crtc / fb / flags 全入参，确认翻转路径呈现哪个 fb。 */
     drmstub_note6("PageFlip_geom", crtc, fb, (u32)(unsigned long)user_data, 0u, 0u, 0u);

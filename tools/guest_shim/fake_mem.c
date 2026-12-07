@@ -689,12 +689,18 @@ static void shim_resolve_fopen(void)
     }
 }
 
+/* ★ R369b：000.dat 的 FILE*（fopen 记录 → fread 循环熔断识别），及"正在打开 000.dat"标志 */
+static FILE *g_bigfp = NULL;
+static int g_open_big = 0;
+
 static FILE *shim_fopen_impl(const char *path, const char *mode, int is64)
 {
     FILE *(*real_fn)(const char *, const char *);
     FILE *fp;
     int fd;
 
+    /* ★ R369b：记下 000.dat 的 FILE*，供 fread 循环熔断识别目标文件 */
+    if (path && strstr(path, "000.dat")) g_open_big = 1;
     if (g_in_fopen) {                       /* 递归 ⇒ 直接走最底层的 open+fdopen */
         fd = raw_openat(path, mode_to_flags(mode), 0644);
         return (fd < 0) ? NULL : fdopen(fd, mode);
@@ -708,6 +714,7 @@ static FILE *shim_fopen_impl(const char *path, const char *mode, int is64)
         io_trace(is64 ? "fopen64" : "fopen", path, fp ? 0 : -1);
         (void)mode;
         g_in_fopen = 0;
+        if (g_open_big && fp) { g_bigfp = fp; g_open_big = 0; }
         return fp;
     }
     fd = raw_openat(path, mode_to_flags(mode), 0644);
@@ -722,6 +729,7 @@ static FILE *shim_fopen_impl(const char *path, const char *mode, int is64)
     }
     io_trace(is64 ? "fopen64*" : "fopen*", path, fp ? 0 : -1);
     g_in_fopen = 0;
+    if (g_open_big && fp) { g_bigfp = fp; g_open_big = 0; }
     return fp;
 }
 
@@ -797,6 +805,22 @@ static void shim_resolve_fread(void)
 size_t fread(void *buf, size_t size, size_t n, FILE *f)
 {
     size_t r;
+    /* ★ R369b（2026-12-04）：循环熔断 v2.1 —— 只断 **000.dat** 的读（修正 v2 无差别断全部文件的错误）。
+     *   铁证：v2 用 `CGM_FREAD_EOF_AT=50` 全局计数 ⇒ setting.xml/ui_cn 也读不到 ⇒
+     *   程序崩在 diag 起 trace 之前（ZIPNAME=0，EXIT=139）。
+     *   设计：__wrap_fopen 命中 000.dat 时记下 FILE*（g_bigfp）；fread 只对 g_bigfp 计数，
+     *   第 N 次读起返回 0（EOF）⇒ lufread herr=1 ⇒ getLong/Short 非 OK ⇒ 循环退出。
+     *   其它文件（ui_cn/setting.xml/root.dat）不受影响。 */
+    static int eof_at = -1;
+    static unsigned long n_bigread = 0;
+    if (eof_at < 0) {
+        const char *e = getenv("CGM_BIGREAD_EOF_AT");
+        eof_at = (e && *e) ? atoi(e) : 0;
+    }
+    if (eof_at > 0 && g_bigfp != NULL && f == g_bigfp && ++n_bigread >= (unsigned long)eof_at) {
+        note("[shim] R369b bigread-EOF n=%lu (循环熔断)\n", n_bigread);
+        return 0;   /* EOF：0 元素 */
+    }
     if (g_real_fread == NULL) {
         /* 回退：直接 syscall 读（语义近似，正常不触发） */
         r = (size_t)syscall(
