@@ -3915,11 +3915,16 @@ FILETIME timet2filetime(const time_t timer)
 
 class TUnzip
 { public:
-  TUnzip(const char *pwd) : uf(0), currentfile(-1), czei(-1), password(0) {if (pwd!=0) {password=new char[strlen(pwd)+1]; strcpy(password,pwd);}}
-  ~TUnzip() {if (password!=0) delete[] password; password=0;}
+  /* ★★ 1:1 工厂（ZIP 解压崩溃根修 · 第 51 轮）：工厂 TUnzip = { uf; currentfile;
+   *   cze(304B@8..0x138); czei@0x138; rootdir[260]@0x13c } = 0x240 = 576（_Znwj(0x240)
+   *   + OpenZipU `str -1,[this,#0x138]` 双实证）。工厂**没有 password 成员**：
+   *   ① 工厂 unzOpenCurrentFile 单参（symtab）；② 'Correct password required'
+   *   串在 golden 二进制中不存在；③ 加密初始化已按工厂整段删除。
+   *   ⇒ 删 password 成员，使 czei 落到 this+0x138、sizeof 仍 = 0x240。 */
+  TUnzip(const char *pwd) : uf(0), currentfile(-1), czei(-1) {(void)pwd;}
+  ~TUnzip() {}
 
   unzFile uf; int currentfile; ZIPENTRY cze; int czei;
-  char *password;
   TCHAR rootdir[MAX_PATH];
 
   ZRESULT Open(void *z,unsigned int len,DWORD flags);
@@ -4002,6 +4007,9 @@ ZRESULT TUnzip::Get(int index,ZIPENTRY *ze)
   if (wsystem) ze->attr|=FILE_ATTRIBUTE_SYSTEM;
   ze->comp_size = ufi.compressed_size;
   ze->unc_size = ufi.uncompressed_size;
+  /* ★ 1:1 工厂（Get.part.5 `1245c: str r1,[r6,#0x12c]`，源 [sp+72]=unz_file_info+20=crc）：
+   *   工厂填尾字段 crc@ze+300 —— ZIPENTRY 304B 的最后 4 字节。 */
+  ze->crc = (DWORD)ufi.crc;
   //
   WORD dostime = (WORD)(ufi.dosDate&0xFFFF);
   WORD dosdate = (WORD)((ufi.dosDate>>16)&0xFFFF);

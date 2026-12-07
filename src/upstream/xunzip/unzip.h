@@ -24,6 +24,22 @@ typedef struct
   FILETIME atime,ctime,mtime;// access, create, modify filetimes
   long comp_size;            // sizes of item, compressed and uncompressed. These
   long unc_size;             // may be -1 if not yet known (e.g. being streamed in)
+  /* ★★★ 1:1 工厂（ZIP 解压崩溃根修 · 第 51 轮铁证链）：
+   *   工厂 ZIPENTRY = **304 字节 = 0x130**（三处机器码铁证）：
+   *   ① TUnzip::Get 缓存路径 `mov r2,#0x130`（memcpy ze,cze,304）；
+   *   ② Get.part.5 写 ze+0x12c(300)（尾字段），且 GetZipItemW 用 304B 栈缓冲调 Get；
+   *   ③ TUnzip 布局：cze@8 + 304 = 0x138 = czei（工厂 OpenZipU `str -1,[this,#0x138]`
+   *      实证），rootdir@0x13c + 260 = 0x240 = 576 = sizeof(TUnzip)（_Znwj(0x240) 实证）。
+   *   我方原缺此尾字段 ⇒ ZIPENTRY=300 ⇒ czei 错位到 0x134、password 占 0x138
+   *   ⇒ wrapper 按工厂把 czei=-1 写到 0x138 时落在 password 上
+   *   ⇒ czei 永不初始化 ⇒ 新堆零页 czei=0 ⇒ Get(0) 误命中缓存
+   *   ⇒ memcpy(ze, cze全0, 304) ⇒ unc_size=0 ⇒ malloc(16)
+   *   ⇒ 1MB 解压溢出覆盖堆上 z_stream/s ⇒ zfree 被 ROM 字节(0xff040bc3)覆盖
+   *   ⇒ inflate_blocks blx 野指针 ⇒ SIGSEGV（e52/e53/e56/e59 四轮 gdb 铁证）。
+   *   【尾字段语义】工厂 Get.part.5 `1245c: str r1,[r6,#0x12c]` 源自
+   *   `[sp+72] = unz_file_info+20 = crc` ⇒ 尾字段 = **crc-32**（32 位）。
+   *   run_game 等全部调用点只读 unc_size(+296)/comp_size(+292)，不受影响。 */
+  DWORD crc;                 // ★ 工厂尾字段：条目 crc-32（使 sizeof=304=0x130，czei@0x138）
 } ZIPENTRY;
 
 
