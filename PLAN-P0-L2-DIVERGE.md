@@ -1272,3 +1272,18 @@ progress(2) · xmp3_FDCT32(6) · _mxml_entity_cb · mxmlEntityGetValue · output
 ### 下一步待办
 - **param_2 NULL 溯源**：列表文本生产者定位 → 根修 → run_game 载入 → **游戏画面 B6A 逐帧对齐**（核心目标）。
 - 29 处窄字段噪声复核；GitHub push 通道。
+
+---
+
+## 2026-12-07（第六十三轮·param_2 生产者定位：root.dat 通道锁定——DAT_003af2ac=OpenZipU(root.dat)/fileinfo.txt 解压；qemu 特性两例）
+### 完成事项
+- **param_2 生产者铁证（ALL.c:19268）**：`if (DAT_003af2ac==0){ sprintf(path,"%s/root.dat",root_path); OpenZipU(path,0,2); FindZipItemA(hz,"fileinfo.txt",...); UnzipItem→DAT_003af2ac }` —— **文件列表文本= root.dat ZIP 内 fileinfo.txt**。
+- **root.dat 取得**：`_sdcard_drop/真机验收日志/30/root.dat`（725KB，2023-06-29，魔数 WQW\x03=原厂加密 zip 变体，key2 seed 解）——**instabox push 上云**（sha256 e961e24c…；ibx put 对该文件 400，npx push 通道 ✓）。
+- **qemu-user 特性两例（观测手段修正）**：①get_executable_path（/proc/self/exe）在 qemu-user 下指向 qemu 而非 guest ⇒ work_path/root_path 恒空（gdb 实证 @0x3e1498/0x3e1398 = ""）——**真机上 work_path=真程序目录正常**，这是 qemu 观测环境特性非复刻缺陷；②RARCH_LOG(stdout) 被缓冲吞——日志观测须走 stderr/pty。
+- **OpenZipU 命中序列**：断点实测先 ui_cn.zip（get_items_from_zipfile 循环多次）——root.dat 的 OpenZipU 在 ui 资源处理之后。
+### 新发现与决策
+- **root_path 组装语义（ALL.c:24059）**：`strcpy(root_path,work_path); myStrrstr×2(找"/"上跳2级); +DAT_003af748("/rom")` ⇒ 真机 root_path=<exe目录上跳2级>/roms 形态；qemu 下 work_path 空 ⇒ /root.dat 兜底路径也未命中（root.dat 放 / 根仍 af2ac=0 ⇒ **加载条件另有门槛**（如 m_menulog 状态/ui 资源先完成）——下轮专项断 0x3af2ac 写点）。
+- **工具链备注**：ibx put 对部分文件 400，**npx instabox push 为主通道**；中文路径必须先拷 ASCII 路径。
+### 下一步待办
+- **root.dat 加载专项**：断 0x3af2ac 写点（反汇编找 str 字面量）或 sprintf("%s/root.dat") 点，取 root_path 实值与 OpenZipU 返回 → 根修加载条件 → 列表文本就位 → poke 进 run_game → 游戏帧 B6A。
+- 29 处窄字段噪声复核；GitHub push 通道。
