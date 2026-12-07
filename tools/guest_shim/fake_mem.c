@@ -66,7 +66,6 @@
  */
 #undef _FILE_OFFSET_BITS
 #undef _TIME_BITS
-#include "glibc_compat.h"
 #include <errno.h>
 #include <fcntl.h>
 #include <signal.h>
@@ -80,6 +79,7 @@
 #include <sys/types.h>
 #include <ucontext.h>
 #include <unistd.h>
+#include "glibc_compat.h"
 
 /* ★ 弱引用 `dladdr`：只用于「真崩溃现场点名 pc 属于哪个库的哪个函数」。
  *   故意**不** `#include <dlfcn.h>`、也不 `-ldl` —— 用弱符号 + 自定义同布局结构体，
