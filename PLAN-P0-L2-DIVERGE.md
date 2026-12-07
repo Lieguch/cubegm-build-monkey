@@ -1187,3 +1187,22 @@ progress(2) · xmp3_FDCT32(6) · _mxml_entity_cb · mxmlEntityGetValue · output
 - **B6A ABI 像素级探针**（CGM_ABI_PROBE=1 构建）：突破 B6 全零观测天花板，取帧哈希真值。
 - **29 处"范围外窄字段噪声"逐项复核**（登记不判决）。
 - **环境定义落实**：GitHub 提交触发 CI 构建（本机 GitHub SSL 仍不通，待网络修复或经 InstaBox 中转 push GitHub）。
+
+---
+
+## 2026-12-07（第五十八轮·B6A ABI探针上线：首次取到像素级真值——两侧nz4k同构但内容哈希分歧；shim zig优先根治glibc版本链）
+### 完成事项
+- **B6A 观测链打通（R451k→R451r，五连根修）**：现场编 shim 链路暴露工具链版本链三重拦路，逐一根治：
+  ① R451k GCC 分支显式链设备 2.29 libc+libdl（版本需求 GLIBC_2.34/2.38→2.4，t_dl2.so 铁证）；
+  ② R451l shim 钉 -std=gnu11（工厂 CFLAGS 同款）；
+  ③ R451m/p glibc_compat.h：atoi/atol 的 C23 重定向（__isoc23_strtol@GLIBC_2.38）——gnu11 与头后 asm 绑定两条路均被 __REDIRECT 压制（单变量三度实证）⇒ 终极根治=宏替换本地解析 cgm_atoi/cgm_atol（调用点完全脱离 C23 符号面）；
+  ④ R451o drm_stub.c 恢复原样（其由独立脚本编 libdrm.so.2 桩，R451m 脚本 find(-1) 砍尾损坏——修复防将来三桩重编踩雷）；
+  ⑤ **R451r shim 编译器探测 zig 优先**——zig 分支 `-target *.2.29` 内建钉死版本需求（旧 229 shim 完美加载铁证），GCC 三条路全被 glibc 2.41 头 redirect 压制 ⇒ shim 必须优先 zig；GCC 修复保留作 fallback。
+- **★★ B6A 首个像素级真值（behav_b6a）**：abi_probe 拦 `video_driver_disp_frame` 入参（rkgame 提交画面唯一可见点）——两侧 1280×720×pitch2560 同构、9 帧分布同构（3×b5449dc5 黑帧 + 6 内容帧）、**nz4k=4096 完全一致（非零密度相同）**、**内容哈希分歧 dfdaf563(factory) vs ffc51130(rebuild)**。
+- M0-M7 全 ✓（两侧 exit=124 存活）；B6A 门禁判 FAIL（内容哈希分歧）——**首个像素级可观测真差异**。
+### 新发现与决策
+- **B6"全零基线"正式被 B6A 取代为真判据**：disp#1 起画面即非零（nz4k=4096）⇒ rkgame 在出真画面，观测点（disp 入参）有效；分歧 = **菜单画面内容差异**（文字/图形层），非黑屏环境问题。
+- **工具链方法论沉淀**：glibc 2.41 头的 redirect 族（atoi/strtol→isoc23、dladdr→2.34）**在源码层无解**（-std、asm 绑定、显式链三路全灭）⇒ 唯一根治=换用能钉符号版本的编译器（zig target）；"编译器默认值"类偏差至此第四例（FILE_OFFSET_BITS/Thumb×2/C23 重定向）。
+### 下一步待办
+- **B6A 内容分歧逐字节定位**：abi_probe 加 dump（或 gdbstub 读 0x44ef0008 帧缓冲），两侧 1.8MB 逐字节 diff ⇒ 定位第一分歧字节/像素（文字渲染差异 or 图形数据差异），对照原厂反编译根治。
+- 剩余：29 处窄字段噪声复核；GitHub push 通道。
