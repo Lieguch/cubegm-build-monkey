@@ -66,6 +66,7 @@
  */
 #undef _FILE_OFFSET_BITS
 #undef _TIME_BITS
+#include "glibc_compat.h"
 #include <errno.h>
 #include <fcntl.h>
 #include <signal.h>

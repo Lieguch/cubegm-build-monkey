@@ -49,6 +49,7 @@
  *   LD_PRELOAD=/path/abi_probe.so:/path/guest_shim.so
  */
 #define _GNU_SOURCE
+#include "glibc_compat.h"
 #include <dlfcn.h>
 #include <unistd.h>
 
