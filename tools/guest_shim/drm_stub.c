@@ -1110,5 +1110,4 @@ int drmModePageFlip(int fd, u32 crtc, u32 fb, u32 flags, void *user_data)
     /* ★ 帧提交点 = 真实硬件把这一帧送去扫描 out 的时刻 ⇒ 哈希在这里取才对应"一帧画面"。 */
     fb_commit_hash(fb);
     return 0;
-}#include "glibc_compat.h"
-
+}

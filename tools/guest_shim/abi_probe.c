@@ -49,9 +49,9 @@
  *   LD_PRELOAD=/path/abi_probe.so:/path/guest_shim.so
  */
 #define _GNU_SOURCE
-#include "glibc_compat.h"
 #include <dlfcn.h>
 #include <unistd.h>
+#include "glibc_compat.h"
 
 typedef void *(*dlsym_t)(void *, const char *);
 /* disp_frame 的 4 参签名来自 dispFlip 反汇编：data / width / height / pitch(字节) */
