@@ -140,19 +140,23 @@ SHIM_ON=0
 #     硬编任何一个都会在其余两个环境失败 ⇒ shim 静默降级 ⇒ M2 之后里程碑全失真。
 #   探测顺序（**从"最像工厂"到"最通用"**，与项目其它脚本口径一致）：
 #     ① 环境变量 `CC`（调用方显式指定，最高优先，不覆盖）
-#     ② 交叉 gcc（`arm-linux-gnueabihf-gcc` / `arm-buildroot-linux-gnueabihf-gcc`）
-#     ③ `zig cc`（**必须有**，否则本项目根本编不出东西）
+#     ② `zig cc`（★ R451r 提到最前：zig 分支 `-target *.2.29` **内建钉死符号版本需求**；
+#        而 Debian gcc14+glibc2.41 头把 atoi/strtol/dladdr 族重定向到 GLIBC_2.34/2.38，
+#        -std=gnu11 与头后 asm 绑定均被 __REDIRECT 压制（三者单变量实测失效）⇒
+#        GCC 编 shim 无法加载进 2.29 sysroot/设备 ⇒ **shim 必须优先 zig**。
+#        GCC 分支的显式链 libc/libdl 修复保留作 fallback，但已证不足以对抗头文件重定向。）
+#     ③ 交叉 gcc（`arm-linux-gnueabihf-gcc` / `arm-buildroot-linux-gnueabihf-gcc`）
 #   ★ 探测结果**必须打印** ⇒ 报告里能自证"这一轮 shim 是用什么编的"。
 _cc_detect() {
     if [ -n "${CC:-}" ]; then echo "$CC"; return 0; fi
-    for c in arm-linux-gnueabihf-gcc arm-buildroot-linux-gnueabihf-gcc; do
-        command -v "$c" >/dev/null 2>&1 && { echo "$c"; return 0; }
-    done
     _zig=$(command -v zig 2>/dev/null || true)
     if [ -z "$_zig" ]; then
         _zig=$(python3 -c 'import ziglang,os;print(os.path.join(os.path.dirname(ziglang.__file__),"zig"))' 2>/dev/null || true)
     fi
     [ -n "$_zig" ] && { echo "$_zig cc"; return 0; }
+    for c in arm-linux-gnueabihf-gcc arm-buildroot-linux-gnueabihf-gcc; do
+        command -v "$c" >/dev/null 2>&1 && { echo "$c"; return 0; }
+    done
     return 1
 }
 CC_FOR_SHIM="$(_cc_detect || true)"
