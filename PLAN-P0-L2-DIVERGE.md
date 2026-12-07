@@ -1257,3 +1257,18 @@ progress(2) · xmp3_FDCT32(6) · _mxml_entity_cb · mxmlEntityGetValue · output
 ### 下一步待办
 - **mui_do_file_list r5 悬空根治**：对照原厂 FUN_000186a4 伪代码（LAB_00018754/74/88/98 goto 链），补 param_2 初始化路径 → 重编 → poke 进 run_game → 游戏帧 B6A 对比。
 - 29 处窄字段噪声复核；GitHub push 通道。
+
+---
+
+## 2026-12-07（第六十二轮·r5"悬空"证伪：真因=调用者传 param_2=NULL——文件列表文本加载失败；排查收束归档）
+### 完成事项
+- **r5"悬空"假设证伪（单点铁证）**：函数头 4e5480 `mov r5,r1` **存在**（param_2 正常赋值）⇒ **r5=0 = param_2=NULL = 调用者传空**——非编译器/源码赋值缺失。
+- **NULL 来源收窄**：shim 栈回溯 [sp+28]=__open 返回帧 ⇒ param_2（文件列表文本）来自**文件读取链**，open/读失败 ⇒ NULL；崩溃点 4e54b0 `ldrb r3,[r5]`（读首字符）。
+- 调用者 6 处（4ea810-4ead00，mui_menu 区间）；poke 断点时序实验两次（入口断点需 poke+detach 后再 attach 才可命中，直接 batch 命中难）。
+### 新发现与决策
+- **菜单→run_game 链路结构**：poke 0x400 → 菜单跳转 → **mui_do_file_list(?, 列表文本)** → filelist_run_game(ROM 路径) → 游戏。当前卡在**列表文本 NULL**（文件列表数据未生成/未读到——ROM 已在 /sdcard/cubegm，列表扫描逻辑待核）。
+- **下一轮根治路径**（不做无意义逆向）：①nm 定位列表文本源（param_2 的生产者：目录扫描/文件读取函数）；②断点取 NULL 时**调用点 lr**（attach 模式断 4e547c 命中后 p $lr）；③对照原厂该函数伪代码根修。
+- **观测基建现状（可复用资产）**：poke 脚本 /tmp/poke2.sh、变化帧 dump、gdb attach 模式、NES 测试 ROM /sdcard/cubegm/min_test.nes——下轮直接续用。
+### 下一步待办
+- **param_2 NULL 溯源**：列表文本生产者定位 → 根修 → run_game 载入 → **游戏画面 B6A 逐帧对齐**（核心目标）。
+- 29 处窄字段噪声复核；GitHub push 通道。
