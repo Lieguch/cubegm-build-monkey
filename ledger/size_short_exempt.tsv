@@ -3,3 +3,4 @@
 # ★ 本文件**不是**放宽阈值；阈值仍严格。每行必须能复核。
 mxmlEntityGetName	100	204	行为尺三组全 ok（zero/strs/misc）；反汇编对拍：工厂用跳转表（sub r0,r0,#0x22; cmp r0,#0x1c; addls pc,pc,r0,lsl#2，51 条指令），我方 -Os 用比较链（cmp+ldreq+bxeq，21 条）⇒ 语义等价，-Os 禁用跳转表以省空间 ⇒ 非缺体。登记 2026-10-01（第 106 轮）
 GetWorkPath	12	28	工厂28B=PIC GOT间接寻址(0x171dc: ldr r3,[pc];add r3,pc;ldr r0,[r3,r2];bx lr)返回work_path；我方12B=-fno-pic绝对寻址直接返回work_path——语义逐字等价(均return work_path)，体量差=PIC寻址开销。登记 2026-12-07（第57轮）
+stbtt__cff_get_index	156	336	两侧前12条对拍(工厂0x13170/我方0x52bfdc)：工厂内联stbtt__buf_get/buf_get8(ldmib r1,{r6,r7}直读buf结构+内联边界检查)，我方-Os不内联⇒bl调用独立helper(52bfa8/52ab58均有定义且链接rc=0)——同源stb v1.22,编译器内联决策差异,语义等价。登记 2026-12-07（第57轮）
