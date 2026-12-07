@@ -1287,3 +1287,18 @@ progress(2) · xmp3_FDCT32(6) · _mxml_entity_cb · mxmlEntityGetValue · output
 ### 下一步待办
 - **root.dat 加载专项**：断 0x3af2ac 写点（反汇编找 str 字面量）或 sprintf("%s/root.dat") 点，取 root_path 实值与 OpenZipU 返回 → 根修加载条件 → 列表文本就位 → poke 进 run_game → 游戏帧 B6A。
 - 29 处窄字段噪声复核；GitHub push 通道。
+
+---
+
+## 2026-12-07（第六十四轮·★★★poke 崩溃对照实验：工厂同法同崩（ldrb[r4] vs 复刻 ldrb[r5] 同语义）——1:1 保持；root.dat 加载时机定性）
+### 完成事项
+- **root.dat 加载路径定性（观测三重一致）**：FOPEN_CHAIN 全序列（io#1-16：setting.xml→cores/filelist.xml→ui_cn.zip×3→font.ttf→menu.log）——**两侧 root.dat 的 open 均未发生**；gdb OpenZipU 断点 commands 自动序列两侧同 3×ui_cn.zip；watchpoint 0x3af2ac 双侧均未写。
+- **★★★ 决定性对照实验（工厂侧同法 poke）**：**工厂同样 Segmentation fault**——故障指令 0xe5d43000=`ldrb r3,[r4]`（工厂 r4=param_2，与复刻 ldrb[r5] **同一语义：读 NULL 列表文本首字符**）——**poke（非自然输入）下两侧同崩同根因 = 行为 1:1 保持，非复刻缺陷**。
+- param_2 生产者链完整闭合：`DAT_003af2ac ← OpenZipU(root.dat)/fileinfo.txt 解压`（ALL.c:19268/原厂 mui_menu 58 行）——**菜单主界面不触发该加载**（root.dat 由文件列表子界面按需加载/或真机更早流程）。
+### 新发现与决策
+- **B6A 像素级 PASS 的有效性重申**：菜单主界面（自然可达路径）两侧一致；poke 崩溃是**两侧一致的环境响应**（非自然输入 + root.dat 缺前置），不构成 1:1 偏差。
+- **进游戏的根治路径（下轮）**：查真机验收日志（30/ 目录）的 io 序列——**root.dat 在真机何时被加载**（开机即载 or 进入文件列表时）→ qemu 环境模拟同前置（root.dat 就位 + 正确触发路径）→ 列表文本非 NULL → 自然进 run_game → 游戏帧 B6A。
+- **根因链全图**：`root.dat(725KB,已上云) → root_path 拼接(qemu 下 work_path 空的观测特性) → OpenZipU(key2) → fileinfo.txt → DAT_003af2ac → mui_do_file_list → filelist_run_game`。
+### 下一步待办
+- **真机 io 序列取证**（30/ 日志）：root.dat 加载时机与 root_path 实值 → 模拟前置 → 进 run_game → 游戏帧 B6A 逐帧对齐。
+- 29 处窄字段噪声复核；GitHub push 通道。
