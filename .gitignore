@@ -26,3 +26,4 @@ build/_tmp/
 src/upstream/xunzip/*.bak*
 src/upstream/xunzip/.XUnzip.src.sha256
 src/upstream/xunzip/err.txt
+build/rkgame.rebuilt.elf
