@@ -55,7 +55,7 @@ case "$CC" in
   *)     ARCH="-march=armv7-a -mfloat-abi=hard -mfpu=neon -fno-pic" ;;
 esac
 # ★ 与工厂/交付版**逐字一致**的保真标志（否则崩溃形态会变，诊断就失真了）
-FIDELITY="-fno-stack-protector -U_FORTIFY_SOURCE -D_FORTIFY_SOURCE=0 -D_FILE_OFFSET_BITS=32 -D_TIME_BITS=32"
+FIDELITY="-fno-stack-protector -U_FORTIFY_SOURCE -D_FORTIFY_SOURCE=0 -D_FILE_OFFSET_BITS=32 -D_TIME_BITS=32 -DNDEBUG"
 INST="-finstrument-functions"
 BASE="-c $OPT -w -Wno-error=implicit-function-declaration -Wno-int-conversion -Wno-incompatible-pointer-types $ARCH $FIDELITY -DCGM_DIAG_TRACE_ZIP -DCGM_DIAG_TRACE_INPUT ${CGM_EXTRA_DEFS:-}"
 # ★ R259：专有函数 + 升级模块的编译口径 = BASE + 升级宏/头（诊断仪自身**不用**它）

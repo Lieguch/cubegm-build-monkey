@@ -50,7 +50,7 @@ esac
 #   ⇒ QEMU 深口径下 shim 只拦截 mmap 不拦截 mmap64 ⇒ 重建侧 sunxi_gpio_init 的
 #     mmap64 返回真实映射（落 shim poison 区）⇒ 读 [CRU+0xf0] Bus error（M2 崩）。
 #   钉 32 位后符号与工厂逐字一致（实测 U open / U mmap）。
-FIDELITY="-fno-stack-protector -U_FORTIFY_SOURCE -D_FORTIFY_SOURCE=0 -D_FILE_OFFSET_BITS=32 -D_TIME_BITS=32"
+FIDELITY="-fno-stack-protector -U_FORTIFY_SOURCE -D_FORTIFY_SOURCE=0 -D_FILE_OFFSET_BITS=32 -D_TIME_BITS=32 -DNDEBUG"
 # ★★ 2026-09-20（GAP 16.33）：**优化级别默认 -Os**（此前 -O1）。
 #   本脚本是**唯一**把 src/proprietary/*.c 编成 build/obj/*.o 的地方（cnb_env.sh [6/7] 调它），
 #   所以"编译口径"在这里定，而不是在 link_full.sh（那只做链接）。
