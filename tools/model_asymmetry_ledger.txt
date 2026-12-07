@@ -1,3 +1,7 @@
 # 单侧未建模符号登记（每行 符号<TAB>原因）
 stderr	工厂侧 glibc 全局 FILE* 符号(RARCH_LOG/printf族引用);我方-fno-pic+不同glibc经不同GOT形态引用,libc_model未建模FILE*全局;行为差分B2已覆盖全部日志路径(227/227一致)。登记 2026-12-07 第57轮
 stdout	同上(stderr同族)。登记 2026-12-07 第57轮
+_ITM_deregisterTMCloneTable	GCC crt 标准弱引用桩(transactional memory),无实现且永不被调用,链接器自动忽略;非行为差异。 登记 2026-12-07 第57轮
+_ITM_registerTMCloneTable	同上(ITM 同族)。 登记 2026-12-07 第57轮
+_Jv_RegisterClasses	GCC crt 标准弱引用桩(libgcj 类注册遗留),无实现且永不被调用。 登记 2026-12-07 第57轮
+__gmon_start__	GCC crt 标准弱引用桩(profiling 入口,无 -pg 时为空),工厂亦仅弱引用;非行为差异。 登记 2026-12-07 第57轮
