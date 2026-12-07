@@ -40,7 +40,7 @@ WINROOT=$(winpath "$ROOT")
 #   -mno-thumb 强制 ARM 模式（实测生成 push{fp,lr}/mov fp,sp/bl 等 32 位指令，与原厂一致）。
 case "$CC" in
   *zig*) ARCH="-target arm-linux-gnueabihf -mno-thumb -mfloat-abi=hard -mfpu=neon" ;;
-  *)     ARCH="-march=armv7-a -mfloat-abi=hard -mfpu=neon -fno-pic" ;;
+  *)     ARCH="-marm -march=armv7-a -mfloat-abi=hard -mfpu=neon -fno-pic" ;;
 esac
 # ★ 与工厂对齐（见 recon_build.sh 顶部说明）：关掉 canary 与 FORTIFY
 # ★★ R445（2026-12-07）：钉 _FILE_OFFSET_BITS=32/_TIME_BITS=32。

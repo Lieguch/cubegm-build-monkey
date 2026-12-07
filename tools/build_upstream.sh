@@ -46,7 +46,7 @@ winpath() {
 #   -mno-thumb 强制 ARM 模式，与原厂逐字对齐。
 case "$CC" in
   *zig*) ARCH="-target arm-linux-gnueabihf -mno-thumb -mfloat-abi=hard -mfpu=neon" ;;
-  *)     ARCH="-march=armv7-a -mfloat-abi=hard -mfpu=neon -fno-pic" ;;
+  *)     ARCH="-marm -march=armv7-a -mfloat-abi=hard -mfpu=neon -fno-pic" ;;
 esac
 # ★ 与工厂对齐（见 recon_build.sh 顶部说明）
 # ★★ R445（2026-12-07）：钉 _FILE_OFFSET_BITS=32/_TIME_BITS=32（理由同 link_audit.sh：
@@ -183,7 +183,7 @@ ICONV_CC="${ICONV_CC:-$CC}"
 #   `-target` ⇒ 默认 x86_64 target 直接报 "unsupported option -march"（回归）。
 case "$ICONV_CC" in
   *zig*) ICONV_ARCH="-target arm-linux-gnueabihf -mno-thumb -mfloat-abi=hard -mfpu=neon" ;;
-  *)     ICONV_ARCH="-march=armv7-a -mfloat-abi=hard -mfpu=neon -fno-pic" ;;
+  *)     ICONV_ARCH="-marm -march=armv7-a -mfloat-abi=hard -mfpu=neon -fno-pic" ;;
 esac
 # ★★ R447：原 `-mthumb` 的注释「zig cc 静默忽略 ⇒ 回到 ARM」是**错误假设** ——
 #   实测 zig cc 对 `-target arm-linux-gnueabihf` **默认就生成 Thumb**（16 位指令），
