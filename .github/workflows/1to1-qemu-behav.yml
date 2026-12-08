@@ -21,13 +21,8 @@ name: 1to1-qemu-behav
 on:
   workflow_dispatch:
   push:
-    paths:
-      - 'golden/**'
-      - 'decompiled/**'
-      - 'tools/**'
-      - 'src/**'
-      - 'build/**'
-      - '*.md'
+    # R455: paths 过滤已停用（workflow 路径迁移后 push 事件的 changed-files
+    # 计算出现不触发，先以全触发保障 CI 可达；将来需要再以 paths-ignore 收窄）
       # ★★ 2026-09-20：**排除纯文档**。本 workflow 一轮要 8~12 分钟（qemu + 9 场景 + 3 道探针），
       #   而旧的 `1to1/**`（已迁移至仓库根）曾把日志也算进来 ⇒ 仅改文档也触发整轮重跑，
       #   实测白烧一轮 Actions 预算。GitHub 允许在 `paths` 里用 `!` 做否定（顺序敏感：否定在后）。
