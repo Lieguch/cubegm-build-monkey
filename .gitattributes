@@ -1,0 +1,5 @@
+# ★ golden/ 与原厂资产逐字节等价（SHA256 与 MANIFEST 钉死）——禁一切 CRLF/文本转换
+golden/** -text
+golden/** -diff
+# decompiled/ 同上（Ghidra 转写产物，字节级台账）
+decompiled/** -text
