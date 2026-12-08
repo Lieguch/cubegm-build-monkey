@@ -26,7 +26,7 @@ echo "device sysroot files = $(find "$RD" -type f | wc -l)"
 rm -rf report/qemu && mkdir -p report/qemu
 SYSROOT=$RD CGM_WORK=/tmp/cubegm CGM_TIMEOUT=30 \
 CGM_LIBKMS_STUB=1 CGM_DRM_STUB=1 CGM_ALSA_STUB=1 CGM_KEY2_SEED=1 CGM_KEY2_HOOK=1 \
-sh tools/ci_qemu_behav.sh build/rkgame.rebuilt.elf golden/factory.rkgame.bin report/qemu \
+BT_PROBE_SKIP=1 sh tools/ci_qemu_behav.sh build/rkgame.rebuilt.elf golden/factory.rkgame.bin report/qemu \
   > /tmp/r456_diff.log 2>&1
 echo "diff rc=$?"
 tail -50 /tmp/r456_diff.log

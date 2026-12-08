@@ -785,7 +785,8 @@ run_side() {
     ls -la "$GUEST"
 
     probe "$label" "$WRAP_ST" "strace"
-    bt_probe "$label"
+    # ★ BT_PROBE_SKIP=1：跳过 gdb 回溯探针（240s 慢；仅用于快速拿行为差分结果）
+    [ "${BT_PROBE_SKIP:-0}" = "1" ] || bt_probe "$label"
     exec_probe "$label"
 
     echo ""
