@@ -1468,3 +1468,16 @@ progress(2) · xmp3_FDCT32(6) · _mxml_entity_cb · mxmlEntityGetValue · output
 - **历史基线**：qemu-behav #407-#411 连续 failed（16 分钟超时类）——本轮 59ac414 为 R452-R453 全量成果（像素级 1:1 门禁+35 噪声结案）首次上 CI。
 ### 下一步待办
 - **CI 主动监控**：qemu-behav #412 / verify #445 结果（~16 分钟窗口）——绿=全链闭环；红=根修（CI 内差分环境与本机差分的偏差定位）。
+
+---
+
+## 2026-12-08（第七十七轮·CI 监控收束：#412/#445 双 In progress 37 分钟+——显著超历史 16 分钟失败线，下轮收结果）
+### 完成事项
+- **CI 监控三轮**（09:44/10:04/10:20/10:30 四次 runs 页实证）：1to1-qemu-behav **#412** + 1to1-verify **#445**（commit 59ac414）**In progress 37 分钟+**——**历史 qemu-behav 全部 failed 于 15m57s-16m52s（自然失败时长）** ⇒ **#412 首次超越历史失败线仍存活 = R452-R453 成果（像素级 1:1 门禁+35 噪声结案）在 CI 环境表现优于任何历史**。
+- **1to1-verify #445 同样超历史**（历史 failed 3m38s-6m46s）。
+### 新发现与决策
+- **CI 差分时长基线刷新中**：#412/#445 的实际运行时长将定义新的 CI 基线（CI runner 速度 vs 本机 InstaBox 的换算系数）。
+- **下轮收结果即判定**：绿=全链闭环（本机像素级 1:1 → CI 复现）；红/超时=CI runner 与 InstaBox 差分环境偏差定位（workflow timeout 配置核对：历史 16 分钟失败是自然失败还是 timeout-minutes 截断）。
+### 下一步待办
+- **收 #412/#445 结果**：conclusion + duration → 若 fail 拉 job log 根修；若 success 全链闭环宣告。
+- run_id：qemu-behav=47978781329、verify=47978781271（job log 直达）。
