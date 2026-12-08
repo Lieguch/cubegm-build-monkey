@@ -1,0 +1,106 @@
+# 判决实验：同一份源码，换编译器（GCC vs clang），谁更接近工厂？
+#
+# 背景：工厂指纹 = `GCC: (GNU) 6.2.0`（.comment）+ `GNU gold 1.12`（.note.gnu.gold-version）；
+#   我们 = zig 0.16.0（zig cc → clang 21.1.0）+ lld ⇒ **跨编译器家族**的差异。
+#   本实验回答一个可判定的问题：「换成与原厂同族的 ARM GCC，机器码会不会更接近工厂？」
+#
+# 设计（单变量）：两组**完全相同**的 CFLAGS，唯一差别是编译器；**只编译不链接**
+#   （绕开"GCC 对象 + zig 链接"的 glibc 符号冲突）。对拍用同一个反汇编器 + 同一份工厂数据。
+#
+# 触发：手动 workflow_dispatch，或改动实验脚本本身（避免每轮 CI 都白烧预算）。
+name: gcc-vs-clang-fidelity
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - 'tools/gcc_fidelity.sh'
+      - 'tools/fidelity_matrix.sh'      # ★ 第 65 轮重做的判决实验
+      - 'tools/dwarf_recon.py'          # ★ 构建事实恢复（工具链/CFLAGS 的唯一真源）
+      - 'tools/fidelity_compare.py'
+      - 'tools/upstream_opt_matrix.py'               # ★ 上游库优化档门禁（第 106 轮）
+      - 'tools/upstream_cc_compare.py'
+      - 'ledger/size_short_exempt.tsv'
+      - '.github/workflows/gcc-vs-clang-fidelity.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  fidelity:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - name: 检出
+        uses: actions/checkout@v4
+
+      - name: 装 ARM GCC（与原厂同族）
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq gcc-arm-linux-gnueabihf binutils-arm-linux-gnueabihf \
+            xz-utils curl ca-certificates
+          arm-linux-gnueabihf-gcc --version | head -1
+          echo "--- 记录本机 GCC 版本（≠ 原厂 6.2.0，这一点必须写进报告口径）---"
+
+      # ★ 第 65 轮补齐：本 job 原先**没装 pyelftools**，而新增的 dwarf_recon.py 依赖它
+      #   ⇒ 首跑直接 ModuleNotFoundError，并且把它后面的**判决实验整步 skip 掉**
+      #   ⇒ 数据一步都没产出（GAP 17.20 那条纪律的又一实例：
+      #     "被 skip 的步骤" 与 "跑过且通过" 必须可区分）。
+      - name: 装 python 依赖（pyelftools：DWARF / ELF 解析）
+        id: f02
+        run: |
+          python3 -m pip install --quiet --disable-pip-version-check pyelftools
+          python3 -c 'import elftools,sys; print("pyelftools OK", elftools.__file__)'
+
+      - name: 装 zig（clang 侧同口径）
+        run: |
+          python3 -m pip install -q --break-system-packages 'ziglang==0.16.0' || python3 -m pip install -q 'ziglang==0.16.0'
+          python3 -c "import ziglang,os;print(os.path.join(os.path.dirname(ziglang.__file__),'zig'))"
+
+      - name: 工厂指纹复核（口径自证）
+        run: |
+          cd 1to1
+          readelf -p .comment golden/factory.rkgame.bin || true
+          readelf -S golden/factory.rkgame.bin | grep -a -E 'comment|gold-version' || true
+
+      # ★★★ 第 65 轮重做：本步骤原来是"Ubuntu 自带 gcc vs zig"，**问错了问题**
+      #   （工厂是 GCC 6.2.0，而 ubuntu-22.04 的 arm-linux-gnueabihf-gcc 是 11/12）。
+      #   现在：**先把目标程序自带的 DWARF 读出来**（那里写着编译器、CFLAGS、构建目录），
+      #   再按读出来的事实去下**同款**工具链，做真正的单变量对比。
+      - name: ⑪ DWARF 构建事实恢复（工具链 / CFLAGS / 源文件树）
+        run: |
+          cd 1to1
+          python3 tools/dwarf_recon.py --selftest
+          python3 tools/dwarf_recon.py --out report/dwarf_recon.txt
+          echo '--- 构建事实 ---'
+          sed -n '/【一】/,/【三】/p' report/dwarf_recon.txt | head -40
+
+      - name: 工具链对齐判决实验（clang vs Linaro 4.9.4 vs Linaro 6.2.1；flags 取自 DWARF）
+        run: |
+          cd 1to1
+          mkdir -p report
+          sh tools/fidelity_matrix.sh 2>&1 | tee report/fidelity_matrix_stdout.txt
+          exit ${PIPESTATUS[0]}
+
+      - name: 上游库优化档门禁（断言 build_upstream.sh 的 UPOPT == 各组件实测最佳档）
+        run: |
+          cd 1to1
+          mkdir -p report
+          python3 tools/upstream_opt_matrix.py --gate --out report/upstream_opt_matrix.txt 2>&1 | tee report/upstream_opt_matrix_stdout.txt
+          exit ${PIPESTATUS[0]}
+
+      - name: 上传报告
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: gcc-vs-clang-fidelity
+          path: |
+            report/fidelity_matrix.txt
+            report/fidelity_matrix_stdout.txt
+            report/dwarf_recon.txt
+            report/_fid_matrix_results.txt
+            report/_fid_err_*.txt
+            report/gcc_fidelity.txt
+            report/upstream_opt_matrix.txt
+            report/upstream_opt_matrix_stdout.txt
+          if-no-files-found: warn

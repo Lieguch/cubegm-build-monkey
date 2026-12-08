@@ -1,0 +1,187 @@
+name: diag-build
+
+# ★ R259：设备端诊断版 rkgame.diag 的**构建流水线**。
+#   为什么进 CI（而不是只在 CNB 云开发编）：CNB 云开发额度是消耗品（2026-10-23 已耗尽），
+#   而 GitHub Actions 是部署架构内（约束 1：CNB 托管 + CNB 云开发 + GitHub 提交触发 CI 构建）
+#   的独立构建路径 ⇒ 诊断版这种"正式构建产出物"由它承担，符合"CI 只用于正式构建"的纪律。
+#   产出物 = upload-artifact「rkgame-diag」（rkgame.diag + sha256），供真机投放包制作。
+
+on:
+  workflow_dispatch:
+    inputs:
+      upgrade:
+        description: 'CGM_UPGRADE (both|sram|evdev|0)'
+        required: false
+        default: 'both'
+  push:
+    paths:
+      - 'src/diag/**'
+      - 'src/upgrade/**'
+      - 'tools/build_diag.sh'
+      - 'tools/diag_wraps.sh'
+      - 'tools/cgm_upgrade_flags.sh'
+      # ★ R259：link_full.sh 也必须在触发路径里 —— 诊断版链接由它完成
+      #   （wrap 透传修复就在该文件；漏了它 = 改了不重编 = 假绿）。
+      - 'tools/link_full.sh'
+      - 'tools/fetch_bootlin63.sh'
+      - '.github/workflows/diag-build.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  build-diag:
+    name: 构建设备端诊断版 rkgame.diag
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: 安装 zig（与云上/本地同一工具链 ⇒ GLIBC 下限与崩溃形态可控）
+        run: |
+          python3 -m pip install --quiet --disable-pip-version-check ziglang==0.16.0
+          ZIG="$(python3 -c 'import ziglang,os;print(os.path.join(os.path.dirname(ziglang.__file__),"zig"))')"
+          chmod +x "$ZIG"
+          echo "CC=$ZIG cc" >> "$GITHUB_ENV"
+          echo "ZIG_GLOBAL_CACHE_DIR=$RUNNER_TEMP/zigcache" >> "$GITHUB_ENV"
+          "$ZIG" version
+
+      # ★ R336：link_full.sh 用 objcopy --localize-symbols 处理 XUnzip.o（ARM ELF）。
+      #   zig objcopy 是受限子集（无该选项）、裸 objcopy 认不出 ARM ELF ⇒
+      #   必须装 binutils-arm-linux-gnueabihf。
+      - name: 安装 ARM binutils（objcopy localize 用）
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq binutils-arm-linux-gnueabihf
+
+      # ★ 工厂同期真头（bootlin63）：与交付版同一套 sysroot 头，否则诊断版的
+      #   崩溃形态会与交付版不同 ⇒ 诊断结论失真（DIAG-RUNBOOK 第二节口径）。
+      - name: 抓取 Bootlin 2017.05 工厂同期真头
+        run: |
+          cd 1to1
+          sh tools/fetch_bootlin63.sh
+          test -d cache_tc/bootlin63 || { echo '::error::bootlin63 未就绪'; exit 1; }
+
+      # ★ 与交付版同一份 link_full.sh + factory_image.S（仓库内已提交），
+      #   唯一差别 = 插桩 + wrap + 诊断仪自身（build_diag.sh 内部处理）。
+      #   ★★ 两个 2026-10-23 实测的坑（都属"假绿"族，已修）：
+      #     ① `bash -e`（Actions 默认）下 build_diag.sh 失败会**立即中止脚本** ⇒
+      #        `rc=$?`/`tail`/`exit $rc` 根本不执行 ⇒ 看不到任何构建输出。
+      #        改用 `|| rc=$?` 模式（errexit 不触发）。
+      #     ② 绝不用 `cmd | tail` 收尾（管道吞 exit code）。
+      - name: 构建诊断版（CGM_UPGRADE 默认 both ⇒ evdev/sram 观测点全开）
+        run: |
+          cd 1to1
+          mkdir -p build report
+          UPGR="${{ github.event.inputs.upgrade || 'both' }}"
+          echo "CGM_UPGRADE=$UPGR"
+          rc=0
+          PY=python3 CGM_UPGRADE="$UPGR" OPT=-Os sh tools/build_diag.sh build/rkgame.diag > build/diag_build.log 2>&1 || rc=$?
+          tail -25 build/diag_build.log
+          exit $rc
+
+      - name: 产物终检（诊断仪 7 符号 + 双升级观测点在场）
+        run: |
+          cd 1to1
+          ls -la build/rkgame.diag
+          sha256sum build/rkgame.diag | tee build/rkgame.diag.sha256
+          python3 - <<'PY'
+          d = open('build/rkgame.diag','rb').read()
+          need = [b'cgm_diag_boot', b'__wrap_open', b'__wrap_ioctl',
+                  b'__wrap___libc_start_main', b'__cyg_profile_func_enter', b'cgm_putline',
+                  # R259：both 诊断版的升级观测点（DIAG-RUNBOOK 第十一节）
+                  b'cgm_evdev_poll', b'cgm_evdev_ready', b'cgm_sram_poll', b'controller_db.txt']
+          miss = [n.decode() for n in need if n not in d]
+          if miss:
+              print('::error::诊断产物缺少关键符号: %s' % miss)
+              raise SystemExit(1)
+          print('诊断仪 6 关键符号 + evdev/sram 观测点全部在场')
+          PY
+
+      - name: 上传诊断版产物
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: rkgame-diag
+          path: |
+            build/rkgame.diag
+            build/rkgame.diag.sha256
+            build/diag_build.log
+          if-no-files-found: warn
+
+  # ============================================================
+  # ★ R320：升级版**交付**（无 DIAG）—— 全功能但不含诊断仪。
+  #   与 1:1 纯净线（1to1-verify，M15 已封存）分属两条产品线：
+  #     · 1:1 纯净线：CGM_UPGRADE=0，判据 = 机器码行为等价（diff_exec 棘轮）
+  #     · 升级线（本 job）：CGM_UPGRADE=both，判据 = 功能验收（SRAM 落盘+读回 / evdev 回退不崩）
+  #   差异只在有无插桩 + wrap + 诊断仪；SRAM+evdev 两者源路径同一（src/upgrade/ + 4 处挂钩）。
+  # ============================================================
+  build-upgrade:
+    name: 构建升级版交付（无 DIAG，含 SRAM+evdev）
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: 安装 zig（与诊断版/1:1 线同一工具链）
+        run: |
+          python3 -m pip install --quiet --disable-pip-version-check ziglang==0.16.0
+          ZIG="$(python3 -c 'import ziglang,os;print(os.path.join(os.path.dirname(ziglang.__file__),"zig"))')"
+          chmod +x "$ZIG"
+          echo "CC=$ZIG cc" >> "$GITHUB_ENV"
+          echo "ZIG_GLOBAL_CACHE_DIR=$RUNNER_TEMP/zigcache" >> "$GITHUB_ENV"
+          "$ZIG" version
+
+      # ★ R336：objcopy --localize-symbols 处理 ARM ELF 需要 arm binutils。
+      - name: 安装 ARM binutils（objcopy localize 用）
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq binutils-arm-linux-gnueabihf
+
+      - name: 抓取 Bootlin 2017.05 工厂同期真头
+        run: |
+          cd 1to1
+          sh tools/fetch_bootlin63.sh
+          test -d cache_tc/bootlin63 || { echo '::error::bootlin63 未就绪'; exit 1; }
+
+      - name: 构建升级版交付（CGM_UPGRADE=both，无插桩）
+        run: |
+          cd 1to1
+          mkdir -p build report
+          rc=0
+          PY=python3 CGM_UPGRADE=both sh tools/link_audit.sh report/link_audit.txt || rc=$?
+          echo "link_audit rc=$rc"
+          [ -s build/obj/cgm_sram_persist.o ] || { echo '::error::升级对象 cgm_sram_persist.o 未产出'; exit 1; }
+          [ -s build/obj/cgm_evdev_gamepad.o ] || { echo '::error::升级对象 cgm_evdev_gamepad.o 未产出'; exit 1; }
+          PY=python3 sh tools/build_upstream.sh build/upstream
+          PY=python3 sh tools/link_full.sh build/rkgame.rebuilt.elf
+
+      - name: 产物终检（SRAM+evdev 符号在场 ＆ 诊断仪符号**不在场**）
+        run: |
+          cd 1to1
+          ls -la build/rkgame.rebuilt.elf
+          sha256sum build/rkgame.rebuilt.elf | tee build/rkgame.rebuilt.elf.sha256
+          python3 - <<'PY'
+          d = open('build/rkgame.rebuilt.elf','rb').read()
+          # 必须在场：升级模块符号
+          need = [b'cgm_sram_set_base', b'cgm_sram_poll_base', b'cgm_evdev_poll', b'cgm_evdev_ready']
+          miss = [n.decode() for n in need if n not in d]
+          if miss:
+              print('::error::升级产物缺少关键符号: %s' % miss)
+              raise SystemExit(1)
+          # 必须不在场：诊断仪独有符号（保证「无 DIAG」）
+          forbid = [b'cgm_diag_boot', b'__wrap___libc_start_main', b'__cyg_profile_func_enter']
+          bad = [n.decode() for n in forbid if n in d]
+          if bad:
+              print('::error::升级产物不应含诊断仪符号: %s' % bad)
+              raise SystemExit(1)
+          print('SRAM+evdev 符号在场 ＆ 无诊断仪污染 —— 升级版交付终检 PASS')
+          PY
+
+      - name: 上传升级版交付产物
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: rkgame-upgrade
+          path: |
+            build/rkgame.rebuilt.elf
+            build/rkgame.rebuilt.elf.sha256
+          if-no-files-found: warn

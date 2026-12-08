@@ -4,13 +4,13 @@ on:
   workflow_dispatch:
   push:
     paths:
-      - '1to1/**'
+      - 'golden/**'
+      - 'decompiled/**'
       - 'tools/**'
       - 'src/**'
       - 'build/**'
       - '*.md'
       # ★★ 2026-09-20：排除纯文档（理由同 1to1-qemu-behav.yml 的同一处理）。
-      - '!1to1/*.md'
       - '.github/workflows/1to1-verify.yml'
 
 permissions:
@@ -194,7 +194,7 @@ jobs:
         run: |
           python3 - <<'PY'
           import gzip, json
-          d = json.load(gzip.open('1to1/golden/factory.funcs.json.gz', 'rt', encoding='utf-8'))
+          d = json.load(gzip.open('golden/factory.funcs.json.gz', 'rt', encoding='utf-8'))
           f = d['functions']
           n = sum(x['n'] for x in f.values())
           print('golden functions=%d instructions=%d' % (len(f), n))
@@ -206,7 +206,7 @@ jobs:
       - name: 解压金标准
         id: s13
         continue-on-error: true
-        run: gunzip -k -f 1to1/golden/factory.funcs.json.gz
+        run: gunzip -k -f golden/factory.funcs.json.gz
 
       - name: 结构语义指纹门禁自检（期望 100% S1）
         id: s14
@@ -329,7 +329,7 @@ jobs:
         id: cache-bootlin63
         uses: actions/cache@v4
         with:
-          path: 1to1/cache_tc/bootlin63
+          path: cache_tc/bootlin63
           key: bootlin63-2017.05-armv7-eabihf-glibc-v1
 
       - name: 抓取 bootlin63（cache miss 时才下载 63 MB）
@@ -777,7 +777,7 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: 1to1-p2a-report
-          path: 1to1/report/
+          path: report/
           if-no-files-found: warn
 
       - name: 中间产物新鲜度门禁（陈旧 .o 会污染判据，必须最先跑）
