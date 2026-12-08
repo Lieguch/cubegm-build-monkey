@@ -88,13 +88,11 @@ jobs:
 
       - name: 抓取 bootlin63（cache miss 时才下载 63 MB）
         run: |
-          cd 1to1
           sh tools/fetch_bootlin63.sh
           cache_tc/bootlin63/bin/arm-buildroot-linux-gnueabihf-gcc --version | head -1
 
       - name: 构建 1:1 重建产物（含 build/obj 对象）
         run: |
-          cd 1to1
           mkdir -p report
           # link_audit.sh 是本仓库里唯一会把 src/proprietary/*.c 编译成 build/obj/*.o 的脚本；
           # 它自身的门禁结论由 1to1-verify 负责，这里只为拿对象，故 rc 不强判。
@@ -134,7 +132,6 @@ jobs:
       #   R171b 已在"程序确实在画"的前提下复现 ⇒ **诚实红，非行为分歧**（两侧完全对称）。
       - name: 三桩构建（硬门禁前置；缺桩 = 仪器故障，fail-closed）
         run: |
-          cd 1to1
           mkdir -p report/stublib report/drmstublib report/alsastublib
           sh tools/build_libkms_stub.sh    report/stublib     || echo "[warn] libkms 桩构建失败"
           sh tools/build_libdrm_stub.sh    report/drmstublib  || echo "[warn] libdrm 桩构建失败"
@@ -149,7 +146,6 @@ jobs:
 
       - name: 行为采集 + 差分 ★ 硬门禁（设备真机 sysroot + 三桩 + key2seed + key2hook）
         run: |
-          cd 1to1
           # ★ 172 轮：先**接住**门禁退出码再判。
           #   旧写法在 `bash -e` 下只要门禁非零就当场中断本步 ⇒ 后面的证据断言
           #   **一次都没执行过**（死代码：run 38223795416 以 rc=3 中断，M6 断言未跑）。
@@ -198,7 +194,6 @@ jobs:
       - name: 行为采集·场景 C（补 libkms 桩解锁 driver.so，观测非门禁）
         continue-on-error: true
         run: |
-          cd 1to1
           mkdir -p report/stublib
           sh tools/build_libkms_stub.sh report/stublib || echo "[warn] 桩构建失败，场景 C 退化为场景 A"
           SYSROOT=/arm-root CGM_WORK=/sdcard/cubegm CGM_TIMEOUT=25 CGM_COV_TAG=C CGM_LIBKMS_STUB=1 \
@@ -225,7 +220,6 @@ jobs:
       - name: 行为采集·场景 C4（设备真机 sysroot + 三桩；观测非门禁）
         continue-on-error: true
         run: |
-          cd 1to1
           mkdir -p report/stublib report/drmstublib report/alsastublib
           sh tools/build_libkms_stub.sh    report/stublib     || echo "[warn] libkms 桩构建失败"
           sh tools/build_libdrm_stub.sh    report/drmstublib  || echo "[warn] libdrm 桩构建失败"
@@ -261,7 +255,6 @@ jobs:
       - name: 行为采集·场景 C5（C4 + J 口径旁路注入；与本地 dv_y 同口径；观测非门禁）
         continue-on-error: true
         run: |
-          cd 1to1
           SYSROOT=/arm-root-device CGM_WORK=/sdcard/cubegm CGM_TIMEOUT=30 CGM_COV_TAG=C5 \
             CGM_LIBKMS_STUB=1 CGM_DRM_STUB=1 CGM_ALSA_STUB=1 \
             CGM_MENULOG_SCREEN=0 CGM_ROOTDAT=2 CGM_KEY2_SEED=1 CGM_KEY2_HOOK=1 CGM_KEY2_PROBE=1 CGM_IO_TRACE=1 \
@@ -357,7 +350,6 @@ jobs:
       #   ⇒ 必须有一条**语义判据**：wrong-format 计数 **必须为 0**。
       - name: ★ 格式一致性硬断言（C5 的 wrong-format 计数必须为 0）
         run: |
-          cd 1to1
           f=report/qemu_c5/rundir_rebuild/stdout.txt
           if [ ! -f "$f" ]; then
             echo "::error::缺少 $f（C5 未产出 rebuild stdout ⇒ 仪器故障，判定不存在）"
@@ -377,7 +369,6 @@ jobs:
 
       - name: 行为采集·场景 J（起始屏幕=0 + 合成 root.dat；M/N/O/P 的对照基线）
         run: |
-          cd 1to1
           # ★★ 2026-09-20（GAP 16.30 ⑨）：J/M/N/O/P **重挂到「设备真机 sysroot + 三桩」深口径**。
           #   为什么必须改：这五个场景原先跑的是**默认口径**（jammy sysroot + 不带桩）⇒
           #   设备 rootfs 里**有** libkms.so.1 而 jammy 没有 ⇒ `dlopen(driver.so)` 失败 ⇒ M3 ✗
@@ -420,7 +411,6 @@ jobs:
           sed -n "1,26p" report/qemu_j/a_vs_j.txt 2>/dev/null || true
       - name: 行为采集·场景 M（ui.cfg 补 GameList_count ⇒ 打开列表闸门；与 J 严格单变量）
         run: |
-          cd 1to1
           # 闸门：DAT_003af394（每屏列表项数）= **所有列表循环的统一上界**
           #   （mui_do_file_list.c:68 / dir_serial_list.c:82 / mui_menu / mui_type / DisplayPage_list）；
           #   来源 = mui_LoadConfig: get_value_from_items("GameList_count")，configitems 取自
@@ -444,7 +434,6 @@ jobs:
 
       - name: 行为采集·场景 N（起始屏幕=5 mui_setting + 游戏目录 + ui.cfg ⇒ 打开 dir_serial_list；观测项）
         run: |
-          cd 1to1
           # 依据：`dir_serial_list`（唯一的 readdir 填充者）**只被 `mui_setting` 调用**（callers=1），
           #   而 G/H/I/J/M 的起始屏幕都是 0（mui_menu）⇒ 目录扫描从未发生（strace 无 opendir/getdents）。
           #   本场景把起始屏幕换回 5（= E/F 的原始状态）+ 在 root_path(/sdcard) 下合成 NNN/ 游戏目录
@@ -465,7 +454,6 @@ jobs:
 
       - name: 行为采集·场景 O（ui.cfg 闸门 + 方向/确认键注入 ⇒ 菜单是否被驱动；观测项）
         run: |
-          cd 1to1
           # 依据：场景 F/H 的注入没驱动菜单，可能是**列表为空**（闸门 0）导致菜单没有可选项可动。
           #   本场景在补上 ui.cfg 闸门的前提下注入 DOWN 按下/松开 + A 按下/松开（32 B 周期，
           #   与 joystick.zip/ui.cfg 的扫描码矩阵一致：1=DOWN 17=A），看是否出现屏幕切换。
@@ -487,7 +475,6 @@ jobs:
 
       - name: 行为采集·场景 P（合成 allfiles.lst 游戏索引 ⇒ 列表是否被填充；与 J 严格单变量）
         run: |
-          cd 1to1
           # 外部依据（同族固件独立逆向 Wiki）："rkgame ... loads ... game lists from allfiles.lst"，
           #   且"菜单里看不到游戏"的官方解释 = allfiles.lst 与实际 ROM 不同步。
           #   格式逐字：Platform/filename.ext|Display Name|UPPERCASE NAME|Chinese Name|Abbreviated
@@ -529,7 +516,6 @@ jobs:
       - name: 执行集合差集（比 stdout 前缀更早暴露分歧机制；观测项）
         if: always()
         run: |
-          cd 1to1
           # 背景（2026-09-17 场景 E 实测）：行为门禁只比对 stdout 的**最长公共前缀**，
           #   于是"两侧都不打印、但走的代码路径不同"这类分歧它看不见。
           #   场景 E 前缀 18/18 PASS，而执行集合差集立刻露出：
@@ -568,7 +554,6 @@ jobs:
       - name: \u2605 上游对象新鲜度门禁（陈旧预编译对象会让所有 size 判据读出错误结论）
         run: |
           set -e
-          cd 1to1
           python3 tools/check_obj_fresh.py
       # ★★ 2026-09-21（GAP 16.56 补）：本门禁**放在运行时观测之后**（静态门禁组）。
       #   首跑放在「构建」之后（fail-fast）⇒ 它自己的一条判据 bug（`.gitignore` 路径假设
@@ -590,7 +575,6 @@ jobs:
       #   已知项由 `tools/prop_equiv_baseline.txt` 豁免（棘轮，修好必须删行）。
       - name: ★ 专有函数等价性差分（静态；零 QEMU；213/213 覆盖）
         run: |
-          cd 1to1
           mkdir -p report
           echo '--- 判据自证（锚点必须全绿）---'
           python3 tools/prop_equiv.py --selftest
@@ -608,12 +592,10 @@ jobs:
       - name: ★ 延时循环门禁（源码的纯计数循环其常量必须在产物中）
         run: |
           set -e
-          cd 1to1
           python3 tools/scan_delay_loops.py
       - name: ★ 死循环门禁（产物出现无出口循环且源码无 for(;;) ⇒ 函数体被删）
         run: |
           set -e
-          cd 1to1
           python3 tools/scan_dead_loop.py --selftest
           python3 tools/scan_dead_loop.py
       - name: 上传行为指纹与原始输出

@@ -59,7 +59,6 @@ jobs:
 
       - name: 工厂指纹复核（口径自证）
         run: |
-          cd 1to1
           readelf -p .comment golden/factory.rkgame.bin || true
           readelf -S golden/factory.rkgame.bin | grep -a -E 'comment|gold-version' || true
 
@@ -69,7 +68,6 @@ jobs:
       #   再按读出来的事实去下**同款**工具链，做真正的单变量对比。
       - name: ⑪ DWARF 构建事实恢复（工具链 / CFLAGS / 源文件树）
         run: |
-          cd 1to1
           python3 tools/dwarf_recon.py --selftest
           python3 tools/dwarf_recon.py --out report/dwarf_recon.txt
           echo '--- 构建事实 ---'
@@ -77,14 +75,12 @@ jobs:
 
       - name: 工具链对齐判决实验（clang vs Linaro 4.9.4 vs Linaro 6.2.1；flags 取自 DWARF）
         run: |
-          cd 1to1
           mkdir -p report
           sh tools/fidelity_matrix.sh 2>&1 | tee report/fidelity_matrix_stdout.txt
           exit ${PIPESTATUS[0]}
 
       - name: 上游库优化档门禁（断言 build_upstream.sh 的 UPOPT == 各组件实测最佳档）
         run: |
-          cd 1to1
           mkdir -p report
           python3 tools/upstream_opt_matrix.py --gate --out report/upstream_opt_matrix.txt 2>&1 | tee report/upstream_opt_matrix_stdout.txt
           exit ${PIPESTATUS[0]}

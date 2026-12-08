@@ -57,7 +57,6 @@ jobs:
         id: s04
         continue-on-error: true
         run: |
-          cd 1to1
           # 背景（2026-09-17 实测）：shim 的 `note()` 曾用 `vsnprintf`，在被拦截的 `fopen`
           #   内部调用 ⇒ 在 stdio 内部再入 stdio，把 guest 的 FILE 结构污染成
           #   `blx sl, sl=0x3a`（ASCII ':'）的垃圾跳转，导致重建产物解析 setting.xml 即崩。
@@ -73,7 +72,6 @@ jobs:
         id: s05
         continue-on-error: true
         run: |
-          cd 1to1
           # 背景（2026-09-17 实测）：`src/compat/proto.h` 里的 K&R 空参声明让调用点**漏参编译通过**，
           #   而 ARM 上被漏掉的参数就是寄存器垃圾 ⇒ 幽灵故障（本轮 `mxmlLoadFile` 漏第 3 参 `cb`
           #   ⇒ `mxml_load_data` 内 `blx r10`，pc = 0x3a/0x00 随场景漂移；修后重建侧覆盖率 4→58）。
@@ -86,7 +84,6 @@ jobs:
         id: s06
         continue-on-error: true
         run: |
-          cd 1to1
           # 背景（2026-09-17 实测，真实缺陷已定案）：`mui_setting` 里曾写成
           #   `(gh_byte *)*(gh_byte *)puVar15` —— 多一层窄转型使编译器发射**字节读**，
           #   拿到的是**指针低字节**（0..255）再当指针用。工厂机器码为证：
@@ -103,7 +100,6 @@ jobs:
         id: s07
         continue-on-error: true
         run: |
-          cd 1to1
           # 背景（第 44 轮实测事故，代价一整轮 CI）：场景 E 步骤曾在 `\` 续行链中间插了一行
           #   注释 ⇒ shell 把它与上一行合成一条命令、注释吃掉其后内容、且该行不以 `\` 结尾
           #   ⇒ **续行链断裂**，后面变成独立命令 ⇒ `CGM_KEY2_SEED`/`CGM_KEY2_HOOK`/`CGM_IO_TRACE`
@@ -116,7 +112,6 @@ jobs:
         id: s08
         continue-on-error: true
         run: |
-          cd 1to1
           # 背景（**同一根因第三次复发**，每次都烧掉一整轮 CI）：
           #   ① prop_equiv 只找 golden/factory.funcs.json，CI 里只有 .gz；
           #   ② mmio_width_audit 又犯一次（1to1-qemu-behav 红）；
@@ -138,7 +133,6 @@ jobs:
         id: s09
         continue-on-error: true
         run: |
-          cd 1to1
           # 背景（2026-09-18 第 47 轮，真实缺陷，机器码级已定案）：
           #   `mui_outputxy_t`/`mui_outputxy_length` 调用 `stbtt_GetCodepointBitmapBoxSubpixel`
           #   等函数时 **proto.h 里没有原型** ⇒ C 的**隐式声明** ⇒ 实参按默认提升传：
@@ -159,7 +153,6 @@ jobs:
         id: s10
         continue-on-error: true
         run: |
-          cd 1to1
           # 背景（2026-09-18 第 47 轮，与「缺原型」同族）：`src/compat/proto.h` 是我们**手写**的声明表，
           #   上游真签名在 `src/upstream/**` 头文件里。两者不一致时**编译器不报错**，但 ABI 会错位。
           #   实测：`extern float stbtt_ScaleForPixelHeight(float param_1, void *param_2);` —— 真签名是
@@ -176,7 +169,6 @@ jobs:
         id: s11
         continue-on-error: true
         run: |
-          cd 1to1
           # 背景（2026-09-19 实测事故，代价：三个场景静默失效）：
           #   `behav_capture.sh` 把 guest 的 stdout/stderr 逐行收进 `behav_*.json`，
           #   而 JSON **不允许**裸控制字符（U+0000..U+001F，除 \t \n \r）。
@@ -212,14 +204,12 @@ jobs:
         id: s14
         continue-on-error: true
         run: |
-          cd 1to1
           python3 tools/structsig.py golden/factory.funcs.json golden/factory.funcs.json
 
       - name: N3 ABI 门禁（验证可用工具链能产出工厂 ABI 的 ELF）
         id: s15
         continue-on-error: true
         run: |
-          cd 1to1
           printf 'int main(void){return 0;}\n' > /tmp/tu.c
           arm-linux-gnueabihf-gcc -O2 -march=armv7-a -mfloat-abi=hard -mfpu=neon \
             -no-pie /tmp/tu.c -o /tmp/tu
@@ -232,7 +222,6 @@ jobs:
         id: s16
         continue-on-error: true
         run: |
-          cd 1to1
           mkdir -p report
           CC=arm-linux-gnueabihf-gcc OBJDUMP=arm-linux-gnueabihf-objdump \
             python3 tools/ci_p2a_stb.py golden/factory.funcs.json.gz report/p2a_stb.txt
@@ -243,14 +232,12 @@ jobs:
         id: s17
         continue-on-error: true
         run: |
-          cd 1to1
           python3 tools/check_types.py
 
       - name: 数组名转型扫描（Ghidra 把 `arr[0]` 误渲染成 `(窄类型)arr`）★ 硬门禁
         id: s18
         continue-on-error: true
         run: |
-          cd 1to1
           # ★ 血泪：工厂 `spi_driver_init` 的判断原指令是 `ldrb r3,[r6]`（r6=&spi_id），
           #   Ghidra 渲染成 `(gh_byte)spi_id` —— 在「spi_id 是数组」的声明下它变成
           #   **指针→字节转换**（取地址最低字节 0xc8，而真值是 0x0b）⇒ 判断走错分支
@@ -262,7 +249,6 @@ jobs:
         id: s19
         continue-on-error: true
         run: |
-          cd 1to1
           # 血泪：工厂 0x002dcea4 处是字符串 "font.ttf"，Ghidra 渲染成 `undefined4`。
           #   若声明为 `unsigned int`，则 `(char *)DAT_002dcea4` 会多解引用一次
           #   （反汇编两条连续 ldr），把 "font" 的内容 0x746e6f66 当指针传出去
@@ -274,7 +260,6 @@ jobs:
         id: s20
         continue-on-error: true
         run: |
-          cd 1to1
           mkdir -p report
           sh tools/recon_build.sh report/recon_build.txt
 
@@ -282,7 +267,6 @@ jobs:
         id: s21
         continue-on-error: true
         run: |
-          cd 1to1
           mkdir -p report
           rc=0
           PY=python3 sh tools/link_audit.sh report/link_audit.txt || rc=$?
@@ -336,7 +320,6 @@ jobs:
         id: s52
         continue-on-error: true
         run: |
-          cd 1to1
           sh tools/fetch_bootlin63.sh
           # ★ 硬断言：工具链必须**真的能跑**。缺了它 build_upstream.sh 会静默退回 zig（ARM），
           #   而 ARM 下 isa_mode_gate 只是"看着绿"（基线与产物同模式），口径分裂会无声复活。
@@ -347,7 +330,6 @@ jobs:
         id: s22
         continue-on-error: true
         run: |
-          cd 1to1
           mkdir -p build/upstream
           # ★ R219 **严格单变量**：只有 libiconv/libcharset 换编译器（真 GCC 6.3 产 Thumb），
           #   stb/mxml/mp3 仍走 `$CC`（zig ARM）—— 与 R115 云上验证的配置逐字一致。
@@ -364,7 +346,6 @@ jobs:
         id: s23
         continue-on-error: true
         run: |
-          cd 1to1
           # 注：数据镜像/链接脚本的「重新生成」需工厂 ELF，只在本地执行（tools/regen_data.sh）；
           #     CI 使用仓库内已提交的 src/data/factory_*.bin + factory_image.S + linker/factory.ld
           PY=python3 sh tools/link_full.sh build/rkgame.rebuilt.elf
@@ -427,7 +408,6 @@ jobs:
         id: s53
         continue-on-error: true
         run: |
-          cd 1to1
           # 先自证（6 条锚点：正例/反例/分桶/基线读取），再判本体 —— 同其它门禁哲学
           python3 tools/isa_mode_gate.py --self-test
           python3 tools/isa_mode_gate.py \
@@ -438,7 +418,6 @@ jobs:
         id: s24
         continue-on-error: true
         run: |
-          cd 1to1
           # 血泪：项目长期记录「XUnzip = Wischik zip_utils」——**名字对、版本错**。
           #   工厂 TUnzip::Unzip 仅 28 B(+.part.7 488 B)、我们 1608 B；unzOpenCurrentFile
           #   工厂单参数、我们双参数；工厂 TUnzip::Open 84 B 且无 GetCurrentDirectory。
@@ -451,7 +430,6 @@ jobs:
         id: s25
         continue-on-error: true
         run: |
-          cd 1to1
           # 背景（第 45 轮实测）：`TUnzip::Find` / `unzOpenCurrentFile` 这类 **C++ 包装层**
           #   此前只有"函数尺寸比"这一弱指标，而尺寸差多数来自"内联 vs 外调"（铁律 112）
           #   ⇒ 真实签名差异只能靠人肉 diff 发现。实测抓到两处：
@@ -467,7 +445,6 @@ jobs:
         id: s26
         continue-on-error: true
         run: |
-          cd 1to1
           # 背景（2026-09-18 实测）：上游库**版本钉错**不会让任何编译/链接门禁报错，只会静默改行为。
           #   机械证据：我们的 stb_truetype 里存在 `stbtt_FindSVGDoc`/`stbtt_GetCodepointSVG`/
           #   `stbtt_GetGlyphSVG`（**SVG 支持自 v1.22 才引入**）与 `stbtt_GetKerningTable*`，
@@ -482,7 +459,6 @@ jobs:
         id: s27
         continue-on-error: true
         run: |
-          cd 1to1
           # 背景（2026-09-17 实测）：ARM 上"调用点少设一个实参寄存器"= 传寄存器垃圾。
           #   已实证：`stbtt_GetFontVMetrics(font,&fontascent,0)` —— 原厂源码同为 3 参，
           #   但 GCC 6.2.0 构造 r2=0 时顺带 `mov r3,#0`（**恰好安全**），
@@ -500,7 +476,6 @@ jobs:
         id: s28
         continue-on-error: true
         run: |
-          cd 1to1
           # 背景（2026-09-17 实测）：场景 E 的执行集合差集里发现
           #   `mui_setting -> mui_outputxy_t` 的**二进制 bl 数 工厂 13 / 我们 8**，
           #   一度以为"漏了 5 次字符串绘制调用"。核查结论：
@@ -518,7 +493,6 @@ jobs:
         id: s29
         continue-on-error: true
         run: |
-          cd 1to1
           # 血泪：RARCH_LOG 丢了 `...` ⇒ RARCH_LOG_V 的 va_list 取到调用者的 r1 残留
           #   ⇒ vfprintf 把字符串自己的内存当参数列表 ⇒ 崩在 libc strlen（观测窗口停在 18/32）。
           #   工厂侧特征：`push {r0,r1,r2,r3}`（全 .text 仅 4 处）；重建侧 LLVM 用 `stm rX,{r1,r2,r3}`。
@@ -528,7 +502,6 @@ jobs:
         id: s30
         continue-on-error: true
         run: |
-          cd 1to1
           # 背景（2026-09-23）：`fidelity_audit.py` 的**二进制口径**（扫 .text 里落在
           #   `.fimg_*` 区间的 4 字节值）已被证明不可用：它报 10007，而真值是**源码里
           #   对工厂符号的引用数**。改用本工具：符号清单以**链接产物 ELF 的 .fimg_* 段符号**
@@ -541,7 +514,6 @@ jobs:
         id: s31
         continue-on-error: true
         run: |
-          cd 1to1
           # 背景（2026-09-23，GAP 16.99）：Ghidra 会把工厂栈上**一个连续缓冲**按类型拆成
           #   若干独立局部量，原指令却用 `p = &local_150; p = p + 1` **跨对象步进** ——
           #   这在 C 里是**未定义行为**，GCC/clang 据此把后续槽的写入**整体删除**。
@@ -557,7 +529,6 @@ jobs:
         id: s32
         continue-on-error: true
         run: |
-          cd 1to1
           # 背景（2026-09-23）：`tools/regen_data.sh` 会**重写**已提交的 linker/factory.ld
           #   与 src/data/factory_image.S，而这两份文件含**多次手工修复**；生成器一旦没跟上，
           #   每跑一次 regen 就**静默回退一次**（实测：regen 后 .ld 少了 GAP 16.69/16.71 的修复，
@@ -571,7 +542,6 @@ jobs:
         id: s33
         continue-on-error: true
         run: |
-          cd 1to1
           # 背景（2026-09-24，第 58 轮）：`prop_equiv` 用**体量比**判等价，但它分不清两件事：
           #   (a) **codegen 差异**（同一份 C，clang/zig -Os 与工厂 GCC 6.2 -Os 本就不同；
           #       而且我们的 C 是 Ghidra **抽象后**的渲染，常更"干净" ⇒ 编出来更短）；
@@ -598,7 +568,6 @@ jobs:
         id: s34
         continue-on-error: true
         run: |
-          cd 1to1
           # 背景（2026-09-24）：我们的 C **标识符不能带点** ⇒ 转录工厂的
           #   `code_convert.constprop.22` 时函数名写成 `code_convert_constprop_22`（点→下划线）。
           #   旧 `norm_name` 只剥**点号**形式 ⇒ 两侧永远配不上 ⇒ 被**误报 MISSING**（实测 2 个）。
@@ -611,7 +580,6 @@ jobs:
         id: s35
         continue-on-error: true
         run: |
-          cd 1to1
           # 为什么必须自证：这个仪器是"判定等价性"的**尺子**，尺子错了所有结论都错。
           # 自证用 zig 现场编两个 ARM32 静态 ELF（独立于本项目）：同一份源码编两次 → 必须 PASS；
           # 把循环里的乘数 3 改成 5 → 必须 DIVERGE 且差异定位到 ret。
@@ -622,7 +590,6 @@ jobs:
         id: s36
         continue-on-error: true
         run: |
-          cd 1to1
           # 判据（比什么）：停止类别 / 返回值 / 外部调用序列 / 数据区访存指纹(地址,宽度,读写)
           #   / 数据区终值 —— 都是"布局无关"的可观测量。
           # 不比（为什么）：机器码字节、指令数、栈帧布局、内部调用序列 —— 工厂 GCC 6.2 与我们
@@ -639,7 +606,6 @@ jobs:
         id: s37
         continue-on-error: true
         run: |
-          cd 1to1
           # 为什么（GAP 17.14）：逐条修发散 = 打地鼠；实测**一次根因能同时消掉 20 个函数**
           #   （mxml 的 file-static `_mxml_key` 私有副本一例）。本步骤把"N 个观测"
           #   归约成"若干类别"，让下一次该打哪个根因**从报告里自己浮出来**。
@@ -654,7 +620,6 @@ jobs:
         id: s45
         continue-on-error: true
         run: |
-          cd 1to1
           # 为什么（§0.29-F P0'）：`calls_ext` 早有"内联等价"判据，**访存**没有 ⇒
           #   工厂把共享子过程内联进调用方、我们保留成独立函数这种**几何搬家**
           #   会被算成 DIVERGE ⇒ 整类假发散。
@@ -671,7 +636,6 @@ jobs:
         id: s46
         continue-on-error: true
         run: |
-          cd 1to1
           # 为什么（§0.42）：我方 ELF 里同时存在**两套数据宇宙** ——
           #   工厂 VMA 处的地址垫（`src/data/factory_image.S` 的 GLOBAL 别名，不被读）
           #   与**我们编译出来的副本**（LOCAL，落在 0x4xxxxx，**我们的代码实际读这一份**）。
@@ -688,7 +652,6 @@ jobs:
         id: s43
         continue-on-error: true
         run: |
-          cd 1to1
           # 为什么（GAP 17.21）：工厂二进制**没有被 strip**，`.debug_info` 的 `DW_AT_producer`
           #   里直接写着**编译器版本与全部 CFLAGS**，`DW_AT_comp_dir` 写着**构建目录**
           #   （实测 = /home/vmuser/Lakka/build.Lakka-a10.arm-8.0-devel/）。
@@ -708,7 +671,6 @@ jobs:
         id: s38
         continue-on-error: true
         run: |
-          cd 1to1
           # 为什么必须硬门禁（GAP 17.16）：差分器原先对**所有**外部调用一律返回 0。
           #   对**指针返回型**函数这等于"返回 NULL" ⇒ 被测代码一解引用就 READ_UNMAPPED
           #   ⇒ 那 4 个函数被判发散是**尺子的缺陷**，并把 18 个函数挡在"不可观测"之外。
@@ -721,7 +683,6 @@ jobs:
         id: s39
         continue-on-error: true
         run: |
-          cd 1to1
           # 为什么（GAP 17.15）：`diff_exec` 的汇总行只给 PASS/DIVERGE 四个数，
           #   **不回答"发散落在谁的代码里"**。而"落在第三方库"与"落在我们自写的专有代码"
           #   性质完全不同 —— 混在一起就会把"追第三方库版本差异"当成进度。
@@ -740,7 +701,6 @@ jobs:
         id: s44
         continue-on-error: true
         run: |
-          cd 1to1
           # 为什么（第 66 轮缺陷 + 2026-09-27 审计补漏）：
           #   真实 GCC 6.3（`-std=gnu11`）对 `LAB_...:` 紧跟 `}` 报
           #   `error: label at end of compound statement`，而 **clang 容忍** ⇒
@@ -756,7 +716,6 @@ jobs:
         id: s40
         if: always()
         run: |
-          cd 1to1
           {
             echo '## 1to1 门禁汇总'
             echo
@@ -784,7 +743,6 @@ jobs:
         id: s51
         continue-on-error: true
         run: |
-          cd 1to1
           # ★ 2026-10-05（第 151 轮）引入，第 152 轮提至**所有判据之前**。
           # 背景（本项目最隐蔽的一类假信号）：
           #   第 150 轮据「只换一个 .o 后重链」的 A/B 得出「flag 净账 −1，不采纳」，
@@ -803,7 +761,6 @@ jobs:
         id: s47
         continue-on-error: true
         run: |
-          cd 1to1
           # ★ 2026-10-05（第 146 轮）引入。背景：
           #   工厂二进制里 `ClearBuffer` 只有**一个** GLOBAL 符号（0x2bdefc, 32B），
           #   而我方代码库曾有**两份**独立实现（复刻版 + 上游 static 版），靠 static
@@ -821,7 +778,6 @@ jobs:
         id: s48
         continue-on-error: true
         run: |
-          cd 1to1
           # ★ 2026-10-05（第 146 轮）引入。背景：
           #   直接比对两侧 FUNC 符号集合会得到「工厂有、我方缺 19 个」，
           #   逐项核实后**全部有解释**（5 个 CRT 口径 + 11 个 gcc 克隆后缀命名差异
@@ -835,7 +791,6 @@ jobs:
         id: s50
         continue-on-error: true
         run: |
-          cd 1to1
           # ★ 2026-10-05（第 151 轮）引入。背景：
           #   clang 会把 `p=malloc(n); memset(p,0,n);` 合并成 `calloc(n,1)`，
           #   工厂 gcc 6.2 不合并 ⇒ 运行期 `calls_ext` 出现真实差异
@@ -850,7 +805,6 @@ jobs:
         id: s49
         continue-on-error: true
         run: |
-          cd 1to1
           # ★ 2026-10-05（第 149 轮）引入。背景：
           #   helix 的 `MULSHIFT32(x,y) = ((int64_t)x*(int64_t)y) >> 32` 取**高 32 位**。
           #   若编译器把该语义整体丢掉，MP3 解码输出会被污染，而**编译/链接/ABI 全绿**，
@@ -863,7 +817,6 @@ jobs:
         id: s42
         if: always()
         run: |
-          cd 1to1
           # 背景（GAP 17.11）：本 job 是单 job 顺序执行 30+ 步；Actions 的语义是
           #   **第一步失败 ⇒ 后面所有步骤一次都不跑** ⇒ 一轮 CI 只暴露一个缺陷，
           #   判定能力被建在稀缺资源（Actions 分钟）上 ⇒ 无法收敛。

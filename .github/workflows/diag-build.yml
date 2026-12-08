@@ -57,7 +57,6 @@ jobs:
       #   崩溃形态会与交付版不同 ⇒ 诊断结论失真（DIAG-RUNBOOK 第二节口径）。
       - name: 抓取 Bootlin 2017.05 工厂同期真头
         run: |
-          cd 1to1
           sh tools/fetch_bootlin63.sh
           test -d cache_tc/bootlin63 || { echo '::error::bootlin63 未就绪'; exit 1; }
 
@@ -70,7 +69,6 @@ jobs:
       #     ② 绝不用 `cmd | tail` 收尾（管道吞 exit code）。
       - name: 构建诊断版（CGM_UPGRADE 默认 both ⇒ evdev/sram 观测点全开）
         run: |
-          cd 1to1
           mkdir -p build report
           UPGR="${{ github.event.inputs.upgrade || 'both' }}"
           echo "CGM_UPGRADE=$UPGR"
@@ -81,7 +79,6 @@ jobs:
 
       - name: 产物终检（诊断仪 7 符号 + 双升级观测点在场）
         run: |
-          cd 1to1
           ls -la build/rkgame.diag
           sha256sum build/rkgame.diag | tee build/rkgame.diag.sha256
           python3 - <<'PY'
@@ -138,13 +135,11 @@ jobs:
 
       - name: 抓取 Bootlin 2017.05 工厂同期真头
         run: |
-          cd 1to1
           sh tools/fetch_bootlin63.sh
           test -d cache_tc/bootlin63 || { echo '::error::bootlin63 未就绪'; exit 1; }
 
       - name: 构建升级版交付（CGM_UPGRADE=both，无插桩）
         run: |
-          cd 1to1
           mkdir -p build report
           rc=0
           PY=python3 CGM_UPGRADE=both sh tools/link_audit.sh report/link_audit.txt || rc=$?
@@ -156,7 +151,6 @@ jobs:
 
       - name: 产物终检（SRAM+evdev 符号在场 ＆ 诊断仪符号**不在场**）
         run: |
-          cd 1to1
           ls -la build/rkgame.rebuilt.elf
           sha256sum build/rkgame.rebuilt.elf | tee build/rkgame.rebuilt.elf.sha256
           python3 - <<'PY'

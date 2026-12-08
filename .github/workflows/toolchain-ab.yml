@@ -43,7 +43,6 @@ jobs:
       - name: 工具链 A/B（构建 + 行为尺度量）
         id: t04
         run: |
-          cd 1to1
           mkdir -p report
           PY=python3 sh tools/toolchain_ab.sh 2>&1 | tee report/toolchain_ab_stdout.txt
           rc=${PIPESTATUS[0]}
@@ -55,7 +54,6 @@ jobs:
         if: always()
         id: t06
         run: |
-          cd 1to1
           {
             echo '## 工具链 A/B 判决（行为尺 = diff_exec）'
             echo
