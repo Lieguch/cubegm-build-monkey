@@ -1433,3 +1433,13 @@ progress(2) · xmp3_FDCT32(6) · _mxml_entity_cb · mxmlEntityGetValue · output
 - **教训**：WorkBuddy 密钥模板变量按 agent 会话隔离——跨 agent 的 remote URL 不能直接复用占位符。
 ### 下一步待办
 - **待用户选定 A/B** → push 完成 → CI 触发 → 主动监控 workflow（1to1-qemu-behav 等）至绿。
+
+---
+
+## 2026-12-08（第七十四轮·GitHub push 尝试：网络已通+token 未注入确认——占位符按 agent 会话隔离实锤）
+### 完成事项
+- **用户提供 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**：注入 remote URL + http.extraheader（token/Bearer 双形态）均 **401 invalid credentials**——`echo` 实测占位符在**本会话 shell 中不被替换**（字面量直发）⇒ **WorkBuddy 密钥模板按 agent 会话隔离实锤**（其它 agent 会话正常=它们实例注入真值）。
+- **附带发现**：本机 TMP=R:/TEMP 无写权限 ⇒ git push 需 `TMP/TEMP/TMPDIR=C:/Windows/Temp`（已并入 push 命令）；代理已恢复（CONNECT 200）。
+- **网络层全通**（ls-remote 匿名可读 HEAD=97cb04a5）——**纯授权问题**。
+### 下一步待办
+- **待用户**：A）把 KEY 的**实值**（PAT）贴出（我立即注入 push+CI 监控）；B）在有该 KEY 授权的 agent 会话执行：`cd D:/output/rkgame-1to1 && git push github master`（TMP=C:/Windows/Temp 前缀）。
