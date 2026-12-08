@@ -1421,3 +1421,15 @@ progress(2) · xmp3_FDCT32(6) · _mxml_entity_cb · mxmlEntityGetValue · output
 ### 下一步待办
 - **待用户定向**：A）rkgame 实机验收（真机差分终极判据）；B）57-core 清单对齐（CubeGM 主线）；C）GitHub 通道恢复后触发正式 CI。
 - 29/35 处噪声已结案；环境天花板结论已固化。
+
+---
+
+## 2026-12-08（第七十三轮·GitHub 通道根因修正：非网络故障，是 API_KEY 占位符未注入本会话；待用户提供 KEY 归属）
+### 完成事项
+- **根因修正（用户纠错驱动）**：用户确认其他 agent 推 GitHub 正常 ⇒ 推翻"网络层故障"定性。**真因**：①remote URL 的 token 为 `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` **字面量占位符**（WorkBuddy 密钥管理模板变量，未在本会话环境注入——grep .workbuddy/*.json 与 credentials/ 均无该 KEY 实体）；②本会话的网络代理 127.0.0.1:11337 **进程已死**（netstat 无监听，curl 000）——该代理为会话级实例；③本机无其它可用代理出口（全端口扫描仅百度拼音 8765 等无关进程）。
+- **CNB 通道不受影响**（credential.helper=!cnb git-credential 独立），df5efa8/77aa17a/02f637b 均已推。
+### 新发现与决策
+- **通道恢复两选项**：A）用户在有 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 注入的 agent 会话执行一条 push（命令已备：`cd D:/output/rkgame-1to1 && git push github master`）；B）用户将 KEY 实值提供/授权本会话注入，我完成 push + CI 监控。
+- **教训**：WorkBuddy 密钥模板变量按 agent 会话隔离——跨 agent 的 remote URL 不能直接复用占位符。
+### 下一步待办
+- **待用户选定 A/B** → push 完成 → CI 触发 → 主动监控 workflow（1to1-qemu-behav 等）至绿。
