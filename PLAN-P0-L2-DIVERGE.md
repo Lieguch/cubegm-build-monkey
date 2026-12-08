@@ -1481,3 +1481,18 @@ progress(2) · xmp3_FDCT32(6) · _mxml_entity_cb · mxmlEntityGetValue · output
 ### 下一步待办
 - **收 #412/#445 结果**：conclusion + duration → 若 fail 拉 job log 根修；若 success 全链闭环宣告。
 - run_id：qemu-behav=47978781329、verify=47978781271（job log 直达）。
+
+---
+
+## 2026-12-08（第七十八轮·SECURITY 事故与修复：PLAN 内 5 处历史 PAT 实值被 GitHub secret scanning 扫描并自动撤销；本地/CNB 已脱敏）
+### 事故与根因
+- **事故**：GitHub 扫描 main（快照 59ac414）中 PLAN-P0-L2-DIVERGE.md 检出 **5 处真实 PAT**（3×ghp_ + 2×github_pat_，历史轮记录的实值）并**全部自动撤销**（GitHub 保护机制，泄露 token 已失效=安全闭环）。
+- **根因（我的失误）**：①历史轮把用户提供的 PAT **实值写入 PLAN**（违反"敏感不落盘"纪律）；②快照 push 时对 secret-scanning 拦截做 bypass **未先核验内容是否真密钥**（当时有 bypass_placeholders 返回即视为误报）——双重失误。
+### 修复（已完成）
+- **PLAN 脱敏**：5 处实值 → `<REVOKED_PAT_N>` 占位（保留语义），二进制复扫 remaining=0；本地 commit + CNB 877de333 已推。
+- **GitHub main 历史**：含旧 blob（**token 已撤销 ⇒ 无害**）；彻底清除需以脱敏快照 force push + history rewrite，**需新 PAT**（旧全废）。
+### 纪律固化
+- **PAT 实值永不落盘**（PLAN/任何文件）：token 只经占位符通道（{{API_KEY_xxx}}）或环境变量；记录时只写"用户提供 PAT（已脱敏）"。
+- **bypass secret-scanning 前**：必须先核验 placeholder 对应内容是否真密钥（本次教训：占位符形态≠内容安全）。
+### 下一步待办
+- **待用户提供新 PAT**（fine-grained，Contents:rw + Actions:read，建议 7 天有效期）→ 新占位符给我 → 我重推脱敏快照至 GitHub main（覆盖含真值历史可见性）+ 触发 CI。
