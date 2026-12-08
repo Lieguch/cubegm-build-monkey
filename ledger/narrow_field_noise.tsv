@@ -1,0 +1,41 @@
+# 范围外窄字段噪声台账（35 项，R453 全量重编后复核定性）
+# 定性：普通内存结构体窄字段的编译器宽度差异（GCC14.2 -Os vs 工厂 GCC6.3），
+#       非设备寄存器（设备 14 函数集门禁全 PASS：不窄于工厂）；值语义等价，
+#       B2 events 227/227 行为同步覆盖（R450/R452 两轮差分零回归）。
+# 处置：登记不判决（与 R450 判例一致：非设备/非宽度语义敏感区）。
+# 格式：<函数> <偏移>
+InitJoystick	+4
+_Z14inflate_blocksP20inflate_blocks_stateP	+16
+_Z35unzlocal_GetCurrentFileInfoInternalP5u	+8
+_Z18unzReadCurrentFileP5unz_sPvj	+8
+_ZN6TUnzip3GetEiP8ZIPENTRY	+4
+_Z11GetZipItemWP6HZIP__iP9ZIPENTRYW	+4
+_Z12FindZipItemWP6HZIP__PKchPiP9ZIPENTRYW	+4
+mui_LoadSetting	+4
+mui_LoadSetting	+16
+mui_LoadSetting	+32
+mui_LoadSetting	+12
+mui_LoadSetting	+20
+mui_LoadSetting	+34
+mui_LoadSetting	+22
+LoadMenuLog	+332
+LoadMenuLog	+312
+LoadMenuLog	+292
+ui_deinit	+36
+AudioProcess	+32
+AudioProcess	+68
+mui_SoundplayThread	+36
+mui_setting	+16
+main_Menu	+36
+mui_joystick_setting	+24
+mui_video_setting	+24
+environment	+32
+PCSX_Load	+8
+FBA_Load	+4
+FBA_Load	+8
+Gpsp_Load	+8
+xmp3_UnpackScaleFactors	+8
+xmp3_UnpackScaleFactors	+40
+xmp3_UnpackScaleFactors	+12
+xmp3_PolyphaseStereo	+128
+xmp3_PolyphaseStereo	+-8
