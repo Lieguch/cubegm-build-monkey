@@ -9,6 +9,11 @@ CLUSTERA-*.md
 MODELSCOPE_BUILD_GUIDE.md
 ledger/
 report/
-*.log
-build/gh_push*.log
+# ★ 仅排除**我们的**构建日志/凭据（R455-fix9 教训：通配 *.log 曾误伤
+#   golden/sdcard_min/menu.log —— 它是设备二进制资产，与 CI MANIFEST 钉死）
+build/*.log
 build/.gh_token
+build/codepush*.log
+build/fixtree*.log
+build/runs.json
+build/_body.json
