@@ -105,8 +105,11 @@ def own_syms():
     return out, nread
 
 
-EXEMPT_PATH = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
-                            'ledger', 'size_short_exempt.tsv')
+# ★ 豁免表是门禁组成部分 ⇒ 必须随仓（R455-fix6 教训：R455 清理时误随日志移出 ledger/，
+#   致 CI checkout 无表 ⇒ mxmlEntityGetName 0.490 误判 SHORT FAIL 整轮；R451b 早有同因记录）。
+#   表移入 tools/ 与门禁脚本同目录，随代码托管。
+EXEMPT_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                            'exempt_size_short.tsv')
 
 
 def load_exempt(path=None):
