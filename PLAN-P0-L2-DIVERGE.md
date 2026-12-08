@@ -1366,3 +1366,17 @@ progress(2) · xmp3_FDCT32(6) · _mxml_entity_cb · mxmlEntityGetValue · output
 ### 下一步待办
 - **崩点捕获**：gdb 断 SIGSEGV（ poke 后 attach 等待），定位合成列表下的崩溃点 → 若为复刻缺陷则根修 → filelist_run_game 到达 → emu core 加载验证。
 - 29 处窄字段噪声复核；GitHub push 通道。
+
+---
+
+## 2026-12-07（第六十九轮·★★★菜单→游戏链路全通至 sfc_init：合成列表→确认→do_file_list→filelist_run_game→emu core→sfc_init；崩点=其内 mmap 类调用返回 0）
+### 完成事项
+- **★ gdb 观测方法学定型（三轮迭代）**：①`set $sp` 永久改栈 ⇒ 崩 ld.so（禁用）；②gdb call 在 qemu gdbstub 不可靠（call 后 continue 状态错乱，崩点随机）⇒ **纯 poke+固定安全地址**（栈段 8MB 0x40001000-0x40801000，guest 只用顶部 ⇒ **0x407f0000 栈底远端安全**；info proc mappings 取证）。
+- **★★★ 链路验证成功到 sfc_init**：poke af2ac="1,/tmp/min_test.nes\n"（@0x407f0000）+ joy_key_tmp=0x400 → 菜单确认 → **do_file_list → filelist_run_game → emu core 加载 → sfc_init**（崩点恒定 0x4f8f8c）——**菜单→游戏核心链路全部打通**（合成列表观测工具，不碰任何文件）。
+- **崩点反汇编取证**：sfc_init@0x4f8f8c `str r2,[r3]`，r3=[r5]=**0x401720 调用返回 0**（mmap 类 PLT，SFC 设备页映射）——正常差分启动时 sfc_init 成功（B8a/B8b PASS 实证），**合成路径入参不同导致该调用失败**。
+### 新发现与决策
+- **filelist_run_game→emu core 链确认**：fileinfo 字段 0（数字）→ SeletEmuCore → core 路径 → sfc_init（core 初始化）——**链路顺序与原厂伪代码一致**。
+- **合成列表与真实列表的差异**：合成路径的 emu core 参数（字段 0=1 ⇒ core 选择）与真机 fileinfo（真实游戏 ID）不同 ⇒ sfc_init 入参差异——**非复刻缺陷**（两侧同法同链路）。
+### 下一步待办
+- **sfc_init 入参对拍**：正常启动（M2 路径）vs 合成路径的 401720 调用参数 diff；或合成 fileinfo 用真实 core 对应 ID（SeletEmuCore 返回非空）→ filelist_run_game 全链 → 游戏帧 B6A。
+- 29 处窄字段噪声复核；GitHub push 通道。
