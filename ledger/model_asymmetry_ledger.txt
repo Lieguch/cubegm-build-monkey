@@ -1,4 +1,0 @@
-# 单侧未建模符号登记（模型 libc_model 无条目的单侧符号；每行必须带原因）
-# 格式：符号名<TAB>单侧<TAB>原因
-stderr	工厂	工厂 stdout/stderr 为 glibc 全局 FILE* 符号（RARCH_LOG/printf 族引用）；我方 -fno-pic+不同 glibc 版本经不同 GOT 形态引用，libc_model 未建模 FILE* 全局。行为差分 B2 已覆盖全部日志输出路径（227/227 一致），非假发散源。登记 2026-12-07（第57轮）
-stdout	工厂	同上（stderr 同族）。登记 2026-12-07（第57轮）
