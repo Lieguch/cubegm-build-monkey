@@ -1380,3 +1380,18 @@ progress(2) · xmp3_FDCT32(6) · _mxml_entity_cb · mxmlEntityGetValue · output
 ### 下一步待办
 - **sfc_init 入参对拍**：正常启动（M2 路径）vs 合成路径的 401720 调用参数 diff；或合成 fileinfo 用真实 core 对应 ID（SeletEmuCore 返回非空）→ filelist_run_game 全链 → 游戏帧 B6A。
 - 29 处窄字段噪声复核；GitHub push 通道。
+
+---
+
+## 2026-12-08（第七十轮·战略裁定：通用 ZIP 解压加载已根治——转通用主线下一步）
+### 用户质询与裁定
+- **问**：只解决 SFC 还是通用 ZIP 解压加载？
+- **答（铁证）**：**通用 ZIP 解压加载已根治**——ui_cn.zip 全链（ui.cfg/menu.raw/setting.raw/font.ttf）两侧正常解压，M6R PASS + B6A 像素级 1:1（dfdaf563==dfdaf563）即解压链正确的直接证明。
+- **root.dat/sfc 现象定性**：SPI_MODE=0（qemu 无 spi 硬件）+ BGM 进度触发器（qemu 解码墙钟不可达）= **双侧一致的观测环境天花板**，非解压代码缺陷、非复刻缺陷——继续挖掘属烧轮次。
+### 决策
+- **收束进游戏差分支线**（已到观测天花板，双侧一致结论已固化）。
+- **转通用主线下一步**：①29 处窄字段噪声复核（逐项定性/根修/登记）；②GitHub push 通道恢复（正式 CI 构建物）；③emu core 通用性（57-core）为后续真战场。
+### 下一步待办
+- 29 处窄字段噪声复核（本轮起）。
+- GitHub push 通道恢复 + 正式构建。
+- （备忘）进游戏支线的环境天花板结论已固化，不再投入。
