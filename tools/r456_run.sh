@@ -13,15 +13,15 @@ ls -la build/rkgame.rebuilt.elf
 sha256sum build/rkgame.rebuilt.elf | cut -c1-16
 sha256sum golden/factory.rkgame.bin | cut -c1-16
 
-# 2. qemu env（CI step 5/6 同款）
-sudo rm -rf /arm-root /arm-root-device
-PY=python3 sh tools/ci_qemu_env.sh /arm-root >> /tmp/r456_build.log 2>&1 || { echo "FATAL qemu env"; tail -10 /tmp/r456_build.log; exit 1; }
-sudo mkdir -p /arm-root-device
-sudo cp -a golden/device_rootfs_min/. /arm-root-device/
-sudo rm -f /arm-root-device/MANIFEST.sha256
-sudo mkdir -p /sdcard/cubegm/saves /sdcard/cubegm/states
-sudo chown -R "$USER" /sdcard
-echo "device sysroot files = $(sudo find /arm-root-device -type f | wc -l)"
+# 2. qemu env（CI step 5/6 同款；InstaBox 无 sudo ⇒ 用户可写路径）
+RT=/tmp/arm-root; RD=/tmp/arm-root-device
+rm -rf "$RT" "$RD"
+PY=python3 sh tools/ci_qemu_env.sh "$RT" >> /tmp/r456_build.log 2>&1 || { echo "FATAL qemu env"; tail -10 /tmp/r456_build.log; exit 1; }
+mkdir -p "$RD"
+cp -a golden/device_rootfs_min/. "$RD"/
+rm -f "$RD/MANIFEST.sha256"
+mkdir -p /tmp/cubegm/saves /tmp/cubegm/states
+echo "device sysroot files = $(find "$RD" -type f | wc -l)"
 
 # 3. 三桩（CI step 11 同款）
 QEMU_ARM=/arm-root /arm-root/bin/qemu-arm --version 2>/dev/null | head -1 || true
@@ -35,6 +35,8 @@ CGM_KEY2_SEED=1 CGM_KEY2_HOOK=1 \
 build/rkgame.rebuilt.elf golden/factory.rkgame.bin report/qemu \
   > /tmp/r456_diff_head.log 2>&1 || true
 #    上面这行是 workflow 的 P5 入口格式——实际驱动器：
+SYSROOT=$RD CGM_WORK=/tmp/cubegm CGM_TIMEOUT=30 \
+CGM_LIBKMS_STUB=1 CGM_DRM_STUB=1 CGM_ALSA_STUB=1 CGM_KEY2_SEED=1 CGM_KEY2_HOOK=1 \
 PY=python3 tools/diff_exec.py --factory golden/factory.rkgame.bin --ours build/rkgame.rebuilt.elf --out report/qemu --timeout 30 \
   > /tmp/r456_diff.log 2>&1 || echo "diff rc=$?"
 tail -30 /tmp/r456_diff.log
