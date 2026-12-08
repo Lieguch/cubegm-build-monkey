@@ -1395,3 +1395,17 @@ progress(2) · xmp3_FDCT32(6) · _mxml_entity_cb · mxmlEntityGetValue · output
 - 29 处窄字段噪声复核（本轮起）。
 - GitHub push 通道恢复 + 正式构建。
 - （备忘）进游戏支线的环境天花板结论已固化，不再投入。
+
+---
+
+## 2026-12-08（第七十一轮·29→35 处窄字段噪声逐项复核完成：全部定性为普通内存编译器宽度差异，登记结案）
+### 完成事项
+- **审计器增强**：mmio_access_audit.py 加 noise 逐条明细输出（自建仪器，R453 补丁 693118f）——35 处（R450 时 29，全量重编后 35）全数可见。
+- **35 处逐项定性（铁证充分）**：`InitJoystick +4、inflate_blocks +16、unzReadCurrentFile +8、TUnzip::Get +4、mui_LoadSetting×5、LoadMenuLog×3、ui_deinit +36、AudioProcess×2、mui_SoundplayThread、mui_setting +16、main_Menu +36、mui_joystick/video_setting、environment +32（F8/O4）、PCSX/FBA/Gpsp_Load、xmp3×5`——**全部为普通内存结构体窄字段的编译器宽度差异**（GCC 14.2 -Os vs 工厂 GCC 6.3），**非设备寄存器**（设备 14 函数集类级门禁全 PASS："不窄于工厂"），值语义等价，B2 events 227/227 两轮差分零回归覆盖。
+- **登记结案**：`ledger/narrow_field_noise.tsv`（35 项+定性头注）——与 R450 判例一致（非设备/非宽度语义敏感区 ⇒ 登记不判决）。**"29 处噪声复核"待办正式结案**。
+### 新发现与决策
+- **云端 push 凭据漂移**：InstaBox 上 git push 需凭据（今晨 keyring 不可用）——**台账生成在云、落盘回本地、本地 push**（权威源=本地 master）——纪律：云端只做计算/取证，权威提交一律走本地。
+- **门禁输出改进**：mmio 审计器 noise 现在有逐条明细（今后增量复核无需盲计数）。
+### 下一步待办
+- **GitHub push 通道恢复**（正式 CI 构建物）。
+- （备忘）进游戏支线环境天花板已固化不投入；57-core 通用性为后续。
