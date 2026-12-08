@@ -1409,3 +1409,15 @@ progress(2) · xmp3_FDCT32(6) · _mxml_entity_cb · mxmlEntityGetValue · output
 ### 下一步待办
 - **GitHub push 通道恢复**（正式 CI 构建物）。
 - （备忘）进游戏支线环境天花板已固化不投入；57-core 通用性为后续。
+
+---
+
+## 2026-12-08（第七十二轮·GitHub 通道网络故障定性+core 生态盘点：SD 现有 20 core，57-core 属 CubeGM 主线）
+### 完成事项
+- **GitHub push 通道定性**：代理（127.0.0.1:11337）对 github.com CONNECT 502 持续 + 直连 Connection aborted（被墙）——**网络层故障，非配置可修**；remote URL 中 token 为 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 占位符。**通道恢复条件**：本机代理上游恢复或可用出口。CNB 通道正常（df5efa8/77aa17a 已推）。
+- **core 生态盘点（通用加载真战场现状）**：SD_min 实际 **20 个 libemu_*.so**（cps2/extend/fbalpha2012/fbalpha/fba/gpsp/mame2000/md/mgba/nes/nestopia/pcsx/pgm/prosystem/sfc/snes9x2010/snes9x/stella/tgbdual/vbam），config.xml 声明 18；**复刻侧 rkgame 的 core 加载机制已验证**（M3 driver.so + libemu_nes/mgba 等经 dlopen 链路）。**57-core 全量属 CubeGM 主线**（core 内容工程），rkgame 侧"通用加载"机制层面已通。
+### 新发现与决策
+- **待办重排**：①GitHub 通道=等网络恢复（被动）；②57-core=CubeGM 主线任务；③rkgame 侧当前**无阻塞待办**——门禁全绿+像素级 1:1+噪声结案。**下轮方向**：RK3036G 实机验收准备（把 build/rkgame.rebuilt.elf 烧录实机跑真机差分）或 57-core 清单对齐（需用户确认优先级）。
+### 下一步待办
+- **待用户定向**：A）rkgame 实机验收（真机差分终极判据）；B）57-core 清单对齐（CubeGM 主线）；C）GitHub 通道恢复后触发正式 CI。
+- 29/35 处噪声已结案；环境天花板结论已固化。
