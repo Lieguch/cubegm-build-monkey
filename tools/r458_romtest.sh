@@ -76,11 +76,15 @@ PYEOF
   unsup=$(grep -ac "unsupport\." /sdcard/cubegm/debug.log 2>/dev/null || echo 0)
   openfail=$(grep -ac "open .*fail" /sdcard/cubegm/debug.log 2>/dev/null || echo 0)
   srmsav=$(ls /sdcard/cubegm/saves/"$DIR"/*.srm 2>/dev/null | wc -l)
+  # ★ 每 ROM 落盘 debug.log（否则被下一 ROM 覆盖，事后无法归因）
+  [ -f /sdcard/cubegm/debug.log ] && cp -f /sdcard/cubegm/debug.log "/tmp/r458_dbg_${TAG}_${name%.zip}.log" 2>/dev/null
   echo "$TAG|$name|$CORE|exit=$ex|debug=${dsize}B|use=$use|unsup=$unsup|openfail=$openfail|srm=$srmsav"
 }
 
 echo "=== 逐 ROM 跑（factory 与 rebuild 各一次）==="
-while IFS=$'\t' read -r ROM CORE; do
+# ★ dash 兼容：$'\t' 是 bash 特性；dash 里用 TAB 字面量
+TAB=$(printf '\t')
+while IFS="$TAB" read -r ROM CORE; do
   echo "---- ROM: $ROM  core: $CORE ----"
   run_side factory golden/factory.rkgame.bin "$ROM" "$CORE"
   run_side rebuild build/rkgame.rebuilt.elf "$ROM" "$CORE"
