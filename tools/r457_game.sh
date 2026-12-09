@@ -52,8 +52,14 @@ mkdir -p report/stublib report/drmstublib report/alsastublib
 CC_ARM="$(python3 -c 'import os,ziglang;print(os.path.join(os.path.dirname(ziglang.__file__),"zig"))' 2>/dev/null) cc"
 [ -n "$(command -v zig 2>/dev/null)" ] && CC_ARM="zig cc"
 CC_ARM="$CC_ARM" sh tools/build_libkms_stub.sh    report/stublib    >/dev/null 2>&1 || echo "[warn] kms 桩"
-CC_ARM="$CC_ARM" sh tools/build_libdrm_stub.sh    report/drmstublib >/dev/null 2>&1 || echo "[warn] drm 桩"
+if ! CC_ARM="$CC_ARM" sh tools/build_libdrm_stub.sh report/drmstublib >/tmp/r457_drm_stub.log 2>&1; then
+  echo "[warn] drm 桩构建 rc=$?；但旧桩若在则沿用（见下方桩清单）"
+  tail -5 /tmp/r457_drm_stub.log
+fi
+[ -f report/drmstublib/libdrm.so.2 ] || { echo "FATAL 无 drm 桩"; exit 1; }
 CC_ARM="$CC_ARM" sh tools/build_libasound_stub.sh report/alsastublib >/dev/null 2>&1 || echo "[warn] alsa 桩"
+# ★ /dev/dri 无需真实节点：guest shim(fake_mem.c DEV_PREFIX) 把 /dev/dri/* open 重定向到 /dev/zero。
+#   InstaBox 无 root 无法建 /dev/dri —— 这是环境事实，不是缺陷（r456 同配置已过）。
 mkdir -p /dev/dri 2>/dev/null || true
 for i in 0 1; do [ -e /dev/dri/card$i ] || : > /dev/dri/card$i 2>/dev/null || true; done
 [ -e /dev/mem ] || { : > /dev/mem 2>/dev/null && chmod 666 /dev/mem 2>/dev/null; } || true
