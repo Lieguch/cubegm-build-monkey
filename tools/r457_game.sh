@@ -12,14 +12,18 @@ echo "==== R457 start $(date -u +%FT%TZ) ===="
 echo "ours    sha256_16 = $(sha256sum build/rkgame.rebuilt.elf | cut -c1-16)  size=$(stat -c%s build/rkgame.rebuilt.elf)"
 echo "factory sha256_16 = $(sha256sum golden/factory.rkgame.bin | cut -c1-16)"
 
-# 2. ROM 布置（/sdcard/000/1941.zip = 原厂 SD 的 000 目录）
-mkdir -p /sdcard/000
-if [ -f build/_exp/1941.zip ]; then
-  cp -f build/_exp/1941.zip /sdcard/000/1941.zip
-  echo "ROM: build/_exp/1941.zip sha=$(sha256sum /sdcard/000/1941.zip | cut -c1-16) size=$(stat -c%s /sdcard/000/1941.zip)"
-else
-  echo "FATAL 缺 build/_exp/1941.zip"; exit 1
-fi
+# 2. ROM 布置（R457-fix3：参数化 ROM_FILE——1941.zip(neogeo,SD_min缺core) 或 92barcelona.zip(MD,SD_min有libemu_md)）
+ROM_FILE="${ROM_FILE:-1941.zip}"
+if [ ! -f "build/_exp/$ROM_FILE" ]; then echo "FATAL 缺 build/_exp/$ROM_FILE"; exit 1; fi
+mkdir -p "/sdcard/$(dirname "$(echo "$ROM_FILE" | sed 's|/.*||')")"
+case "$ROM_FILE" in
+  1941.zip)        ROM_DIR=000 ;;
+  92barcelona.zip) ROM_DIR=003 ;;
+  *)               ROM_DIR=000 ;;
+esac
+mkdir -p "/sdcard/$ROM_DIR"
+cp -f "build/_exp/$ROM_FILE" "/sdcard/$ROM_DIR/$ROM_FILE"
+echo "ROM: $ROM_FILE -> /sdcard/$ROM_DIR/ sha=$(sha256sum "/sdcard/$ROM_DIR/$ROM_FILE" | cut -c1-16) size=$(stat -c%s "/sdcard/$ROM_DIR/$ROM_FILE")"
 
 # 3. 最小环境 + 设备 sysroot（r456 同款）
 RT=/tmp/arm-root; RD=/tmp/arm-root-device
@@ -32,18 +36,20 @@ mkdir -p /sdcard/cubegm/saves/000 /sdcard/cubegm/states/000
 
 # 4. setting.xml patch：autorun 直达 1941 + logfile 绝对路径（t13 同款逻辑）
 python3 - << 'PYEOF'
-import re
+import re, os
+ROM_FILE=os.environ.get("ROM_FILE","1941.zip"); ROM_DIR=os.environ.get("ROM_DIR","000")
 p='/sdcard/cubegm/setting.xml'
 d=open(p,'rb').read().decode('utf-8','replace')
-d2=re.sub(r'<autorun[^>]*/>','<autorun file="/sdcard/000/1941.zip" driver="" />',d,count=1)
+target='<autorun file="/sdcard/%s/%s" driver="" />' % (ROM_DIR, ROM_FILE)
+d2=re.sub(r'<autorun[^>]*/>',target,d,count=1)
 if d2==d:
-    d2=d.replace('</savestatehotkey>','</savestatehotkey><autorun file="/sdcard/000/1941.zip" driver="" />',1)
+    d2=d.replace('</savestatehotkey>','</savestatehotkey>'+target,1)
 if '<logfile>' in d2:
     d2=re.sub(r'<logfile>[^<]*</logfile>','<logfile>/sdcard/cubegm/debug.log</logfile>',d2,count=1)
 else:
     d2=d2.replace('<config','<logfile>/sdcard/cubegm/debug.log</logfile><config',1)
 open(p,'wb').write(d2.encode('utf-8'))
-print('AUTORUN_SET_OK', '/sdcard/000/1941.zip' in d2, '<logfile>/sdcard/cubegm/debug.log</logfile>' in d2)
+print('AUTORUN_SET_OK', target in d2, '<logfile>/sdcard/cubegm/debug.log</logfile>' in d2)
 PYEOF
 grep -o 'autorun file="[^"]*"' /sdcard/cubegm/setting.xml | head -1
 
@@ -69,6 +75,7 @@ CC="$CC_ARM" CGM_ABI_PROBE_BUILD=1 sh tools/build_guest_shim.sh /tmp/r457_shim.s
   && echo "shim OK $(wc -c < /tmp/r457_shim.so) B" || { echo "FATAL shim"; exit 1; }
 
 # 7. 三侧跑批（autorun 模式：无按键注入、无 key2 seed——run_game 不走菜单路径）
+export ROM_FILE ROM_DIR
 run_one() {
   TAG=$1; SRC=$2; TIMEOUT=${3:-90}
   echo "---- $TAG sha=$(sha256sum $SRC | cut -c1-16) timeout=${TIMEOUT}s ----"
@@ -95,8 +102,8 @@ run_one control golden/factory.rkgame.bin 90
 for TAG in factory rebuild control; do
   echo "==== [$TAG] stdout 关键行 ===="
   grep -aE 'use .* to run|unsupport|run_game|autorun|RomName|FBA_|CPS|open .*fail|Exit fba' /tmp/r457_stdout_$TAG.txt 2>/dev/null | head -12
-  echo "==== [$TAG] debug.log 关键行 ===="
-  grep -aE 'use .* to run|unsupport|run_game|autorun|RomName|FBA_|open .*fail|SRAM|audio|sound|PlaySound|sfc' /tmp/r457_debug_$TAG.log 2>/dev/null | head -15
+  echo "==== [$TAG] debug.log 全文 ===="
+  cat /tmp/r457_debug_$TAG.log 2>/dev/null | head -30
   echo "==== [$TAG] stderr 关键行（drmstub/audio/sfc）===="
   grep -aE 'abiprobe|frame#|snd_pcm|alsa|drmstub.*fail|sfc cmd|ROM Size' /tmp/r457_stderr_$TAG.txt 2>/dev/null | head -10
   echo "==== [$TAG] 事件统计 ===="
