@@ -60,8 +60,8 @@ fi
 CC_ARM="$CC_ARM" sh tools/build_libasound_stub.sh report/alsastublib >/dev/null 2>&1 || echo "[warn] alsa 桩"
 # ★ /dev/dri 无需真实节点：guest shim(fake_mem.c DEV_PREFIX) 把 /dev/dri/* open 重定向到 /dev/zero。
 #   InstaBox 无 root 无法建 /dev/dri —— 这是环境事实，不是缺陷（r456 同配置已过）。
-mkdir -p /dev/dri 2>/dev/null || true
-for i in 0 1; do [ -e /dev/dri/card$i ] || : > /dev/dri/card$i 2>/dev/null || true; done
+#   （R457-fix2：删掉 `: > /dev/dri/card0` 造节点动作——bash 重定向失败先于 `|| true` 生效，
+#    在 `set -u` 非交互 shell 下直接终止脚本；t13 的造节点行是 CNB 工作区有 root 才成立的。）
 [ -e /dev/mem ] || { : > /dev/mem 2>/dev/null && chmod 666 /dev/mem 2>/dev/null; } || true
 
 # 6. guest shim（R221 ABI 探针版，与 ci_qemu_behav 同款）
