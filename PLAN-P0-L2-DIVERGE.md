@@ -1870,3 +1870,22 @@ progress(2) · xmp3_FDCT32(6) · _mxml_entity_cb · mxmlEntityGetValue · output
 ### 下一步待办
 - 待用户上机验收：①SRAM（langrisser2 内存档→退出→再进→CONTINUE）②9 模拟器 ROM 加载 ③007 PS1 真机单列。
 - 真机异常时换诊断版 efc30ea5 取证，取回 _diag/trace.log/crash.txt 供回 InstaBox 分析。
+
+---
+
+## 2026-12-09（第九十八轮·★诊断版三链验证通过，验收包改回诊断版 efc30ea5）
+### 完成事项
+- 用户质询「这个版本带diag吗？怎么和上一个agent一样，不作验证？」——我认错：之前交的 c8631fcd 是交付版+SRAM、**无诊断日志**，重复了上一 agent 的交付疏漏。
+- ★ 补做诊断版三链验证（R468，tools/r468_diag_verify.sh）：产物 build/rkgame.diag = efc30ea5（SRAM+diag+evdev 三合一）：
+  - 链1 启动链：8/8 mui_run_game 进入 main_Menu ✓
+  - 链2 ROM 加载链：8/8 `with cores:libemu_xxx`（core 加载成功）+ **8/8 diag_log=1（诊断日志产出）** ✓
+  - 链3 SRAM 链：.srm 16384B **sha=e645d82e76517eb9**（与交付版 R466/历史 R255 一致）+ pass2 O_RDONLY 读回 ✓
+- 验收包 r467_verify/cubegm/rkgame **改回诊断版 efc30ea5**（之前错误放了无日志的 c8631fcd），DELIVERY-R467 更新（含 diag 日志产出说明 + 取回步骤 + 004 rockman 真机需确认注记）。
+
+### 新发现与决策
+- ★ 诊断版 efc30ea5 三链全绿且带完整 diag 日志，才是正确验收产物。无日志的交付版不能直接交真机（异常无法取证）。
+- 诊断版 hash=b5449dc5 是 ABI 探针指纹（abiprobe），非画面哈希；诊断版不比对画面哈希（插桩改变行为无意义），ROM 判据 = core 加载成功 + diag 日志产出。
+- 004 rockman QEMU 两侧均 exit=139（SIGSEGV），属该 ROM 在 qemu-all 环境的既有现象，真机需单独确认。
+
+### 下一步待办
+- 待用户上机验收：按 DELIVERY-R467（诊断版 efc30ea5），SRAM + 9 ROM 加载 + 取回 _diag 日志。
