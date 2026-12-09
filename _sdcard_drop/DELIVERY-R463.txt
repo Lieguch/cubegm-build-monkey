@@ -1,0 +1,56 @@
+CubeGM rkgame 1:1 重建 —— R463 实机验收交付（SRAM 电池存档端到端验证产物）
+生成时间 : 2026-12-09
+构建来源 : InstaBox 云开发（CGM_UPGRADE=sram，zig 编）
+产物 sha256 : c8631fcd18a02508ee7f07ca00be2844e71334fafa43b1d7b5bdfca94b315d6c
+产物大小   : 5,470,868 B
+
+────────────────────────────────────────────────────────────────
+这个包是什么
+────────────────────────────────────────────────────────────────
+复刻侧**补充原厂 rkgame 缺失的 SRAM 电池存档功能**的产物。
+原厂 rkgame 零 memory 调用（铁证：grep retro_get_memory_* 无命中），
+SRAM 持久化是「本该有但原厂没实现」的 libretro 前端义务。
+本产物 = 1:1 主链 + src/upgrade/sram_persist.c（CGM_ENABLE_SRAM 宏控制）。
+
+────────────────────────────────────────────────────────────────
+QEMU 端到端验证证据（InstaBox，R462，TWOPASS 复现历史终极判据）
+────────────────────────────────────────────────────────────────
+测试对象 : langrisser2.bin（梦幻模拟战2，MD）+ libemu_md.so
+判据来源 : R333/第26-27轮历史验收判据（进→内存档→退出→再进→CONTINUE/存档在）
+
+  [PASS] 第一遍跑游戏存活        exit=124（60s 超时仍在跑）
+  [PASS] .srm 落盘               langrisser2.srm 16384 B
+                                  sha256=e645d82e76517eb9（与 R255 历史逐字节一致）
+  [PASS] 写链                    openat .srm O_WRONLY|O_CREAT ×5 + [sram] flush (16384 B)
+  [PASS] 第二遍读回              openat .srm O_RDONLY=9 + [sram] load SAVE_RAM <- (16384 B)
+                                  + SRAM load hook(channels=1,size0=16384)
+  [PASS] 无 SIGSEGV              uncaught target signal / Program received = 0
+  [PASS] exit                    两遍都 124（无崩溃退出）
+
+────────────────────────────────────────────────────────────────
+实机验收步骤（用户上机，物理动作）
+────────────────────────────────────────────────────────────────
+【第 0 步】备份原厂 rkgame ★★ 不可跳过 ★★
+  SD 卡 cubegm/ 里：复制 rkgame → 改名 rkgame.factory.orig → 再复制到电脑双保险。
+  ⚠ 这步没做而设备起不来，就要重新找原厂固件。
+
+【第 1 步】部署
+  ① 把本包 cubegm/rkgame 覆盖到 SD 卡 cubegm/rkgame
+  ② 把本包 cubegm/controller_db.txt 拷到 SD 卡 cubegm/controller_db.txt（手柄全量库，必须一起放）
+
+【第 2 步】验收 SRAM（历史终极判据）
+  ① 进 MD 游戏（梦幻模拟战2 / langrisser2）
+  ② 游戏内存档（游戏内存档操作）
+  ③ 退出游戏（不崩）
+  ④ 再进该游戏 → 看主菜单 CONTINUE / 存档槽是否有内容
+  ⑤ 判据：CONTINUE/存档在 = SRAM 实机验收通过
+
+【第 3 步】取回日志（可选，供根因分析）
+  若设备有诊断仪（cubegm/_diag/），把 trace.log / crash.txt 拷回
+  _sdcard_drop/真机验收日志/<轮号>/ 供分析。
+
+────────────────────────────────────────────────────────────────
+文件清单
+────────────────────────────────────────────────────────────────
+_sdcard_drop/latest_sram/cubegm/rkgame              5,470,868 B  c8631fcd18a02508…
+_sdcard_drop/latest_sram/cubegm/controller_db.txt      70,652 B  （手柄全量库 426 条）
