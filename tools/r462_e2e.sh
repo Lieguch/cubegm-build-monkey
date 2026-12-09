@@ -30,6 +30,11 @@ RD=/tmp/arm-root-device
 rm -rf "$RD"; mkdir -p "$RD"
 cp -a golden/device_rootfs_min/. "$RD"/; rm -f "$RD/MANIFEST.sha256"
 mkdir -p report/stublib report/drmstublib report/alsastublib
+# ★ shim/桩 必须用 zig（-target 钉 glibc 2.29；arm-gcc 会链到宿主 GLIBC_2.34 ⇒ 设备加载失败）。
+#   主链产物（rkgame.sram.elf）用 arm-gcc（probe 探测）。zig 完整路径会 CacheCheckFailed ⇒ 用 PATH 里的。
+ZIG_SHIM="$(python3 -c 'import os,ziglang;print(os.path.join(os.path.dirname(ziglang.__file__),"zig"))' 2>/dev/null)"
+[ -n "$(command -v zig 2>/dev/null)" ] && ZIG_SHIM="zig"
+echo "shim 编译器 = $ZIG_SHIM"
 CC_ARM="$ZIG_SHIM cc"
 [ "$ZIG_SHIM" = "zig" ] && CC_ARM="zig cc"
 CC_ARM="$CC_ARM" sh tools/build_libkms_stub.sh    report/stublib    >/dev/null 2>&1 || true
@@ -38,11 +43,6 @@ CC_ARM="$CC_ARM" sh tools/build_libasound_stub.sh report/alsastublib >/dev/null 
 CC="$CC_ARM" CGM_ABI_PROBE_BUILD=1 sh tools/build_guest_shim.sh /tmp/r462_shim.so >/dev/null 2>&1 || { echo "FATAL shim"; tail -8 /tmp/r462_build.log; exit 1; }
 LIBP="/sdcard/rk/report/alsastublib:/sdcard/rk/report/drmstublib:/sdcard/rk/report/stublib:$RD/usr/lib:$RD/lib"
 INPUT_HEX="$(grep -oE 'INPUT_HEX=([0-9a-f]{8,})' tools/cnb_t13_autorun.sh | head -1 | sed 's/INPUT_HEX=//')"
-# ★ shim/桩 必须用 zig（-target 钉 glibc 2.29；arm-gcc 会链到宿主 GLIBC_2.34 ⇒ 设备加载失败）。
-#   主链产物（rkgame.sram.elf）用 arm-gcc（probe 探测）。zig 完整路径会 CacheCheckFailed ⇒ 用 PATH 里的。
-ZIG_SHIM="$(python3 -c 'import os,ziglang;print(os.path.join(os.path.dirname(ziglang.__file__),"zig"))' 2>/dev/null)"
-[ -n "$(command -v zig 2>/dev/null)" ] && ZIG_SHIM="zig"
-echo "shim 编译器 = $ZIG_SHIM"
 
 setup_env() {
   cp -a golden/sdcard_min/. /sdcard/cubegm/ 2>/dev/null
