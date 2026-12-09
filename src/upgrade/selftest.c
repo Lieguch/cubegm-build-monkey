@@ -8,7 +8,20 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <stdarg.h>
 #include <dlfcn.h>
+
+/* ★ R461：selftest 独立编译时 sram_persist.c 引用原厂 RARCH_LOG（cgm_upgrade.h 仅声明）。
+ *   主链里 RARCH_LOG 由原厂符号提供；独立 selftest 无该符号 ⇒ 给一个 printf 转发的 stub，
+ *   使 SRAM 诊断日志可见（[sram] flush/load/round-trip 行）。仅本验证工具用，不碰主链。 */
+void RARCH_LOG(char *param_1, ...)
+{
+    va_list ap;
+    va_start(ap, param_1);
+    vfprintf(stdout, param_1, ap);
+    va_end(ap);
+    fflush(stdout);
+}
 
 typedef int (*cb_env_t)(unsigned, void *);
 typedef void (*cb_set_env_t)(cb_env_t);
