@@ -1,16 +1,29 @@
-CubeGM rkgame 1:1 重建 —— R463 实机验收交付（SRAM 电池存档端到端验证产物）
-生成时间 : 2026-12-09
-构建来源 : InstaBox 云开发（CGM_UPGRADE=sram，zig 编）
-产物 sha256 : c8631fcd18a02508ee7f07ca00be2844e71334fafa43b1d7b5bdfca94b315d6c
-产物大小   : 5,470,868 B
+CubeGM rkgame 1:1 重建 —— R463 实机验收交付（SRAM 电池存档 + 诊断日志，二合一）
+生成时间 : 2026-12-09（R464 更新：产物换为带日志的诊断版）
+构建来源 : InstaBox 云开发（build_diag.sh，CGM_UPGRADE=both，zig 编）
+产物 sha256 : efc30ea506ed4b50030417bce2d7851a2e31809dccc800ba1935ce873c4b28f7
+产物大小   : 5,525,736 B
 
 ────────────────────────────────────────────────────────────────
-这个包是什么
+这个包是什么（★ R464 更新：带日志产出的诊断版）
 ────────────────────────────────────────────────────────────────
-复刻侧**补充原厂 rkgame 缺失的 SRAM 电池存档功能**的产物。
+复刻侧**补充原厂 rkgame 缺失的 SRAM 电池存档功能** + **设备端诊断日志**的三合一产物：
+  ① 1:1 主链（原厂启动链/运行链）
+  ② src/upgrade/sram_persist.c（CGM_ENABLE_SRAM，SRAM 电池存档）
+  ③ src/diag/（诊断仪：trace.log/crash.txt/KS 行，65 个 -Wl,-wrap + 函数插桩）
 原厂 rkgame 零 memory 调用（铁证：grep retro_get_memory_* 无命中），
 SRAM 持久化是「本该有但原厂没实现」的 libretro 前端义务。
-本产物 = 1:1 主链 + src/upgrade/sram_persist.c（CGM_ENABLE_SRAM 宏控制）。
+★ 为什么用诊断版：实机验收必须能取回日志，否则无法回 InstaBox 继续调试。
+
+────────────────────────────────────────────────────────────────
+日志产出（★ 实机验收后必须取回，供根因分析）
+────────────────────────────────────────────────────────────────
+产出路径 : /sdcard/cubegm/_diag/
+  · trace.log        主日志（64KB 用户态缓冲 + 56KB 批量落盘，R332 写风暴根治）
+  · crash.txt        崩溃现场（signal/call chain/last events）★ 看 signal 区分：
+                     signal=11 SIGSEGV=崩溃；signal=15 SIGTERM=timeout 正常杀（健康）
+  · env.txt/proc.txt/maps.start.txt/frames.snap.bin/frames.bin/cfg.ini
+★ 写风暴已验证（R465）：6 分钟产出 8.8MB/186933 行，控制字符=0（无写坏），尾部完整。
 
 ────────────────────────────────────────────────────────────────
 QEMU 端到端验证证据（InstaBox，R462，TWOPASS 复现历史终极判据）
@@ -26,6 +39,7 @@ QEMU 端到端验证证据（InstaBox，R462，TWOPASS 复现历史终极判据�
                                   + SRAM load hook(channels=1,size0=16384)
   [PASS] 无 SIGSEGV              uncaught target signal / Program received = 0
   [PASS] exit                    两遍都 124（无崩溃退出）
+  [PASS] 写风暴（R465，诊断版）  6 分钟 8.8MB trace.log 无写坏 + SIGTERM 非崩溃
 
 ────────────────────────────────────────────────────────────────
 实机验收步骤（用户上机，物理动作）
@@ -37,6 +51,7 @@ QEMU 端到端验证证据（InstaBox，R462，TWOPASS 复现历史终极判据�
 【第 1 步】部署
   ① 把本包 cubegm/rkgame 覆盖到 SD 卡 cubegm/rkgame
   ② 把本包 cubegm/controller_db.txt 拷到 SD 卡 cubegm/controller_db.txt（手柄全量库，必须一起放）
+  ③ 若 SD 卡已有 cubegm/_diag/ 旧目录（root 残留），先删掉或清空（避免旧日志污染）
 
 【第 2 步】验收 SRAM（历史终极判据）
   ① 进 MD 游戏（梦幻模拟战2 / langrisser2）
@@ -45,12 +60,13 @@ QEMU 端到端验证证据（InstaBox，R462，TWOPASS 复现历史终极判据�
   ④ 再进该游戏 → 看主菜单 CONTINUE / 存档槽是否有内容
   ⑤ 判据：CONTINUE/存档在 = SRAM 实机验收通过
 
-【第 3 步】取回日志（可选，供根因分析）
-  若设备有诊断仪（cubegm/_diag/），把 trace.log / crash.txt 拷回
-  _sdcard_drop/真机验收日志/<轮号>/ 供分析。
+【第 3 步】★ 取回日志（必须，供回 InstaBox 根因分析）★
+  把设备上 /sdcard/cubegm/_diag/ 整个目录拷回电脑：
+    _sdcard_drop/真机验收日志/<轮号>/
+  重点：trace.log（主日志）+ crash.txt（看 signal 区分崩溃/正常）
 
 ────────────────────────────────────────────────────────────────
 文件清单
 ────────────────────────────────────────────────────────────────
-_sdcard_drop/latest_sram/cubegm/rkgame              5,470,868 B  c8631fcd18a02508…
+_sdcard_drop/latest_sram/cubegm/rkgame              5,525,736 B  efc30ea506ed4b50…（诊断版：SRAM+日志）
 _sdcard_drop/latest_sram/cubegm/controller_db.txt      70,652 B  （手柄全量库 426 条）
