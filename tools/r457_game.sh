@@ -15,7 +15,6 @@ echo "factory sha256_16 = $(sha256sum golden/factory.rkgame.bin | cut -c1-16)"
 # 2. ROM 布置（R457-fix3：参数化 ROM_FILE——1941.zip(neogeo,SD_min缺core) 或 92barcelona.zip(MD,SD_min有libemu_md)）
 ROM_FILE="${ROM_FILE:-1941.zip}"
 if [ ! -f "build/_exp/$ROM_FILE" ]; then echo "FATAL 缺 build/_exp/$ROM_FILE"; exit 1; fi
-mkdir -p "/sdcard/$(dirname "$(echo "$ROM_FILE" | sed 's|/.*||')")"
 case "$ROM_FILE" in
   1941.zip)        ROM_DIR=000 ;;
   92barcelona.zip) ROM_DIR=003 ;;
