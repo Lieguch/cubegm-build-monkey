@@ -14,8 +14,13 @@ ROM_DIR=003; ROM_FILE=langrisser2.bin; ROMSRC=build/_exp/langrisser2.bin
 echo "=== ① 重编产物（CGM_UPGRADE=sram）==="
 rm -f build/rkgame.sram.elf
 . tools/cgm_cc_probe.sh >/dev/null 2>&1 || true
-CC="${CC:-arm-linux-gnueabihf-gcc}"
-echo "编译器 = $CC"
+# ★ R462-fix4：主链产物也用 zig（R460 同款 e1722c27 跑通 exit=124；arm-gcc 编的主链在 drmstub dumb_fill 崩 si_addr=0x40000ff8 栈地址 ⇒ 疑 arm-gcc 代码生成/栈布局问题）。
+#   zig 完整路径会 CacheCheckFailed ⇒ 用 PATH 里的 zig（R460 验证可用）。
+ZIG_MAIN="$(python3 -c 'import os,ziglang;print(os.path.join(os.path.dirname(ziglang.__file__),"zig"))' 2>/dev/null)"
+[ -n "$(command -v zig 2>/dev/null)" ] && ZIG_MAIN="zig"
+CC="$ZIG_MAIN cc"
+[ "$ZIG_MAIN" = "zig" ] && CC="zig cc"
+echo "主链编译器 = $CC"
 # 全量重编（清 obj 确保最新源码）；link_audit 编 obj（含 sram_persist.o），link_full 链接
 rm -rf build/obj
 CGM_UPGRADE=sram WINROOT="/sdcard/rk" CC="$CC" PY=python3 sh tools/link_audit.sh report/link_audit_sram.txt > /tmp/r462_build.log 2>&1 \
