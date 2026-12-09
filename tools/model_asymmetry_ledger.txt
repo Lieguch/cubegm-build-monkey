@@ -7,3 +7,4 @@ _Jv_RegisterClasses	GCC crt 标准弱引用桩(libgcj 类注册遗留),无实现
 __gmon_start__	GCC crt 标准弱引用桩(profiling 入口,无 -pg 时为空),工厂亦仅弱引用;非行为差异。 登记 2026-12-07 第57轮
 __aeabi_unwind_cpp_pr0	ARM EABI C++ 异常展开标准助手(libsupc++/libgcc 弱符号,XUnzip C++ 引入);无异常抛出路径时永不被调用,非行为差异。 登记 2026-12-07 第58轮
 __aeabi_unwind_cpp_pr1	同上(pr1 变体)。 登记 2026-12-07 第58轮
+closedir	getenv opendir readdir strtok_r time 族：复刻侧补充功能 evdev_gamepad.c（/dev/input evdev 手柄枚举）与 sram_persist.c（time 节流）引入；原厂 rkgame 无 evdev/SRAM 持久化功能故无这些符号。属"复刻侧补充原厂缺失功能"的有意单侧（用户 2026-12-09 澄清：SRAM/evdev 是补充原厂未完成功能），非行为差异；行为差分 B2 已覆盖全部日志路径。 登记 2026-12-09 第92轮
