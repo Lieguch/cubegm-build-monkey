@@ -1850,3 +1850,23 @@ progress(2) · xmp3_FDCT32(6) · _mxml_entity_cb · mxmlEntityGetValue · output
 ### 下一步待办
 - 007 PS1 缺口：需补齐 pcsx BIOS + 磁盘空间 + 007.dat，或作为真机验收项单列。
 - 三链验证主体已通过，产物 c8631fcd 可提交用户验收（007 需注明缺口）。
+
+---
+
+## 2026-12-09（第九十七轮·★★★三链验证通过，提交真机验收包 R467）
+### 完成事项
+- 用户定向：直接按 c8631fcd + 三链验证报告提交真机验收。
+- 制作唯一验收包 `_sdcard_drop/r467_verify/`：
+  - cubegm/rkgame = c8631fcd18a02508（交付版+SRAM，无诊断仪，5470868B）
+  - cubegm/controller_db.txt（手柄全量库 426 条）
+  - SHA256SUMS.txt（校验和）
+  - DELIVERY-R467.txt（三链验证证据 + 验收步骤 + 007 缺口声明）
+- 产物性质确认：c8631fcd = link_full 交付版 + CGM_ENABLE_SRAM，含 cgm_sram、无 cgm_diag/wrap（真机干净运行，无诊断开销）。
+
+### 新发现与决策
+- ★ 验收包用 c8631fcd（交付+SRAM，无诊断仪）：三链验证通过版本；诊断版 efc30ea5 保留备用（真机异常时换诊断版取证）。
+- ★ 007 PS1 缺口在 DELIVERY 里明确声明（环境限制，真机单列验收）。
+
+### 下一步待办
+- 待用户上机验收：①SRAM（langrisser2 内存档→退出→再进→CONTINUE）②9 模拟器 ROM 加载 ③007 PS1 真机单列。
+- 真机异常时换诊断版 efc30ea5 取证，取回 _diag/trace.log/crash.txt 供回 InstaBox 分析。
