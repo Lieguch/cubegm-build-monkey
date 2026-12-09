@@ -94,6 +94,7 @@ LIBP="/sdcard/rk/report/alsastublib:/sdcard/rk/report/drmstublib:/sdcard/rk/repo
     -E HOME=/tmp -E TMPDIR=/tmp -E LC_ALL=C -E LANG=C \
     -E CGM_INPUT_HEX="$INPUT_HEX" -E CGM_INPUT_FILL="$INPUT_FILL" \
     -E CGM_KEY2_SEED=1 -E CGM_KEY2_HOOK=1 -E CGM_KEY2_PROBE=1 \
+    -E CGM_ABI_PROBE=1 \
     -E CGM_USB_VID=20bc -E CGM_USB_PID=5500 -E CGM_USB_VER=0111 \
     /sdcard/cubegm/rkgame > /tmp/r459_stdout.txt 2> /tmp/r459_stderr.txt )
 echo "exit=$?"
