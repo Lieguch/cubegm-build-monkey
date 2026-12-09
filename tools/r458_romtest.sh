@@ -29,13 +29,13 @@ mkdir -p /sdcard/cubegm/saves /sdcard/cubegm/states
 # ---- ROM 清单（ROM_DIR=core 来自官方 filelist）----
 MAN=build/_exp/romtest/MANIFEST.tsv
 [ -f "$MAN" ] || { echo "FATAL 缺 $MAN"; exit 1; }
-ROMLIST=$(python3 - "$MAN" << 'PYEOF'
+ROMLIST_FILE=/tmp/r458_romlist.txt
+python3 - "$MAN" > "$ROMLIST_FILE" << 'PYEOF'
 import sys
 rows=[l.rstrip('\n').split('\t') for l in open(sys.argv[1],encoding='utf-8') if l.strip()]
 for r in rows:
     print(r[0]+'\t'+r[1])
 PYEOF
-)
 
 run_side() {
   TAG=$1; SRC=$2; ROM=$3; CORE=$4; DIR=${ROM%%/*}
@@ -84,6 +84,6 @@ while IFS=$'\t' read -r ROM CORE; do
   echo "---- ROM: $ROM  core: $CORE ----"
   run_side factory golden/factory.rkgame.bin "$ROM" "$CORE"
   run_side rebuild build/rkgame.rebuilt.elf "$ROM" "$CORE"
-done < <(printf '%s\n' "$ROMLIST")
+done < "$ROMLIST_FILE"
 
 echo "==== R458 end $(date -u +%FT%TZ) ===="
