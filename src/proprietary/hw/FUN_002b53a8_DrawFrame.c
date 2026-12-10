@@ -7,6 +7,9 @@
 #include "ghidra_compat.h"
 #include "globals.h"
 #include "proto.h"
+#ifdef CGM_DIAG_TRACE_INPUT
+extern void cgm_probe_io(int tag, unsigned a, unsigned b);  /* R509：游戏加载链路铁证探针 */
+#endif
 
 void DrawFrame(gh_u2 *param_1,int param_2,int param_3,int param_4)
 
@@ -31,12 +34,21 @@ void DrawFrame(gh_u2 *param_1,int param_2,int param_3,int param_4)
   gh_u2 *puVar9;
   
   if (param_1 == (gh_u2 *)0x0) {
+#ifdef CGM_DIAG_TRACE_INPUT
+    { static int g0; if (g0++ < 16) cgm_probe_io('g', 0, (unsigned)FrameSkip); }  /* R509: video_refresh 被调但 data=NULL */
+#endif
     return;
   }
   if (FrameSkip != 0) {
+#ifdef CGM_DIAG_TRACE_INPUT
+    { static int g1; if (g1++ < 16) cgm_probe_io('G', (unsigned)param_1, (unsigned)FrameSkip); }  /* R509: video_refresh 被调但 FrameSkip!=0 截断 */
+#endif
     return;
   }
   DispFrameCount = DispFrameCount + 1;
+#ifdef CGM_DIAG_TRACE_INPUT
+  { static int g2; if (g2++ < 8) cgm_probe_io('e', (unsigned)param_1, (unsigned)DispFrameCount); }  /* R509: 正常出帧路径 */
+#endif
   iVar5 = param_3;
   iVar6 = param_2;
   puVar2 = param_1;

@@ -7,6 +7,9 @@
 #include "ghidra_compat.h"
 #include "globals.h"
 #include "proto.h"
+#ifdef CGM_DIAG_TRACE_INPUT
+extern void cgm_probe_io(int tag, unsigned a, unsigned b);  /* R509：游戏加载链路铁证探针 */
+#endif
 
 gh_u4 FBA_Load(char *param_1, ...)   /* R284：变参原型（工厂调用点 1/2 参并存）；.text 与非变参一致 */
 
@@ -88,6 +91,11 @@ gh_u4 FBA_Load(char *param_1, ...)   /* R284：变参原型（工厂调用点 1/
         progress_stepcount = 0;
         pcVar3 = (gh_code *)dlsym(handle_emurun,"retro_load_game");
         if ((pcVar3 != (gh_code *)0x0) && (iVar1 = (*pcVar3)(game), iVar1 != 0)) {
+#ifdef CGM_DIAG_TRACE_INPUT
+          /* R509：core 侧段，retro_load_game 返回非0=成功 且随后进 Load_Proc2。
+           *   a=load_game返回值(非0)  b=retro_is_support返回值(>=0) */
+          cgm_probe_io('L', (unsigned)iVar1, (unsigned)game_blob._8_4_);
+#endif
           RARCH_LOG("use %s to run %s\n",acStack_128,fileName);
           Load_Proc2();
           rotation = 0;
@@ -104,6 +112,11 @@ gh_u4 FBA_Load(char *param_1, ...)   /* R284：变参原型（工厂调用点 1/
         }
         run_process("retro_unload_game",0);
         run_process("retro_deinit",0);
+#ifdef CGM_DIAG_TRACE_INPUT
+        /* R509：retro_load_game 返回 0/false（失败）——35轮无画面最可疑分支。
+         *   a=load_game返回值(0)  b=game_blob._8_4_(data size) */
+        cgm_probe_io('l', (unsigned)iVar1, (unsigned)game_blob._8_4_);
+#endif
       }
       RARCH_LOG("%s unsupport.\n",acStack_128);
       dlclose(handle_emurun);

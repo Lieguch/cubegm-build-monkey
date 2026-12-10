@@ -7,6 +7,9 @@
 #include "ghidra_compat.h"
 #include "globals.h"
 #include "proto.h"
+#ifdef CGM_DIAG_TRACE_INPUT
+extern void cgm_probe_io(int tag, unsigned a, unsigned b);  /* R509：游戏加载链路铁证探针 */
+#endif
 
 gh_u4 Core_Load(char *param_1,char *param_2)
 
@@ -82,6 +85,10 @@ gh_u4 Core_Load(char *param_1,char *param_2)
   else {
     iVar1 = (*pcVar2)(game);
     RARCH_LOG("retcode:%d\n",iVar1);
+#ifdef CGM_DIAG_TRACE_INPUT
+    /* R509：Core_Load（MD/其他目录）retro_load_game 返回值。a=retcode b=ZIP_BUF_SIZE */
+    cgm_probe_io('C', (unsigned)iVar1, (unsigned)ZIP_BUF_SIZE);
+#endif
     if (iVar1 == 0) {
       run_process("retro_unload_game",0);
       run_process("retro_deinit",0);
