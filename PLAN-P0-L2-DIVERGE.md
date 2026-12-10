@@ -1956,3 +1956,26 @@ progress(2) · xmp3_FDCT32(6) · _mxml_entity_cb · mxmlEntityGetValue · output
 ### 下一步待办
 - 验收包切回 c8631fcd + DELIVERY 更新（注明：诊断版仅临时取证用）。
 - 待用户复测（交付版）：街机 dat 模式（s1945p/sengoku3）+ MD SRAM 回归。
+
+---
+
+## 2026-12-10（第一百零二轮·35轮「调试修复」完整闭环：dat路径复刻忠实+慢=固有性能）
+### 完成事项
+- 35轮日志全量分析闭环（符号表定位，tools/elf_sym_loc.py）：
+  - ZIPOPEN caller=0x5b864c → **mui_DisplayThumbnail+0x168**；ZIPNAME caller=0x613114 → **TUnzip::Find+0x40**；33轮SIGSEGV pc=0x5c5c00 → **blockadaptive(zlib inflate)**，[00]=PauseMenu。
+  - 真机ZIPOPEN全景：000.dat/002.dat均由UI层打开（DisplayThumbnail+文件列表），**真机ARCADE=dat列表模式**（与用户"dat一直正常"一致）。
+  - 38344次扫sengoku3_001=「缩略图线程对每个ROM跑2次全CD扫(_001失败+_000成功)」而非死循环；与历史R365/R366定案吻合（真机9655ms扫完3906条即停）。
+- 历史定案复核（git log）：R326(11-06缩略图防崩+menu.raw悬挂读判空)、R339/R305(12-01 zip ROM重启根修)；**33轮产物dcb905ea(Dec 3)已含两修复**，33轮SIGSEGV为另一路径(inflate)，35轮未复现。
+- R503决定性实验（tools/r503_dat_direct.sh，factory vs rebuild，原厂真实000.dat，-strace）：**两侧打开000.dat 287 vs 288 次（IO量一致）、mui_run_game各94次 ⇒ dat直路径复刻侧1:1忠实**。
+- R502实验（1941单包）：factory 111帧 vs rebuild 112帧 SaveDefaultState循环（等价）。
+- 上传工具链升级：本机instabox CLI 0.8.565（push流式5GiB）替代ibx.sh put(10MiB)；已知路径坑：Git Bash MSYS会转换远端路径⇒MSYS_NO_PATHCONV=1；/data 98%满⇒文件推/（tmpfs /tmp 放日志）。
+
+### 新发现与决策
+- ★ 35轮「街机异常」闭合：**非复刻缺陷、非dat残缺、非死循环**。= 缩略图线程在229MB vfat慢SD上对每ROM做2次全CD单字节扫描的**固有性能**（原厂同款，R367定性"真机同款非缺陷"）；诊断版(efc30ea5)fread打点进一步放大IO（R302）。
+- ★ 交付版c8631fcd（无打点）= 正确长期运行版本；已在r467_verify/DELIVERY-R467v2交付。
+- 分层：①dat无_001/两侧IO量一致=已铁证；②真机交付版列表态观感=未实测（需用户复测）；③"更快"=不可修（1:1红线，加速=偏离原厂语义）。
+
+### 下一步待办
+- 用户复测c8631fcd（真机）：街机dat列表（s1945p/sengoku3）观感 + MD SRAM回归。
+- 若用户认为"太慢不可接受"=新版决策（需用户授权偏离1:1做CD索引缓存），不由我方独断。
+- 33轮SIGSEGV(inflate路径)未复修——列为历史低优先（当前版本未复现）。
