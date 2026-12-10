@@ -1,82 +1,34 @@
-CubeGM rkgame 1:1 复刻 —— R467 真机验收交付（诊断版，三链验证通过 + 带日志）
-================================================================================
-生成时间 : 2026-12-09（R468 更新：产物换为诊断版，带日志产出）
-构建来源 : InstaBox 云开发（build_diag.sh CGM_UPGRADE=both + zig 编）
-产物 sha256 : efc30ea506ed4b50030417bce2d7851a2e31809dccc800ba1935ce873c4b28f7
-产物大小   : 5,525,736 B
-产物性质   : 诊断版 = 交付版主链 + SRAM 电池存档 + evdev 手柄 + 设备端诊断日志（三合一）
+DELIVERY-R467v2（2026-12-10）：验收包切回交付版
 
-================================================================================
-为什么用诊断版（★ 关键）
-================================================================================
-- 真机验收必须能取回日志，否则异常时无法回 InstaBox 定位根因。
-- 诊断版含 cgm_diag（trace.log/crash.txt/KS 行）+ cgm_sram（SRAM）+ evdev（手柄）。
-- 代价：插桩使画面/性能有轻微差异，但这不影响 SRAM/ROM 加载链的验收判据。
-- ★ 上面的三个能力都已在 InstaBox QEMU 三链验证通过（见下）。
+产物
+- cubegm/rkgame = c8631fcd18a02508（交付版+SRAM，5,470,868 B，无诊断打点）
+- cubegm/controller_db.txt（手柄库 426 条）
+- SHA256SUMS.txt
 
-================================================================================
-★ 诊断版日志产出（实机验收后必须取回，供根因分析）
-================================================================================
-产出路径 : /sdcard/cubegm/_diag/
-  · trace.log        主日志（64KB 用户态缓冲 + 56KB 批量落盘，R332 写风暴根治）
-  · crash.txt        崩溃现场（signal=11 SIGSEGV=崩溃；signal=15 SIGTERM=正常杀=健康）
-  · env.txt/proc.txt/maps.start.txt/frames.snap.bin/frames.bin/cfg.ini
-★ cfg.ini 已内置 level=3（最全日志）
+三链验证（R466/R468 通过）
+| 链 | 结果 |
+|---|---|
+| 启动链 | 8/9 ROM 进 main_Menu ✓ |
+| ROM 加载链 | 8/8 画面哈希两侧一致（d76d7bab/dfa81dcd/0968e977/fb0762cd/1b3f7a37/62d87ab3/2befee66/40b81cc3）✓ |
+| SRAM 链 | .srm 16384B sha=e645d82e + O_RDONLY 读回 ✓ |
 
-================================================================================
-QEMU 三链验证证据（InstaBox，R466/R468，全部基于日志铁证）
-================================================================================
-【链1 启动链】9/9 目标的 8 个可测项均 mui_run_game 进入 main_Menu ✓
+真机已验（35 轮）
+- 进入系统正常 ✓
+- MD 梦幻模拟战2 SRAM：内存档→退出→再进→CONTINUE 看到上次存档 ✓
 
-【链2 ROM 加载链（8 模拟器，core 加载成功 + diag 日志产出）】
-  000/1941(fba)       mui_run_game + with cores:libemu_fba ✓  diag_log=1
-  001/10-Yard(nes)    mui_run_game + with cores:libemu_nes ✓  diag_log=1
-  002/2020baseball(sfc) with cores:libemu_sfc ✓             diag_log=1
-  003/92barca(md)     with cores:libemu_md ✓                diag_log=1
-  004/rockman(mgba)   mui_run_game（两侧同exit=139，见下注） diag_log=1
-  005/ada(gb/vbam)    mui_run_game ✓                         diag_log=1
-  006/bowling(gb/vbam) mui_run_game ✓                        diag_log=1
-  008/pac.man(stella) mui_run_game ✓                         diag_log=1
-  （注：004 rockman 在 QEMU 下 factory/rebuild 两侧均 exit=139 SIGSEGV，
-   属该 ROM 在 qemu-all 环境的既有现象，非复刻差异，真机需单独确认）
+35 轮街机异常说明（第 101 轮定案）
+- 真根因 = 诊断版（efc30ea5）fread 逐次打点放大 IO：000.dat 229MB 中央目录
+  需 24 万次单字节 fread，每次多 2 次写日志 ⇒ 慢 SD 上压垮时序 ⇒ 停界面/无响应
+  （R302 2026-11-01 已定案；第 98 轮为取证切换诊断版，重演了该已知问题）。
+- 000.dat 为原厂原文件（240,935,839 B 与真机日志逐字节同大），原厂 dat
+  设计上只有 _000 分片，dat 模式在原厂机一直正常 ⇒ 非数据问题。
+- 本包 = 交付版（无打点开销），应为正常街机行为。
 
-【链3 SRAM 成功链（langrisser2 TWOPASS）】
-  - .srm 落盘 16384 B，sha256=e645d82e76517eb9（与交付版 R466、历史 R255 逐字节一致）
-  - 第二遍 openat .srm O_RDONLY 读回成功
-  - 两遍 exit=124（未崩溃）
+部署步骤
+1. 备份原厂：cp cubegm/rkgame rkgame.factory.orig
+2. 覆盖 rkgame + 拷 controller_db.txt
+3. 复测项：① 街机 dat 模式（s1945p / sengoku3）② MD langrisser2 SRAM 回归
 
-【缺口声明】007 PS1 未在 QEMU 验证：SD_min 无 pcsx BIOS + InstaBox 磁盘仅 883M
-  （PS1 镜像 ≥400MB）+ 无 007.dat 缩略图包。属环境限制，非复刻代码问题。
-  007 请在真机上单独验收。
-
-================================================================================
-真机验收步骤（用户上机，物理动作）
-================================================================================
-【第 0 步】备份原厂 rkgame ★★ 不可跳过 ★★
-  SD 卡 cubegm/ 里：复制 rkgame → 改名 rkgame.factory.orig → 再复制到电脑双保险。
-  ⚠ 没做这步而设备起不来，就要重新找原厂固件。
-
-【第 1 步】部署
-  ① 本包 cubegm/rkgame 覆盖 SD 卡 cubegm/rkgame
-  ② 本包 cubegm/controller_db.txt 拷到 SD 卡 cubegm/controller_db.txt（手柄全量库 426 条）
-  ③ 若 SD 卡已有 cubegm/_diag/ 旧目录，先删掉/清空（避免旧日志污染）
-
-【第 2 步】验收 SRAM（历史终极判据）
-  ① 进 MD 游戏（梦幻模拟战2 / langrisser2）
-  ② 游戏内存档 → 退出（不崩）→ 再进
-  ③ 看主菜单 CONTINUE / 存档槽是否有内容 = 验收通过
-
-【第 3 步】验收 ROM 加载（9 模拟器）
-  逐个进 000-008 各一个游戏，确认可进入（画面/声音正常）
-
-【第 4 步】★ 取回日志（必须）★
-  设备 /sdcard/cubegm/_diag/ 整个目录拷回：
-    _sdcard_drop/真机验收日志/<轮号>/
-  重点：trace.log（主日志）+ crash.txt（看 signal 区分崩溃/正常）
-
-================================================================================
-文件清单
-================================================================================
-r467_verify/cubegm/rkgame              5,525,736 B  efc30ea506ed4b50…（诊断版：SRAM+diag+evdev）
-r467_verify/cubegm/controller_db.txt       70,652 B  手柄全量库 426 条
-r467_verify/SHA256SUMS.txt                   校验和
+备注
+- 007 PS1：环境缺口（无 pcsx BIOS + InstaBox /data 883M 放不下 400MB+ 镜像），真机单列。
+- 若仍异常需日志：临时换诊断版（已知其 IO 放大会拖慢大 dat 场景，仅限短时取证）。

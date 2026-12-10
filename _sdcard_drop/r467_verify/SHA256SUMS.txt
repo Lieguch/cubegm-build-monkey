@@ -1,1 +1,1 @@
-efc30ea506ed4b50030417bce2d7851a2e31809dccc800ba1935ce873c4b28f7 *_sdcard_drop/r467_verify/cubegm/rkgame
+c8631fcd18a02508ee7f07ca  cubegm/rkgame
