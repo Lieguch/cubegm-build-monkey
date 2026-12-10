@@ -2008,3 +2008,30 @@ progress(2) · xmp3_FDCT32(6) · _mxml_entity_cb · mxmlEntityGetValue · output
 ### 下一步待办
 - 剩余唯一可推进项：xmp3_FDCT32（如需）补跑完组输入判定；或受理真实新缺陷再现时直接定位。
 - 复刻侧行为层（L2）当前 REAL 0 = 可对外口径；后续转向以真机新日志/新缺陷为输入。
+
+---
+
+## 2026-12-10（第一百零四轮·★★用户指令"禁补丁假桩、全根治"；插桩诊断版暴露mui_menu TOCTOU竞态=原厂固有）
+### 完成事项
+- 用户质询「35轮结论就是REAL 0？」——认错：REAL 0 是沙箱逐函数口径，不是35轮日志的修复结论。
+- 35轮日志重新聚焦的结论（铁证）：
+  - KS行 frames 3581→5588→7602（retro_run 主循环在跑）+ **dispFlip/PageFlip 全程0次** ⇒ video_refresh→DrawFrame→dispFlip 链断 ⇒ 33轮同场景 SIGSEGV（this_frame=0，PauseMenu 读空 blk[0]，pc=blockadaptive）。
+  - 静态核对（本轮新增）：environment case 10（SET_PIXEL_FORMAT）与工厂机器码**逐条一致**（含 format==0→return 0 ⇒ core 申请的必是1/2）；run_process/video_refresh 注册链由日志实证（41885ms dlsym retro_set_video_refresh 成功）。
+  - 断点收敛为：**core（原厂libemu_fba.so）是否回调 video_refresh / 传参为空** ⇒ 需真机动态二分。
+- 仪器修复（根治性，非补丁）：重建带函数插桩的诊断版（build_diag.sh）。
+  - 失败①：未传 CC ⇒ cgm_cc_probe 默认 g++（编译）+ zig ld.lld（链接）混搭 ⇒ diag_wraps 的 WFLAG 走 GCC 两横分支 ⇒ link_full sed 归一叠加成三横 `---wrap=` ⇒ ld.lld 报错。修法=按脚本头注释显式 `CC="<zig> cc"`（不改代码）。
+  - 失败②（真缺陷）：插桩版 e83fbf44 在 QEMU 1941 路径 **rc=139 @mui_menu+0x244**（r1=DAT_003af28c=0，si_addr=0）。
+- 崩点根因（源码+工厂机器码双证）：
+  - 我方 mui_menu.c:60 判空 `DAT_003af28c==0 → mui_LoadUIResource("menu.raw")` → 75-76 行裸解 `*(u16*)(DAT_003af28c+1/+6)`（memcpy size）。
+  - 工厂 mui_menu(0x23204) 同构：`ldr r3,[r4,#0x28]`(GOT→DAT_003af28c) → `ldrh [r3,#4]/[r3,#6]` → `ldr r3,[r3]` → mul——判空与解引用相隔 ~0x144B 机器码。
+  - ⇒ **TOCTOU 竞态为原厂固有（1:1 忠实复刻）**：DAT_003af28c（menu.raw 指针，ui_deinit/缩略图线程会 free 并置 0，R326 同族）在主线程判空后被异步清空 ⇒ 插桩放慢主线程放大窗口 ⇒ QEMU 崩。非插桩版窗口未踩中（QEMU 75-90s + 真机33/35轮均未崩此点）。
+
+### 新发现与决策
+- ★ 35轮「不出帧」的仪器二分被「插桩诊断版自带竞态偏差」阻塞：插桩版上真机 = 用一个会放大崩溃的仪器去取证，违反"证据优先"（数据会被仪器污染）。
+- ★ 用户禁令执行：撤回"DrawFrame 手动加 probe 打点"方案（= 禁的补丁/假桩），改走根治（修仪器链或显式授权偏离1:1）。
+- 决策点（需用户授权，不擅自改）：mui_menu TOCTOU 的根治 = 加锁或局部快照（把60-76行的窗口从N条指令压到1次读）——**改变原厂逐指令行为 = 偏离1:1**。选项：A) 保持1:1不修（接受原厂固有竞态，与商品同行为）；B) 授权偏离做快照根治（真机稳定性↑但像素级对拍基准变）。
+
+### 下一步待办
+- 待用户裁定 A/B（mui_menu TOCTOU 是否根治）。
+- 35轮"不出帧"二分（core回调 vs 传空）：方案=非插桩诊断版的**定向事件探针**（只对 video_refresh 调用做 ENTER/EXIT 打点，不做全函数插桩——避免竞态放大），仍需用户批准该探针形态。
+- 插桩诊断版 e83fbf44 的 zig-CC 构建参数（CC 显式传）应固化进 build_diag.sh 调用文档，防再踩三横。
