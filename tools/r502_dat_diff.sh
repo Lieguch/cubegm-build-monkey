@@ -34,7 +34,7 @@ PYEOF
   python3 - << 'PYEOF'
 import zipfile, struct
 with zipfile.ZipFile('/sdcard/root.dat','w',zipfile.ZIP_DEFLATED) as z:
-    z.writestr('fileinfo.txt', b'000/000.dat')
+    z.writestr('fileinfo.txt', b'000/1941.zip')
 p='/sdcard/cubegm/menu.log'
 d=bytearray(open(p,'rb').read())
 struct.pack_into('<I',d,0,0); struct.pack_into('<I',d,284,0); struct.pack_into('<I',d,288,0)
@@ -43,6 +43,7 @@ PYEOF
   cp -f "$src" /sdcard/cubegm/rkgame; chmod +x /sdcard/cubegm/rkgame
   cp -f /tmp/r460_shim.so /sdcard/cubegm/guest_shim.so
   rm -f /sdcard/cubegm/debug.log
+  rm -f /sdcard/000/1941.zip
   local t0=$(date +%s)
   ( cd /sdcard/cubegm && timeout 75 qemu-arm-static -L "$RD" -cpu cortex-a7 \
       -E LD_PRELOAD=/sdcard/cubegm/guest_shim.so \
@@ -56,10 +57,11 @@ PYEOF
       /sdcard/cubegm/rkgame > /tmp/r502_so_${side}.txt 2> /tmp/r502_se_${side}.txt )
   local ex=$?; local t1=$(date +%s)
   local sz=0; [ -f /sdcard/cubegm/debug.log ] && sz=$(wc -c < /sdcard/cubegm/debug.log)
-  local loading=$(grep -ac "Loading" /tmp/r502_so_${side}.txt 2>/dev/null)
-  local run=$(grep -ac "mui_run_game" /tmp/r502_so_${side}.txt 2>/dev/null)
-  local exitfba=$(grep -ac "Exit fba here" /tmp/r502_so_${side}.txt 2>/dev/null)
-  local use=$(grep -ac "use.*to run" /tmp/r502_so_${side}.txt 2>/dev/null)
+  local loading=$(grep -ac "Loading" /tmp/r502_dbg_${side}.log 2>/dev/null)
+  local run=$(grep -ac "mui_run_game" /tmp/r502_dbg_${side}.log 2>/dev/null)
+  [ -f /sdcard/cubegm/debug.log ] && cp -f /sdcard/cubegm/debug.log /tmp/r502_dbg_${side}.log
+  local exitfba=$(grep -ac "Exit fba here" /tmp/r502_dbg_${side}.log 2>/dev/null)
+  local use=$(grep -ac "use.*to run" /tmp/r502_dbg_${side}.log 2>/dev/null)
   echo "RESULT|$side|exit=$ex|dur=$((t1-t0))s|so=$sz|mui_run_game=$run|Loading=$loading|useToRun=$use|ExitFba=$exitfba"
 }
 
