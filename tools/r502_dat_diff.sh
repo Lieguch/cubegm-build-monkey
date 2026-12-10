@@ -43,7 +43,7 @@ PYEOF
   cp -f "$src" /sdcard/cubegm/rkgame; chmod +x /sdcard/cubegm/rkgame
   cp -f /tmp/r460_shim.so /sdcard/cubegm/guest_shim.so
   rm -f /sdcard/cubegm/debug.log
-  rm -f /sdcard/000/1941.zip
+  cp -f /sdcard/factory_dat/1941.zip /sdcard/000/1941.zip
   local t0=$(date +%s)
   ( cd /sdcard/cubegm && timeout 75 qemu-arm-static -L "$RD" -cpu cortex-a7 \
       -E LD_PRELOAD=/sdcard/cubegm/guest_shim.so \
