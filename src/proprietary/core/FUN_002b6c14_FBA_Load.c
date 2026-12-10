@@ -89,6 +89,16 @@ gh_u4 FBA_Load(char *param_1, ...)   /* R284：变参原型（工厂调用点 1/
         game_blob._4_4_ = 0;
         game_blob._8_4_ = 0;
         progress_stepcount = 0;
+#ifdef CGM_DIAG_TRACE_INPUT
+        /* R511：retro_load_game 入参铁证 —— game.path（fileName）内容按 8B 一段全打。
+         *   a=第 k 段（k=0..3）  b=8 字节小端合并（hex 读出即字节序）。 */
+        { const unsigned char *p = (const unsigned char *)fileName; int k;
+          for (k = 0; k < 4; k++) {
+            unsigned v = 0; int j; for (j = 0; j < 8; j++) v |= (unsigned)p[k*8+j] << (j*8);
+            cgm_probe_io('P', (unsigned)k, v);
+          }
+        }
+#endif
         pcVar3 = (gh_code *)dlsym(handle_emurun,"retro_load_game");
         if ((pcVar3 != (gh_code *)0x0) && (iVar1 = (*pcVar3)(game), iVar1 != 0)) {
 #ifdef CGM_DIAG_TRACE_INPUT

@@ -7,10 +7,24 @@
 #include "ghidra_compat.h"
 #include "globals.h"
 #include "proto.h"
+#ifdef CGM_DIAG_TRACE_INPUT
+extern void cgm_probe_io(int tag, unsigned a, unsigned b);  /* R510：environment case 序列铁证探针 */
+#endif
 
 gh_u4 environment(int param_1,gh_uint *param_2)
 
 {
+#ifdef CGM_DIAG_TRACE_INPUT
+  /* R510：记录 core 调用的每个 environment case（仅首次见到的 case 打点，位图去重不刷屏）。
+   *   a=cmd 编号  b=param_2 首值（判空读；对 GET 类 case 是指针值，对 SET_PIXEL_FORMAT 是格式码）。
+   *   目的：定位「retro_load_game 成功但 core 永不调 video_refresh」= 视频链路断在哪个 case 被拒/未处理。 */
+  { static unsigned long long mseen = 0;
+    if (param_1 >= 0 && param_1 < 64 && !((mseen >> param_1) & 1)) {
+      mseen |= (1ULL << param_1);
+      cgm_probe_io('m', (unsigned)param_1, param_2 ? (unsigned)*param_2 : 0);
+    }
+  }
+#endif
   gh_u2 uVar1;
   char *pcVar2;
   char *pcVar3;

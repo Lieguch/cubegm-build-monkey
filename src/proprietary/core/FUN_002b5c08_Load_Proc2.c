@@ -7,6 +7,9 @@
 #include "ghidra_compat.h"
 #include "globals.h"
 #include "proto.h"
+#ifdef CGM_DIAG_TRACE_INPUT
+extern void cgm_probe_io(int tag, unsigned a, unsigned b);  /* R511：每帧输入状态铁证探针 */
+#endif
 #ifdef CGM_ENABLE_SRAM
 #include "cgm_upgrade.h"   /* 目的 2：SRAM 电池存档（每帧 poll + 首帧读回） */
 #endif
@@ -159,6 +162,15 @@ LAB_002b5f64:
 #endif
     TurboKeyProcess();
     (*_retro_run)();
+#ifdef CGM_DIAG_TRACE_INPUT
+    /* R511：每帧（前 4 次 + 每 300 帧一次）retro_run 后的输入状态。
+     *   a=joy_key_blob._0_4_  b=joy_key_blob._4_4_  —— 判 core 收到的输入是否被污染。 */
+    { static unsigned pf; pf++;
+      if (pf <= 4 || (pf % 300) == 0) {
+        cgm_probe_io('f', (unsigned)joy_key_blob._0_4_, (unsigned)joy_key_blob._4_4_);
+      }
+    }
+#endif
     if (bVar2) {
       LoadDefaultState();
       gettimeofday((timeval *)&outTimeVal,(__timezone_ptr_t)0x0);
