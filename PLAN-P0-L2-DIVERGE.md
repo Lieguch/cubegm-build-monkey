@@ -2035,3 +2035,23 @@ progress(2) · xmp3_FDCT32(6) · _mxml_entity_cb · mxmlEntityGetValue · output
 - 待用户裁定 A/B（mui_menu TOCTOU 是否根治）。
 - 35轮"不出帧"二分（core回调 vs 传空）：方案=非插桩诊断版的**定向事件探针**（只对 video_refresh 调用做 ENTER/EXIT 打点，不做全函数插桩——避免竞态放大），仍需用户批准该探针形态。
 - 插桩诊断版 e83fbf44 的 zig-CC 构建参数（CC 显式传）应固化进 build_diag.sh 调用文档，防再踩三横。
+
+---
+
+## 2026-12-10（第一百零五轮·裁定A:保持1:1不修mui_menu TOCTOU；xmp3_FDCT32核准结案——27分歧历史清零）
+### 完成事项
+- 用户裁定：**1:1 未到100%之前不做优化，保持1:1对齐**；只聚焦复刻侧代码vs原厂反编译伪代码。
+- 执行裁定：mui_menu TOCTOU 竞态**不修**（原厂固有，A 选项）；撤回一切偏离1:1方案（含已撤回的 DrawFrame 手动 probe）。
+- xmp3_FDCT32 静态核准（最后一个 UNDECIDABLE）：
+  - 工厂 xmp3_FDCT32 @0x2bcdf4（ARM mode，n=608）头部逐条对照：push+sub sp#0x34、`ldr ip,[sp,#0x58]`=gb 第5参、`cmp ip,#5/movgt fp,#0/rsb fp,ip,#6`=es逻辑、32次 `buf[i]>>=es` 循环（pre-index [r3,#4]!）、`ldr r8,[r0]/ldr ip,[r0,#0x7c]`=a0/a3——全部与 dct32.c 源码逐条同构。
+  - 差异点定性：工厂把 D32FP 的乘法常量直接编为 **movw/movt 立即数**（如 0x4013c251），**不走 dcttab 符号读表**；我方 `const int *cptr = dcttab` 读表（dcttab=extern 镜像别名 0x2e428c，内容与工厂逐字节同，R133 已证）。
+  - ⇒ **语义等价**；diff_exec 的 `data-reads 仅O=[dcttab+100..+124]` = **编译器内联策略差异**（GCC6.3 内联 vs zig/clang 读表），非语义分歧，非缺陷。
+
+### 新发现与决策
+- ★ 至此 27 个历史真实发散**全部有结论**：R53-R55 根治的 ZIP 链族已 PASS；R505 剩余 7 项 = ABI 2（寄存器布局）/NOISE 2（非法输入双早死）/UNDECIDABLE 3（其中 2 项本轮此前已静态核准 1:1，xmp3_FDCT32 本轮核准语义等价）。
+- ★ 1:1 对齐当前口径：**复刻侧行为层无已知真实语义分歧**（沙箱 REAL 0 + 静态核准 3/3）。
+- 35轮「不出帧」= core 回调二分未决（L3 rkgame↔core 接口层），但按用户口径「只聚焦复刻代码vs伪代码」——该二分属 core（原厂 .so）行为观测，需另行立项，不属本轮范围。
+
+### 下一步待办
+- 1:1 行为层口径已完成（REAL 0 + 3/3 核准）；后续输入 = 真机新日志/新缺陷再现。
+- 若用户要给35轮不出帧继续定位：需批准「非插桩诊断版 + video_refresh 定向打点」取证形态（不做全函数插桩、不改业务码），单独立项。
