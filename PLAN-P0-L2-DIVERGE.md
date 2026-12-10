@@ -1913,3 +1913,24 @@ progress(2) · xmp3_FDCT32(6) · _mxml_entity_cb · mxmlEntityGetValue · output
 - 构造含_000+_001的正确dat在QEMU自证（证明复刻侧对合并dat结构OK）。
 - 独立任务：定位s1945p retro_run跑但无画面的根因（视频present路径）。
 - 待用户：确认000.dat来源/完整性，或给完整dat复测。
+
+---
+
+## 2026-12-10（第一百轮·35轮街机异常根因闭合 + QEMU构造实验 + dat模式设计判定）
+### 完成事项
+- R499 构造实验（tools/r499_dat_shard.sh，QEMU）：构造 /sdcard/000/000.dat（A=只_000 / B=_000+_001 各1MB假内容）+ root.dat 首项指向。
+  - A/B **同样结果**：`mui_run_game:000/000.dat` → `run_game /sdcard/000/000.dat,DAT` → mui_menu 重启循环（58次/45s），**core 一次未受理**（无 unsupport/use-to-run/Loading 日志）。
+  - 结论：QEMU 构造的假内容 dat 被 core 明确拒绝 ⇒ 无法用假 raw 复现真机「无限 Find」；真机卡死的复现需**真实分片内容**（用户资产，本地不可得）。
+- 原厂表实读（golden/factory.rkgame.bin 程序头定位 default_core_list @0x3b0254）：**33 项 = BKP/ZIP/SMC/FIG/SFC/GD3/GD7/DX2/BSX/SWC/NES/NFC/FDS/UNF/VT3/VT4/GB/GBZ/GBC/SGB/A26/A78/BIN/MD/SMD/GEN/SMS/ISO/IMG/PBP/CONF，无 "DAT"**。
+  - ⇒ GetCoreIndex("DAT")=-1 ⇒ dat 扩展名不映射任何 core ⇒ **原厂 UI 设计上 ARCADE 走逐游戏 zip；000.dat 合并包属第三方生态结构**。
+- 复刻侧链路证据：QEMU r460 单包 zip 模式 fba **完整加载**（1941 → `00 Loading 41em_30.11f...` 芯片加载 + 两侧画面哈希一致 d76d7bab）。
+- 真机侧：libemu_fba.so（原厂 .so，md5 fa82f21b，非复刻产物）加载街机 ROM 必须 _000(主程序)+_001(图形) 双分片；用户 SD 的 000.dat（240935839B，2850+条目）**无任何 _001.raw** ⇒ core 永久重试 Find（sengoku3_001 扫 38344 次 0 匹配 / s1945p_001 0 匹配）⇒ 92xxxms 起 0 次 js 轮询（主循环停摆）⇒ 用户「停最后文件加载界面/退出无效/关机」。
+
+### 新发现与决策
+- ★ 35轮「街机zip异常」闭合根因：**用户 SD 的 000.dat 是单分片残缺合并包**（原厂/UI 预期逐游戏 zip；dat 合并包属第三方工具产物且此包缺全部 _001 分片）。复刻侧无罪（fba 链 QEMU 验证 OK）。
+- 「s1945p load 成功却无画面」并入同根因：s1945p_001 同样 0 匹配，core 双分片查找失败贯穿整个窗口（fread1=1281597 单字节 inflate 读 = 扫描占满 IO）。**不再单列为独立视频 bug**（证据不足，强并发现在同源）。
+- 分层标注：①「dat 无 _001 ⇒ 卡死」= 已铁证；②「dat 结构不符原厂预期」= 推断（原厂表无 DAT + QEMU dat 未被受理）；③「补齐 _001 即恢复」= **未实测**（无含 _001 的真机 dat 样本）。
+
+### 下一步待办
+- 用户物理动作（顶到面前，二选一）：A. 换完整含 _001 的 000.dat（拿另一台可正常运行的同款 dat 来，我做逐字节差分）；B. **删/改名 000.dat，改用逐游戏 zip**（s1945p.zip/sengoku3.zip 放 /sdcard/000/，QEMU 已验证该模式加载成功）。
+- 35 轮 SRAM（langrisser2 CONTINUE）已真机通过；启动链已真机通过（用户确认「进入系统正常」）。
