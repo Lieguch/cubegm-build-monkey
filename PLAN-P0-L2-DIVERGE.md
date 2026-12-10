@@ -1979,3 +1979,32 @@ progress(2) · xmp3_FDCT32(6) · _mxml_entity_cb · mxmlEntityGetValue · output
 - 用户复测c8631fcd（真机）：街机dat列表（s1945p/sengoku3）观感 + MD SRAM回归。
 - 若用户认为"太慢不可接受"=新版决策（需用户授权偏离1:1做CD索引缓存），不由我方独断。
 - 33轮SIGSEGV(inflate路径)未复修——列为历史低优先（当前版本未复现）。
+
+---
+
+## 2026-12-10（第一百零三轮·★★用户纠偏后重聚焦：当前产物权威口径诞生——REAL 0；UNDECIDABLE两项静态1:1核准）
+### 完成事项
+- 用户纠偏：「上轮努力被历史证伪（R70已裁定ZIP解压已根治，我又绕回旧问题）；只聚焦rkgame复刻侧代码vs原厂反编译伪代码」。
+- R505全量重测（当前产物 **c8631fcd**  InstaBox/本地双证，diff_exec --batch --steps 3000 --ledger + 显式rebaseline）：
+  - **PASS 771 ｜ DIVERGE 7 ｜ TRUNC 5 ｜ DEADEQ 7**（原27个ONE-SIDE池已消解）
+  - 信号强度：**REAL 0** ｜ ABI 2 ｜ NOISE 2 ｜ UNDECIDABLE 3
+  - ABI=stbtt__get_subrs/stbtt__tesselate_curve（跑完组差异只有ret且落沙箱人造区=寄存器布局，非语义）
+  - NOISE=get_item_from_line/strtrim（跑完组全一致；发散仅非法输入双早死，**别改源码**）
+  - UNDECIDABLE=unzlocal_CheckCurrentFileCoherencyHeader/TUnzip::Close/xmp3_FDCT32（无跑完组，视野不对齐）
+  - 台账已rebaseline（tools/diff_exec_pending.txt 19项，留痕ruler变更原因）
+- R506静态1:1核对（tools/r506_dis.py 反汇编工厂机器码）：
+  - **unzlocal_CheckCurrentFileCoherencyHeader @0x119fc(183条) vs 我方源码(3451-3544) 逐条一致**：
+    seek(s->file, byte_before_the_zipfile[+0x78]+offset_curfile[+0xc])、getLong uMagic、
+    key2[20..23](0x11a6c GOT→[r3,#0x14])与key2[16..19]([r3,#0x10])双比对、不等mvnne #0x66=UNZ_BADZIPFILE(102)、
+    getShort×3(version/flags/compmethod)、compmethod[+0x3c]比对、crc/size/size_uncompr/flags&8 分支、piSizeVar累加、poffset=offset_curfile+0x1e+size_filename——全部对上（含R170 key2修复）。
+  - **TUnzip::Close @0x129ac(17条) vs 源码逐条一致**：currentfile!=-1→unzCloseCurrentFile(0x11fe8)→置-1→uf!=0→unzClose(0x12078)→置0→return ZR_OK。
+
+### 新发现与决策
+- ★ 当前权威口径（c8631fcd）：**27个历史真实DIVERGE已全部收敛（REAL 0）**；剩余7项均非语义缺陷（ABI寄存器布局2+非法输入早死2+视野不可判3）。
+- ★ UNDECIDABLE的zip链两函数经静态逐指令核对=与工厂1:1（沙箱不可判是输入不达，非代码分歧）⇒ 该项实质已结。
+- xmp3_FDCT32=mp3解码（上游库，与街机不出帧路径无直接关系）⇒ 低优先。
+- 99-102轮绕35轮dat现象的努力=已被R70/R505双重定性为偏离（用户纠偏正确），归档留痕不删。
+
+### 下一步待办
+- 剩余唯一可推进项：xmp3_FDCT32（如需）补跑完组输入判定；或受理真实新缺陷再现时直接定位。
+- 复刻侧行为层（L2）当前 REAL 0 = 可对外口径；后续转向以真机新日志/新缺陷为输入。
