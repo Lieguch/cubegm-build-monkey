@@ -132,7 +132,17 @@ gh_uint ReadUSBJoy(int param_1)
     }
     if ((uVar3 == *(gh_uint *)(USB_Table + iVar1 + 0x50)) ||
        (uVar3 == *(gh_uint *)(USB_Table + iVar1 + 0x58))) {
-      uVar3 = *(gh_uint *)(&joy_key_tmp + param_1 * 4) & 0xffffafff;
+      /* ★★★ R516 根修（41 轮"按键异常/屏幕静止"根因之一）：清位 mask 必须**精确等于**工厂。
+       *   工厂 0xc56c `bic r0, r0, #0x5000` —— 只清 **bit12(0x1000) + bit14(0x4000)**。
+       *   旧重建写 `& 0xffffafff`（清 bit12 + bit13 + bit15）：
+       *     ① 多清 bit13(0x2000)/bit15(0x8000) ⇒ 同组轴的另一位被误清（Y 轴按下瞬间丢键）；
+       *     ② 关键：本组 lt 置 0x1000、gt 置 0x4000；若 mask 与本组置位不一致，
+       *        跨组串扰下 0x1000 无法被本组清除 ⇒ **X 位永久卡住**（41 轮实测 K=0x1000
+       *        连续 174 帧不复位、出帧停止）。
+       *   附：真机 41 轮 tag=K 中 0x1000 出现 250 次、最长连续 174 次，
+       *        与 tag=e 停止（181379ms 之后 0 帧）严格对应。
+       * 【回退】还原 `& 0xffffafff`。 */
+      uVar3 = *(gh_uint *)(&joy_key_tmp + param_1 * 4) & ~0x5000;
       *(gh_uint *)(&joy_key_tmp + param_1 * 4) = uVar3;
       if (ev_value < -0x58ef) {
         *(gh_uint *)(&joy_key_tmp + param_1 * 4) = uVar3 | 0x1000;
@@ -146,7 +156,10 @@ gh_uint ReadUSBJoy(int param_1)
     }
     if ((uVar3 == *(gh_uint *)(USB_Table + iVar1 + 0x54)) ||
        (uVar3 == *(gh_uint *)(USB_Table + iVar1 + 0x5c))) {
-      uVar3 = *(gh_uint *)(&joy_key_tmp + param_1 * 4) & 0xffff5fff;
+      /* ★★★ R516 根修（同上）：工厂 0xc490 `bic r0, r0, #0xa000` —— 只清
+       *   **bit13(0x2000) + bit15(0x8000)**。旧重建 `& 0xffff5fff` 多清 bit12/bit14，
+       *   与上一组互为镜像的串扰 ⇒ 0x2000/0x8000 卡死。【回退】还原 `& 0xffff5fff`。 */
+      uVar3 = *(gh_uint *)(&joy_key_tmp + param_1 * 4) & ~0xa000;
       *(gh_uint *)(&joy_key_tmp + param_1 * 4) = uVar3;
       if (ev_value < -0x58ef) {
         *(gh_uint *)(&joy_key_tmp + param_1 * 4) = uVar3 | 0x8000;
