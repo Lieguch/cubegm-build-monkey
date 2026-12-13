@@ -151,15 +151,22 @@ LAB_002b5f64:
     }
     fps_ptr = iVar6;
     if (pcVar4 != (gh_code *)0x0) {
-      /* ★★★ R514 根修（39 轮街机无画面根因）：工厂 2b5f60-2b5f6c 以 r0=uVar8(FrameSkip∈{0,1})
-       *   调 SetFrameSkip —— core @0x241c28 语义：参数≠0 ⇒ g_fba_frame=0（跳帧，不翻转 index）；
-       *   参数==0 ⇒ 翻转 index 并 g_fba_frame=g_fba_frame_addr[index]（帧缓冲指针，非 0 ⇒ 出帧）。
-       *   旧重建 `(*pcVar4)()` 无参 ⇒ ARM 裸调用 r0=编译器残留（实测=函数指针地址≠0）
-       *   ⇒ core 每帧都走"跳帧"分支 ⇒ g_fba_frame 恒 0 ⇒ retro_run@0x2428d0 恒跳过
-       *   video_refresh ⇒ 有声无画（音频回调无条件）。MD core 无 SetFrameSkip ⇒ MD 不受影响。
-       * 【工厂指令铁证】0x2b5f60 ldr r3,[fp] / 2b5f68 movgt r0,#1 / 2b5f6c movle r0,#0
-       *   → 2b5e64 blx r1（r0=uVar8）。回退：还原 `(*pcVar4)()`。 */
-      (*pcVar4)(uVar8);
+      /* ★★★ R515 根修（更正 R514）：工厂 blx r1(SetFrameSkip) 实参是 **FrameSkip**，不是 uVar8。
+       *   工厂 0x2b5f60-0x2b5f74 逐条：
+       *     2b5f60 ldr  r3,[fp]      ; r3 = skipCounter
+       *     2b5f64 cmp  r3,#0
+       *     2b5f68 movgt r0,#1       ; r0  = (skipCounter>0)  = FrameSkip  ← SetFrameSkip 实参
+       *     2b5f6c movle r0,#0
+       *     2b5f70 movle lr,#1       ; lr  = (skipCounter<=0) = !FrameSkip ← fpsbuf 写入值(uVar8)
+       *     2b5f74 movgt lr,#0
+       *     2b5f78 b    0x2b5e20     ; → fpsbuf[fps_ptr]=lr；blx r1 时 r0=FrameSkip
+       *   core @0x241c28 语义：参数≠0 ⇒ g_fba_frame=0（跳帧）；参数==0 ⇒ 翻转 index 并
+       *   g_fba_frame=g_fba_frame_addr[index]（帧缓冲指针 ⇒ 出帧）。
+       *   R514 误传 uVar8(=!FrameSkip)：正常帧(skipCounter=0) 时 uVar8=1 ⇒ SetFrameSkip(1)
+       *   ⇒ 恒判"跳帧" ⇒ g_fba_frame 恒 0 ⇒ 恒无画面（40 轮实测同 39 轮）。
+       *   传 FrameSkip：正常帧=0 ⇒ 出帧；跳帧(skipCounter>0)=1 ⇒ 停渲染 ✓。
+       * 【回退】还原 `(*pcVar4)(uVar8)`。 */
+      (*pcVar4)(FrameSkip);
     }
     ReadJoystickProc();
 #ifdef CGM_ENABLE_SRAM
