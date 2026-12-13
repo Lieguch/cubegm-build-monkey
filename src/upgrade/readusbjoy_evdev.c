@@ -225,8 +225,9 @@ static gh_uint rkj_joydev_path(int param_1)
 }
 
 /* ---------------- 新 HAL：evdev 主通道 + 原厂 joydev 兜底 ---------------- */
-/* 设备归属表：记录每个 slot 打开的 event 设备 (st_rdev)，防同一条手柄占多个 port。 */
-static unsigned long long g_rj_owner_dev[4];
+/* ★ R518：设备归属（st_rdev）在 cgm_evdev 层实现（g_owner_rdev），
+ *   因为只有 open 时才知道设备身份。本文件这里**不再维护第二份归属表**
+ *   —— R517 曾在此声明 g_rj_owner_dev 却从未使用（假实现），已删除。 */
 
 gh_uint ReadUSBJoy(int param_1)
 {

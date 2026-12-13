@@ -88,6 +88,9 @@ static int      g_prof_n;
 static int      g_db_loaded;
 
 static int g_fd[4] = { -1, -1, -1, -1 };
+/* ★★★ R518：设备归属表（st_rdev）—— 同一条物理设备只归最低号 slot。
+ *   0 = 空槽。拔出后由 cgm_evdev_revalidate() 清零，让新设备可重新占位。 */
+static unsigned long long g_owner_rdev[4];
 
 static unsigned int g_key[4];
 static int g_btn_code[4][32];     /* 序号 → keycode */
@@ -165,14 +168,14 @@ static int load_db(const char *path)
     g_db_loaded = 1;
     f = fopen(path, "r");
     if (f == NULL) {
-        printf("[evdev] db 打开失败 %s（将只用兜底映射）\n", path);
+        RARCH_LOG("[evdev] db 打开失败 %s（将只用兜底映射）\n", path);
         return 0;
     }
     /* ★ R323：按需分配 profile 表（原静态 640×184B≈118KB 挤占 .bss，真机
      *   地址空间敏感——R322 的 .bss +124KB 增量主要来源）。失败 ⇒ 兜底映射。 */
     g_prof = (cgm_prof *)malloc(sizeof(cgm_prof) * CGM_MAX_PROF);
     if (g_prof == NULL) {
-        printf("[evdev] profile 表分配失败 %u B（将只用兜底映射）\n",
+        RARCH_LOG("[evdev] profile 表分配失败 %u B（将只用兜底映射）\n",
                (unsigned)(sizeof(cgm_prof) * CGM_MAX_PROF));
         fclose(f);
         return 0;
@@ -213,7 +216,7 @@ static int load_db(const char *path)
     }
     fclose(f);
     g_prof_n = n;
-    printf("[evdev] db 载入 %d 条 profile <- %s\n", n, path);
+    RARCH_LOG("[evdev] db 载入 %d 条 profile <- %s\n", n, path);
     return n;
 }
 
@@ -341,7 +344,7 @@ int cgm_evdev_open(int slot)
     load_db(getenv("CGM_CTRL_DB") ? getenv("CGM_CTRL_DB") : CGM_DB_PATH);
     d = opendir("/dev/input");
     if (d == NULL) {
-        printf("[evdev] /dev/input 打不开（errno=%d）\n", errno);
+        RARCH_LOG("[evdev] /dev/input 打不开（errno=%d）\n", errno);
         g_backoff_until[slot] = time(NULL) + 1;   /* R324：失败退避 1s */
         return -1;
     }
@@ -365,11 +368,41 @@ int cgm_evdev_open(int slot)
         memset(&id, 0, sizeof id);
         if (ioctl(fd, EVIOCGID, &id) < 0) got = -1;
         if (got < 0 || !is_gamepad(keyb, absb)) { close(fd); continue; }
-        /* ★★★ R272（回退到第 6 轮形态）：这里曾有"同一台设备只分给一个 slot"的去重，
-         *   导致 slot1..3 打不开、只能走工厂 jsdev 路径。第 6 轮没有这段，四个 slot 各自
-         *   打开同一台设备、各自有条事件队列 —— 实测按键正常。故撤回。
-         *   代价（已知）：下拉时四个队列各拿一份事件，可能出现 0x10|0x20 之类的组合值；
-         *   但那是第 6 轮"能用"的状态，先恢复可用，再单独评估是否值得改。 */
+        /* ★★★ R518 根修「一个手柄控制两个角色」（42 轮实测）：
+         *   设备归属去重 —— 以 `st_rdev`（设备 inode）为准，**同一条物理设备只分给最低号 slot**。
+         *
+         *   为什么 R272 当初撤掉去重、而 R518 要加回来（两次判据不同，别混为一谈）：
+         *     · R272 撤的是「按打开顺序抢占」的旧实现 —— 它让 slot1..3 完全打不开，
+         *       只能退回 origin jsdev 路径，那是真缺陷。
+         *     · R518 用的是**设备身份**判据：先算出"这台设备应归属哪个 slot"，
+         *       只有 slot == 归属 slot 时才打开；其余 slot 直接跳过**这台设备**，
+         *       继续枚举**别的** event*，仍能打开第二/第三条手柄。
+         *   ⇒ 一条手柄 = 一个 port；两条手柄 = 两个 port。不会出现"一柄控两角色"
+         *     （旧行为：4 个 slot 各自打开同一设备，ReadJoystickProc 把 slot0 与 slot1
+         *      的值分别写进 P1/P2 位域 ⇒ 游戏里两个角色同时动，42 轮用户实测）。
+         *   拔出后 st_rdev 消失 ⇒ 归属自然释放，新设备可重新占位（配合 revalidate）。 */
+        {
+            struct stat st_dev_now;
+            int owner;
+            if (fstat(fd, &st_dev_now) < 0) { close(fd); continue; }
+            /* 找这台设备的最低未被占 slot：已被更低 slot 持有 ⇒ 本 slot 跳过它 */
+            owner = slot;
+            {
+                int j;
+                for (j = 0; j < slot; j++) {
+                    if (g_owner_rdev[j] == (unsigned long long)st_dev_now.st_rdev
+                        && g_fd[j] >= 0) {
+                        owner = j;   /* 已被更低 slot 持有 */
+                        break;
+                    }
+                }
+            }
+            if (owner != slot) {
+                close(fd);
+                continue;    /* 这台设备归别人，继续枚举下一条 event* */
+            }
+            g_owner_rdev[slot] = (unsigned long long)st_dev_now.st_rdev;
+        }
         pr = match_prof(id.vendor, id.product, name);
         g_match[slot] = pr;
         build_btn_order(slot, keyb);
@@ -391,7 +424,7 @@ int cgm_evdev_open(int slot)
                 }
             }
         }
-        printf("[evdev] slot%d 打开 %s  name='%s' vid:pid=%04x:%04x btn_n=%d profile=%s\n",
+        RARCH_LOG("[evdev] slot%d 打开 %s  name='%s' vid:pid=%04x:%04x btn_n=%d profile=%s\n",
                slot, path, name, id.vendor, id.product, g_btn_n[slot],
                pr ? pr->name : "(兜底映射)");
         closedir(d);
@@ -533,9 +566,39 @@ unsigned int cgm_evdev_poll(int slot)
     ssize_t n;
     if (slot < 0 || slot > 3) return 0;
     if (g_fd[slot] < 0) { (void)cgm_evdev_open(slot); return (int)g_key[slot]; }
+    /* ★★★ R518 根修「换手柄后黑屏且无效 / 插回原手柄也失效」（42 轮实测）：
+     *   旧实现在 g_fd[slot] >= 0 时**永远不重新枚举**，只有 read 返回 ENODEV/EIO 才 close。
+     *   但内核在设备被拔出时可能：
+     *     ① 让 read 一直返回 0 或 EAGAIN（不是 ENODEV）⇒ fd 永远"看起来还活着"；
+     *     ② 旧 fd 变成悬挂引用，read 成功但拿到的是垃圾/空事件；
+     *   ⇒ slot0 死占住，新手柄插上后永远分不到（归属表里 0 号槽还被旧 rdev 占着）。
+     *   新做法：每帧读之前先 fstat(fd) 校验设备是否仍存在（廉价：一次 fstat）；
+     *   若 st_rdev 与归属表不符或 fstat 失败 ⇒ 关闭 + 清归属 ⇒ 下一帧走 cgm_evdev_open
+     *   重新枚举全部 event*，从而接住新手柄。 */
+    {
+        struct stat st_now;
+        if (fstat(g_fd[slot], &st_now) < 0
+            || (unsigned long long)st_now.st_rdev != g_owner_rdev[slot]) {
+            RARCH_LOG("[evdev] slot%d 设备已移除（fstat 校验失败）⇒ 关闭并重枚举\n", slot);
+            close(g_fd[slot]);
+            g_fd[slot] = -1;
+            g_owner_rdev[slot] = 0;
+            g_match[slot] = NULL;
+            g_key[slot] = 0;
+            (void)cgm_evdev_open(slot);      /* 立刻尝试接住新设备（热插拔） */
+            return (int)g_key[slot];
+        }
+    }
     n = read(g_fd[slot], &ev, sizeof ev);
     if (n != (ssize_t)sizeof ev) {
-        if (n <= 0 && (errno == ENODEV || errno == EIO)) { close(g_fd[slot]); g_fd[slot] = -1; }
+        if (n <= 0 && (errno == ENODEV || errno == EIO)) {
+            RARCH_LOG("[evdev] slot%d read 报 ENODEV/EIO ⇒ 关闭并重枚举\n", slot);
+            close(g_fd[slot]);
+            g_fd[slot] = -1;
+            g_owner_rdev[slot] = 0;
+            g_match[slot] = NULL;
+            g_key[slot] = 0;
+        }
         return (int)g_key[slot];
     }
     ev_apply(slot, &ev);

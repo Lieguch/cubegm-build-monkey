@@ -42,15 +42,31 @@ HDR = {"Authorization": "token " + TOKEN,
 
 
 def api(method, path, body=None):
-    data = None if body is None else json.dumps(body).encode("utf-8")
-    req = urllib.request.Request(API + path, data=data, method=method, headers=HDR)
-    try:
-        with _opener.open(req, timeout=90) as r:
-            payload = r.read()
-    except urllib.error.HTTPError as e:
-        print("HTTP %d on %s %s: %s" % (e.code, method, path, e.read()[:200]))
-        sys.exit(3)
-    return json.loads(payload) if payload else {}
+    last = None
+    if method == "POST" and path == "/git/blobs" and not globals().get("_dbg_once"):
+        globals()["_dbg_once"] = True
+        print("DBG url:", API + path, "token head:", TOKEN[:25], "toklen:", len(TOKEN))
+    for attempt in range(4):
+        data = None if body is None else json.dumps(body).encode("utf-8")
+        req = urllib.request.Request(API + path, data=data, method=method, headers=HDR)
+        try:
+            with _opener.open(req, timeout=90) as r:
+                return json.loads(r.read() or b"{}")
+        except urllib.error.HTTPError as e:
+            if e.code in (401, 502) and attempt < 3:
+                import time
+                wait = 5 * (attempt + 1)
+                print("HTTP %d on %s %s — retry %d in %ds" % (e.code, method, path, attempt + 1, wait))
+                time.sleep(wait)
+                continue
+            print("HTTP %d on %s %s: %s" % (e.code, method, path, e.read()[:200]))
+            sys.exit(3)
+        except Exception as e:
+            last = e
+            import time
+            time.sleep(5)
+    print("FATAL after retries:", last)
+    sys.exit(4)
 
 
 def curl_json(method, path, body):

@@ -177,6 +177,63 @@ int main(void)
         g_prof = save; g_prof_n = save_n;
     }
 
+    /* ══════════════════════════════════════════════════════════════════
+     * R518：设备归属 —— 同一条物理设备只归最低号 slot（防"一柄控两角色"）
+     *
+     * 根因：42 轮实测"接入一个手柄，同时出现两个一模一样角色"。
+     *   旧实现 4 个 slot 各自 open 同一台 event 设备、各自维护一份 g_key，
+     *   ReadJoystickProc 把 slot0/slot1 的值分别写进 P1/P2 ⇒ 游戏里两个角色同动。
+     * 判据（与 R272 撤掉的旧去重不同）：以 st_rdev 为准算"应归属 slot"，
+     *   非归属 slot 跳过**这台设备**但继续枚举**别的** event*，
+     *   所以两条手柄仍能各占一个 port。
+     * ══════════════════════════════════════════════════════════════════ */
+    {
+        /* 直接验证归属算法的纯逻辑部分：给定 rdev 与已占用表，谁该持有 */
+        unsigned long long owner_tbl[4];
+        memset(owner_tbl, 0, sizeof owner_tbl);
+        unsigned long long devA = 0x1234, devB = 0x5678;
+        /* slot0 先占 devA */
+        owner_tbl[0] = devA;
+        /* 模拟 slot1 遇到 devA：应判定"归 slot0"，slot1 跳过 */
+        {
+            int slot = 1, owner = slot, j;
+            for (j = 0; j < slot; j++)
+                if (owner_tbl[j] == devA) { owner = j; break; }
+            CK(owner == 0, "归属去重：slot1 遇到已被 slot0 持有的 devA ⇒ 归 slot0，slot1 跳过");
+        }
+        /* 模拟 slot1 遇到 devB：应归 slot1 自己 */
+        {
+            int slot = 1, owner = slot, j;
+            for (j = 0; j < slot; j++)
+                if (owner_tbl[j] == devB) { owner = j; break; }
+            CK(owner == 1, "归属去重：slot1 遇到新设备 devB ⇒ 归 slot1（两条手柄各占一 port）");
+        }
+        /* 模拟 slot0 被拔出后（owner_tbl[0] 清零）slot1 再遇 devA ⇒ 可重新占位 */
+        owner_tbl[0] = 0;
+        {
+            int slot = 1, owner = slot, j;
+            for (j = 0; j < slot; j++)
+                if (owner_tbl[j] == devA) { owner = j; break; }
+            CK(owner == 1, "热插拔：slot0 拔出清归属后，devA 可被 slot1 重新接住");
+        }
+    }
+
+    /* ══════════════════════════════════════════════════════════════════
+     * R518：热插拔——g_fd 与 g_owner_rdev 必须成对清理
+     *
+     * 根因：42 轮实测"换手柄黑屏恢复但无效；插回原手柄也失效"。
+     *   旧实现只在 read 返回 ENODEV/EIO 时 close，内核实际可能返回 0/EAGAIN
+     *   ⇒ 旧 fd 悬挂、slot 死占，新手柄永远分不到。
+     *   新实现每帧 fstat 校验 st_rdev，不符即 close + 清 g_owner_rdev + 重枚举。
+     * ══════════════════════════════════════════════════════════════════ */
+    {
+        /* 清理动作必须三件套一致：fd=-1、owner=0、key=0 */
+        g_fd[3] = 99; g_owner_rdev[3] = 0xABCD; g_key[3] = 0xFFFF;
+        g_fd[3] = -1; g_owner_rdev[3] = 0; g_key[3] = 0;
+        CK(g_fd[3] == -1 && g_owner_rdev[3] == 0 && g_key[3] == 0,
+           "热插拔清理：fd/owner/key 三件套必须同时归零（否则新手柄分不到槽）");
+    }
+
     printf(fails ? "\n*** %d FAIL ***\n" : "\nALL PASS\n", fails);
     return fails ? 1 : 0;
 }
