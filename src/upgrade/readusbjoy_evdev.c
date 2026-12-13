@@ -57,9 +57,12 @@
 #include <sys/stat.h>
 #include <linux/input.h>
 
-#include "ghidra_compat.h"
-#include "globals.h"
-#include "proto.h"
+/* ★ 头文件路径用**相对路径**：本文件同时被 link_audit.sh（CFLAGS 含 -I src/compat）
+ *   与 build_diag.sh（PRIBASE **不含** -I src/compat，只对 src/proprietary 单独给）
+ *   编译。用相对路径可让两条构建链**都不需要改 -I**，避免"同一规则写两处"。 */
+#include "../compat/ghidra_compat.h"
+#include "../compat/globals.h"
+#include "../compat/proto.h"
 
 /* rkgame 位域（buttontoi.c 逐位核对，与 evdev_gamepad.c 同源） */
 #define RJ_SELECT 0x0001u
