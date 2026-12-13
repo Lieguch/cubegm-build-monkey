@@ -58,10 +58,6 @@ int main(int argc, char **argv) {
     void (*rr)(void) = dlsym(h, "retro_run");
     if (!se||!sv||!sa||!sp||!si||!ri||!rl||!rr) { fprintf(stderr, "dlsym fail\n"); return 4; }
     se(environment); sv(video_refresh); sa(audio_batch); sp(input_poll); si(input_state);
-    /* R513：注册 progress 回调（core 加载进度） */
-    typedef void (*prog_fn)(void*, const char*, float);
-    prog_fn pc = (prog_fn)dlsym(h, "retro_set_progress_callback");
-    if (pc) pc(NULL, progress_cb);
     ri();
     /* retro_game_info: path, data, size, meta */
     struct { const char *path; const void *data; size_t size; const char *meta; } g;
