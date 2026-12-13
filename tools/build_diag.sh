@@ -102,11 +102,19 @@ done
 [ -s "$SELFD/cgm_wrap.o" ] || { echo "!!! 缺 cgm_wrap.o" >&2; exit 5; }
 
 echo "== [2/5] 编译专有函数（-finstrument-functions）=="
+# ★ R517：升级层"整函数替换"排除清单 —— 唯一来源 tools/cgm_exclude_list.sh
+. "$ROOT/tools/cgm_exclude_list.sh"
+[ -n "$CGM_REPLACE_MSGS" ] && echo "   替换:$CGM_REPLACE_MSGS"
 n=0; bad=0; FAILED=""
 for f in "$ROOT"/src/proprietary/*/*.c; do
     [ -f "$f" ] || continue
-    n=$((n + 1))
     b=$(basename "$f" .c)
+    case " $CGM_EXCLUDE_BASES " in
+        *" $b "*)
+            echo "   - 跳过 $b（已由 src/upgrade/ 替换实现）"
+            continue ;;
+    esac
+    n=$((n + 1))
     if ! $CC $PRIBASE $INST -I"$WINROOT/src/compat" "$(winpath "$f")" -o "$(winpath "$OBJD/$b.o")" 2>>"$ROOT/report/diag_cc_err.txt"; then
         bad=$((bad + 1)); FAILED="$FAILED $b"
     fi

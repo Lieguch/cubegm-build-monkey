@@ -169,10 +169,20 @@ rm -f "$OBJD"/*.o 2>/dev/null
 ok=0; bad=0; total=0
 : > "$ROOT/report/_link_bad.txt"
 
+# ★ R517：升级层"整函数替换"排除清单 —— 唯一来源 tools/cgm_exclude_list.sh
+#   被替换的原厂 TU 不再编译（否则与 src/upgrade/ 的同名实现 duplicate symbol）。
+. "$ROOT/tools/cgm_exclude_list.sh"
+[ -n "$CGM_REPLACE_MSGS" ] && echo "  替换:$CGM_REPLACE_MSGS"
+
 for f in "$SRCDIR"/*/*.c; do
     [ -f "$f" ] || continue
-    total=$((total + 1))
     base=$(basename "$f" .c)
+    case " $CGM_EXCLUDE_BASES " in
+        *" $base "*)
+            echo "  - 跳过 $base（已由 src/upgrade/ 替换实现）"
+            continue ;;
+    esac
+    total=$((total + 1))
     # ★ per-TU 保真 flag（唯一来源 = 上文 PER_TU_FLAGS；这里只**查表**，不重述规则）
     tu_extra=""
     for kv in $PER_TU_FLAGS; do

@@ -224,14 +224,40 @@ static int has_bit(const unsigned long *bits, int b)
     return (int)((bits[b / (int)LONG_BITS] >> (b % (int)LONG_BITS)) & 1UL);
 }
 
-/* 枚举该设备按键的**序号→keycode**（按 keycode 升序，与 RetroArch udev 语义一致） */
+/* 枚举该设备按键的**序号→keycode** —— 必须逐字对齐 RetroArch udev_joypad.c
+ * （官方 udev_add_pad，见 libretro/RetroArch input/drivers_joypad/udev_joypad.c）。
+ *
+ * ★★★ R517 根修（41 轮「L/R 无反应 + 其它按键异常」根因）：
+ *   官方是**四段式**枚举，顺序决定 `controller_db.txt` 里 `input_*_btn = "N"`
+ *   那个 N 到底指向哪个 keycode：
+ *
+ *     for (i = KEY_UP;   i <= KEY_DOWN;              i++) if (test_bit) bind[i] = buttons++;
+ *     for (i = BTN_MISC; i <  KEY_MAX;               i++) if (test_bit) bind[i] = buttons++;
+ *     for (i = 0;        i <  KEY_UP;                i++) if (test_bit) bind[i] = buttons++;
+ *     for (i = KEY_DOWN+1;i <  BTN_MISC;             i++) if (test_bit) bind[i] = buttons++;
+ *
+ *   旧实现只做了第 ② 段（BTN_MISC..KEY_MAX），漏掉 ①③④。
+ *   ⇒ 只要设备在 KEY_* 区间（键盘式按键、部分国产手柄/摇杆会报 KEY_* ）有任何置位，
+ *     后续所有序号整体偏移 ⇒ `l`/`r` 指向错误 keycode ⇒ L/R 无反应、其它键错位。
+ *
+ *   附：RetroArch 侧 `UDEV_NUM_BUTTONS = 32`，与本文件 g_btn_code[4][32] 一致。
+ * 【回退】删掉 ①③④ 三段，只留 BTN_MISC 段。 */
 static void build_btn_order(int slot, const unsigned long *keyb)
 {
-    int c, k = 0;
+    int i, k = 0;
     g_btn_n[slot] = 0;
-    for (c = BTN_MISC; c <= KEY_MAX && k < 32; c++) {
-        if (has_bit(keyb, c)) g_btn_code[slot][k++] = c;
-    }
+    /* ① KEY_UP..KEY_DOWN（官方第一段） */
+    for (i = KEY_UP; i <= KEY_DOWN && k < 32; i++)
+        if (has_bit(keyb, i)) g_btn_code[slot][k++] = i;
+    /* ② BTN_MISC..KEY_MAX（官方第二段） */
+    for (i = BTN_MISC; i < KEY_MAX && k < 32; i++)
+        if (has_bit(keyb, i)) g_btn_code[slot][k++] = i;
+    /* ③ 0..KEY_UP-1（官方第三段） */
+    for (i = 0; i < KEY_UP && k < 32; i++)
+        if (has_bit(keyb, i)) g_btn_code[slot][k++] = i;
+    /* ④ KEY_DOWN+1..BTN_MISC-1（官方第四段） */
+    for (i = KEY_DOWN + 1; i < BTN_MISC && k < 32; i++)
+        if (has_bit(keyb, i)) g_btn_code[slot][k++] = i;
     g_btn_n[slot] = k;
 }
 
@@ -249,17 +275,40 @@ int cgm_evdev_init(int slot)
     return 0;
 }
 
+/* profile 匹配 —— 语义对齐 RetroArch `input_autoconfigure_connect`：
+ *   (vid,pid) 精确命中后，**若该 vid/pid 有多条候选，必须再用设备名消歧**。
+ *
+ * ★★★ R517 根修（41 轮「按键异常」第二根因）：
+ *   ① `controller_db.txt` 里同一 (vid,pid) 可以有多条：
+ *        20bc:5500  BETOP AX1 BFM        (l=15 r=16)
+ *        20bc:5500  ShanWan PS3/PC Wired (l=6  r=7)
+ *      旧实现按表序返回**第一条** ⇒ ShanWan 手柄会被套上 BETOP 的键序 ⇒ L/R 及其它键全错。
+ *   ② 旧实现还有一条**反向子串**回退 `strstr(g_prof[i].name, name)`：
+ *      表名包含设备名即命中 ⇒ 设备 "USB Gamepad" 会命中任何含 "USB" 的条目 ⇒ 误配。
+ *      这条必须删除（RetroArch 只做 `strstr(设备名, 表名)` 单向）。
+ *
+ * 新序：① (vid,pid) 且**名字也匹配** → ② (vid,pid) 单候选 → ③ 名字单向子串 → ④ NULL。
+ * 【回退】恢复「(vid,pid) 首条 + 双向 strstr」的旧实现。 */
 static const cgm_prof *match_prof(unsigned short vid, unsigned short pid, const char *name)
 {
-    int i;
-    for (i = 0; i < g_prof_n; i++)
-        if (g_prof[i].vid == vid && g_prof[i].pid == pid && vid && pid) return &g_prof[i];
-    if (name && name[0]) {
+    int i, first = -1, cand = 0;
+    int has_name = (name && name[0]);
+    /* ① 先做 (vid,pid) 统计，并在有名字时优先取名字匹配的那条 */
+    for (i = 0; i < g_prof_n; i++) {
+        if (!(vid && pid && g_prof[i].vid == vid && g_prof[i].pid == pid)) continue;
+        if (first < 0) first = i;
+        cand++;
+        if (has_name && g_prof[i].name[0] && strstr(name, g_prof[i].name))
+            return &g_prof[i];          /* (vid,pid) + 名字双命中 —— 最强证据 */
+    }
+    /* ② (vid,pid) 唯一候选：直接用 */
+    if (cand == 1) return &g_prof[first];
+    /* ③ 名字单向子串（设备名包含表名），仅在没有 (vid,pid) 命中时使用 */
+    if (cand == 0 && has_name) {
         for (i = 0; i < g_prof_n; i++)
             if (g_prof[i].name[0] && strstr(name, g_prof[i].name)) return &g_prof[i];
-        for (i = 0; i < g_prof_n; i++)
-            if (g_prof[i].name[0] && strstr(g_prof[i].name, name)) return &g_prof[i];
     }
+    /* ④ 多候选且名字都对不上：不猜，交兜底映射（比套错表更安全） */
     return NULL;
 }
 
