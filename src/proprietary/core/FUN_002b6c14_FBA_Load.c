@@ -59,6 +59,18 @@ gh_u4 FBA_Load(char *param_1, ...)   /* R284：变参原型（工厂调用点 1/
   screen_w = 0x140;
   screen_x = 0;
   strcpy(fileName,param_1);
+#ifdef CGM_DIAG_TRACE_INPUT
+  /* R512：strcpy 前先打 FBA_Load 入参 param_1 前 16B（4 段×4B，无 shift UB）——
+   *   区分「调用方传入的路径已坏」vs「strcpy 之后被覆盖」。
+   *   a=段号 k=0..3  b=p[k*4..k*4+3] 小端合并（4 字节恰填满 u32，无 UB）。 */
+  { const unsigned char *q = (const unsigned char *)param_1; int k2;
+    for (k2 = 0; k2 < 4; k2++) {
+      unsigned v2 = (unsigned)q[k2*4] | ((unsigned)q[k2*4+1] << 8) |
+                    ((unsigned)q[k2*4+2] << 16) | ((unsigned)q[k2*4+3] << 24);
+      cgm_probe_io('Q', (unsigned)k2, v2);
+    }
+  }
+#endif
   /* ★ 2026-10-13（P1-1 对表取证定案）：工厂反汇编 0x2b6d6c-0x2b6d78 证实
    * sprintf 为 **4 参**调用 —— r3 在两处装载当前候选 core 名指针：
    *   首次入口 0x2b6cc0: ldr r3,[sp,#16]  = core_path[0]（libemu_neogeo.so）
@@ -90,11 +102,12 @@ gh_u4 FBA_Load(char *param_1, ...)   /* R284：变参原型（工厂调用点 1/
         game_blob._8_4_ = 0;
         progress_stepcount = 0;
 #ifdef CGM_DIAG_TRACE_INPUT
-        /* R511：retro_load_game 入参铁证 —— game.path（fileName）内容按 8B 一段全打。
-         *   a=第 k 段（k=0..3）  b=8 字节小端合并（hex 读出即字节序）。 */
+        /* R512：game.path（fileName）内容按 4B 一段打（无 shift UB；上一版 8B/段有 UB 不可信）。
+         *   a=段号 k=0..7  b=p[k*4..k*4+3] 小端。 */
         { const unsigned char *p = (const unsigned char *)fileName; int k;
-          for (k = 0; k < 4; k++) {
-            unsigned v = 0; int j; for (j = 0; j < 8; j++) v |= (unsigned)p[k*8+j] << (j*8);
+          for (k = 0; k < 8; k++) {
+            unsigned v = (unsigned)p[k*4] | ((unsigned)p[k*4+1] << 8) |
+                         ((unsigned)p[k*4+2] << 16) | ((unsigned)p[k*4+3] << 24);
             cgm_probe_io('P', (unsigned)k, v);
           }
         }
