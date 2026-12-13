@@ -8,6 +8,19 @@
  * ============================================================ */
 #include <stdio.h>
 #include <string.h>
+#include <stdarg.h>
+
+/* ★ R518：evdev 的日志已统一走原厂 RARCH_LOG（见 cgm_upgrade.h:14 的可观测纪律）。
+ *   本单测是**宿主独立可执行文件**，没有 rkgame 的 RARCH_LOG 实体 ⇒ 提供测试桩：
+ *   直接打印到 stderr，既满足链接，也让门禁运行时能看到 evdev 的内部动作。 */
+void RARCH_LOG(char *fmt, ...)
+{
+    va_list ap;
+    va_start(ap, fmt);
+    vfprintf(stderr, fmt, ap);
+    va_end(ap);
+}
+
 #include "../src/upgrade/evdev_gamepad.c"
 
 static int fails = 0;
