@@ -18,6 +18,9 @@ typedef void (*set_env_fn)(env_fn);
 static int g_env_reject_all = 1;   /* 1=全拒(与未实现case一致) 0=实现 GET_SYSTEM_DIRECTORY 等 */
 static char g_sysdir[512];
 
+static void progress_cb(const char *task, float p) {
+    fprintf(stderr, "PROGRESS [%s] %.2f\n", task ? task : "(null)", p);
+}
 static int environment(unsigned cmd, void *data) {
     unsigned v0 = data ? *(unsigned*)data : 0;
     fprintf(stderr, "ENV cmd=%u (0x%x) *data=%#x\n", cmd, cmd, v0);
@@ -58,7 +61,7 @@ int main(int argc, char **argv) {
     /* R513：注册 progress 回调（core 加载进度） */
     typedef void (*prog_fn)(const char*, float);
     prog_fn pc = (prog_fn)dlsym(h, "retro_set_progress_callback");
-    if (pc) pc(+[](const char* task, float p){ fprintf(stderr, "PROGRESS [%s] %.2f\n", task?task:"(null)", p); });
+    if (pc) pc(progress_cb);
     ri();
     /* retro_game_info: path, data, size, meta */
     struct { const char *path; const void *data; size_t size; const char *meta; } g;
