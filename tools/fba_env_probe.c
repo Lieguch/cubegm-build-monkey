@@ -18,9 +18,6 @@ typedef void (*set_env_fn)(env_fn);
 static int g_env_reject_all = 1;   /* 1=全拒(与未实现case一致) 0=实现 GET_SYSTEM_DIRECTORY 等 */
 static char g_sysdir[512];
 
-static void progress_cb(const char *task, float p) {
-    fprintf(stderr, "PROGRESS [%s] %.2f\n", task ? task : "(null)", p);
-}
 static int environment(unsigned cmd, void *data) {
     unsigned v0 = data ? *(unsigned*)data : 0;
     fprintf(stderr, "ENV cmd=%u (0x%x) *data=%#x\n", cmd, cmd, v0);
