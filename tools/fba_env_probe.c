@@ -55,6 +55,10 @@ int main(int argc, char **argv) {
     void (*rr)(void) = dlsym(h, "retro_run");
     if (!se||!sv||!sa||!sp||!si||!ri||!rl||!rr) { fprintf(stderr, "dlsym fail\n"); return 4; }
     se(environment); sv(video_refresh); sa(audio_batch); sp(input_poll); si(input_state);
+    /* R513：注册 progress 回调（core 加载进度） */
+    typedef void (*prog_fn)(const char*, float);
+    prog_fn pc = (prog_fn)dlsym(h, "retro_set_progress_callback");
+    if (pc) pc(+[](const char* task, float p){ fprintf(stderr, "PROGRESS [%s] %.2f\n", task?task:"(null)", p); });
     ri();
     /* retro_game_info: path, data, size, meta */
     struct { const char *path; const void *data; size_t size; const char *meta; } g;
@@ -62,6 +66,13 @@ int main(int argc, char **argv) {
     fprintf(stderr, "== retro_load_game(%s) reject_all=%d\n", argv[2], g_env_reject_all);
     int r = rl(&g);
     fprintf(stderr, "== retro_load_game ret=%d\n", r);
+    /* R513：dump 帧缓冲表（视频分配是否发生） */
+    { void **fa = (void**)dlsym(h, "g_fba_frame_addr");
+      int *fi = (int*)dlsym(h, "g_fba_frame_index");
+      unsigned *fe = (unsigned*)dlsym(h, "nFramesEmulated");
+      unsigned *fr = (unsigned*)dlsym(h, "nFramesRendered");
+      fprintf(stderr, "g_fba_frame_addr=%p [%p, %p] index=%d nEmu=%u nRnd=%u\n",
+              (void*)fa, fa?fa[0]:0, fa?fa[1]:0, fi?*fi:-1, fe?*fe:0, fr?*fr:0); }
     int i; for (i = 0; i < 120; i++) rr();
     fprintf(stderr, "== 120 frames done\n");
     return 0;
