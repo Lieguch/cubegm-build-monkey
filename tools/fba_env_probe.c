@@ -22,8 +22,13 @@ static int environment(unsigned cmd, void *data) {
     unsigned v0 = data ? *(unsigned*)data : 0;
     fprintf(stderr, "ENV cmd=%u (0x%x) *data=%#x\n", cmd, cmd, v0);
     if (!g_env_reject_all && data) {
-        if (cmd == 9) { *(const char**)data = g_sysdir; return 1; }          /* GET_SYSTEM_DIRECTORY */
-        if (cmd == 31) { *(const char**)data = "/sdcard/cubegm/saves"; return 1; } /* GET_SAVE_DIRECTORY */
+        if (cmd == 9)  { *(const char**)data = g_sysdir; return 1; }
+        if (cmd == 31) { *(const char**)data = "/sdcard/cubegm/saves"; return 1; }
+        if (cmd == 10) { *(unsigned*)data = 2; return 1; }                   /* SET_PIXEL_FORMAT: 接受 */
+        if (cmd == 37) { /* SET_GEOMETRY: 接受，不动 data */ return 1; }
+        if (cmd == 1)  { return 1; }                                          /* SET_ROTATION: 接受 */
+        if (cmd == 16) { return 0; }                                          /* SET_VARIABLES: 拒(同真机) */
+        if (cmd == 15) { return 0; }
     }
     return 0;
 }
