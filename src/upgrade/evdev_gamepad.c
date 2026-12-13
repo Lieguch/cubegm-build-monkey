@@ -39,6 +39,7 @@
 #include <dirent.h>
 #include <errno.h>
 #include <sys/ioctl.h>
+#include <sys/stat.h>   /* R518：fstat 校验设备是否仍在（热插拔） */
 #include <linux/input.h>
 #include <time.h>   /* time() —— cgm_evdev_open 失败退避的时间源（工厂侧已有此符号，不触「单侧未建模」门禁） */
 
