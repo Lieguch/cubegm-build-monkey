@@ -253,7 +253,17 @@ static void build_btn_order(int slot, const unsigned long *keyb)
 {
     int i, k = 0;
     g_btn_n[slot] = 0;
+    /* ① KEY_UP..KEY_DOWN（官方第一段） */
+    for (i = KEY_UP; i <= KEY_DOWN && k < 32; i++)
+        if (has_bit(keyb, i)) g_btn_code[slot][k++] = i;
+    /* ② BTN_MISC..KEY_MAX（官方第二段） */
     for (i = BTN_MISC; i < KEY_MAX && k < 32; i++)
+        if (has_bit(keyb, i)) g_btn_code[slot][k++] = i;
+    /* ③ 0..KEY_UP-1（官方第三段） */
+    for (i = 0; i < KEY_UP && k < 32; i++)
+        if (has_bit(keyb, i)) g_btn_code[slot][k++] = i;
+    /* ④ KEY_DOWN+1..BTN_MISC-1（官方第四段） */
+    for (i = KEY_DOWN + 1; i < BTN_MISC && k < 32; i++)
         if (has_bit(keyb, i)) g_btn_code[slot][k++] = i;
     g_btn_n[slot] = k;
 }
