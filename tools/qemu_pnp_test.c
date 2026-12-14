@@ -34,6 +34,15 @@
 #define TEST_MAX_DEV 8
 #define TEST_FD_BASE 100
 
+/* ★ 必须在 include evdev_gamepad.c 之前定义：那个头只在自己内部定义这两个宏，
+ *   而本文件的 vdev_t 结构体在它之前使用。数值与内核/evdev_gamepad.c 完全一致。 */
+#ifndef LONG_BITS
+#define LONG_BITS (sizeof(long) * 8u)
+#endif
+#ifndef BITS_TO_LONGS
+#define BITS_TO_LONGS(nr) (((nr) + LONG_BITS - 1u) / LONG_BITS)
+#endif
+
 typedef struct {
     int present;
     char dent[32];                 /* readdir 返回的 d_name，如 "event0" */
@@ -214,6 +223,21 @@ void RARCH_LOG(char *fmt, ...)
 
 #include "../src/upgrade/evdev_gamepad.c"
 
+/* ★ 立即撤销桩宏：evdev_gamepad.c 内部对 open/read/time 等的调用已在 include
+ *   时被宏替换成 t_*（宏展开发生在预处理期，只作用于那一次文本展开）。
+ *   若继续保留，本文件后续任何使用 `struct input_event.time`、
+ *   `sizeof(ev->time)`、普通变量名 `time` 的地方都会被误替换。
+ *   ⇒ include 之后立刻 #undef，桩只在 evdev_gamepad.c 的展开体内生效。 */
+#undef opendir
+#undef readdir
+#undef closedir
+#undef open
+#undef close
+#undef ioctl
+#undef read
+#undef fstat
+#undef time
+
 /* ---------------- 虚拟设备构造 ---------------- */
 
 static void keyb_set(unsigned long *kb, int code) { kb[code / LONG_BITS] |= 1UL << (code % LONG_BITS); }
@@ -266,10 +290,13 @@ static void vdev_ev(int da, unsigned short type, unsigned short code, int value)
     vdev_t *v = &g_vdev[da];
     int nq = (v->qt + 1) % 128;
     if (nq == v->qh) return;    /* 满 */
-    v->q[v->qt].type = type;
-    v->q[v->qt].code = code;
-    v->q[v->qt].value = value;
-    v->q[v->qt].time = 0;
+    {
+        struct input_event *ev = &v->q[v->qt];
+        ev->type = type;
+        ev->code = code;
+        ev->value = value;
+        ev->time = 0;   /* 桩宏已 #undef，此处 time 是真正的结构体字段 */
+    }
     v->qt = nq;
 }
 
