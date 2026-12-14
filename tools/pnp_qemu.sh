@@ -63,9 +63,24 @@ if [ ! -d "$V/rootfs/bin" ]; then
 fi
 
 echo "########## 4) 编 pnp_test（ARM 静态，连产品代码）##########"
+# ★★★ R535：测试必须链接**构成产物的同一份对象** `build/obj/cgm_evdev_gamepad.o`，
+#   而不是现场重编 `src/upgrade/evdev_gamepad.c`。
+#   差别是实质性的：
+#     · 用 .o ⇒ 测的正是被链接进 `rkgame.evdev.elf` 的机器码（同一份 flags/同一份宏）；
+#     · 现场重编 ⇒ 只是"源码能过测试"，产物里那份可能因为开关没开而根本没编进去
+#       （本轮真实的错：CGM_UPGRADE 默认关，产物里 0 个 evdev 符号，测试却全绿）。
+EVDEV_OBJ="$ROOT/build/obj/cgm_evdev_gamepad.o"
+if [ -f "$EVDEV_OBJ" ]; then
+    echo "  ★ 链接产物同款对象: $EVDEV_OBJ"
+    echo "    sha256 = $(sha256sum "$EVDEV_OBJ" | cut -d' ' -f1)"
+    LINK_SRC="$EVDEV_OBJ"
+else
+    echo "  ★★ 缺 $EVDEV_OBJ ⇒ 回退现场重编（测的不是产物里的那份）"
+    LINK_SRC="$ROOT/src/upgrade/evdev_gamepad.c"
+fi
 arm-linux-gnueabihf-gcc -O1 -static -march=armv7-a -mfpu=vfpv3-d16 -mfloat-abi=hard \
     -DCGM_ENABLE_EVDEV -I "$ROOT/src/upgrade" -I "$ROOT/src/compat" \
-    -o "$V/pnp_test" "$ROOT/tools/pnp_e2e_test.c" "$ROOT/src/upgrade/evdev_gamepad.c" \
+    -o "$V/pnp_test" "$ROOT/tools/pnp_e2e_test.c" "$LINK_SRC" \
     2> "$V/pnp_cc.log"
 RC=$?
 echo "  rc=$RC  $(stat -c%s "$V/pnp_test" 2>/dev/null || echo 0) B"
@@ -76,6 +91,24 @@ mkdir -p "$V/rootfs/proc" "$V/rootfs/sys" "$V/rootfs/tmp" "$V/rootfs/run" \
          "$V/rootfs/dev/pts" "$V/rootfs/dev/shm" \
          "$V/rootfs/mnt/sdcard/cubegm/lib"
 cp -a "$A/sdcard/." "$V/rootfs/mnt/sdcard/cubegm/" 2>/dev/null
+# ★★★ R535 根修（本轮最严重的违背）：**必须把我们的重建产物放进 SD 卡**。
+#   事故：此前 `bootchain/assets/sdcard/rkgame` 是**9 月 23 日的原厂二进制**
+#   （3,921,108 B / sha 8ff3b4b7），我却在日志里把 "open driver.so sucess"、
+#   "open drm!" 当成本方产物的行为汇报 —— 那些全是原厂 rkgame 打的。
+#   产物从未进入 QEMU，等于**没测产物**。
+#   修法：显式用 `RKGAME_ELF`（默认 build/rkgame.evdev.elf）覆盖 SD 卡上的 rkgame，
+#   并在启动前打印它的 sha256 与 evdev 符号数，作为"被测对象身份"的铁证。
+RKGAME_ELF="${RKGAME_ELF:-$ROOT/build/rkgame.evdev.elf}"
+if [ -f "$RKGAME_ELF" ]; then
+    cp -f "$RKGAME_ELF" "$V/rootfs/mnt/sdcard/cubegm/rkgame"
+    chmod +x "$V/rootfs/mnt/sdcard/cubegm/rkgame"
+    echo "  ★ 被测产物: $RKGAME_ELF"
+    echo "    size = $(stat -c%s "$V/rootfs/mnt/sdcard/cubegm/rkgame") B"
+    echo "    sha256 = $(sha256sum "$V/rootfs/mnt/sdcard/cubegm/rkgame" | cut -d' ' -f1)"
+    echo "    evdev 符号数 = $(arm-linux-gnueabihf-nm "$V/rootfs/mnt/sdcard/cubegm/rkgame" 2>/dev/null | grep -cE 'cgm_evdev_(open|poll|ready|state|devnode|btn_count)')"
+else
+    echo "  ★★ 警告：$RKGAME_ELF 不存在 ⇒ QEMU 里跑的会是**原厂 rkgame**，本轮结论对产物无效"
+fi
 # 手柄库（产品要读它做自适应匹配）
 cp -f "$ROOT/_sdcard_drop/latest_sram/cubegm/controller_db.txt" \
       "$V/rootfs/mnt/sdcard/cubegm/controller_db.txt" 2>/dev/null
