@@ -61,6 +61,17 @@
 #include <linux/uinput.h>
 
 /* 产品代码（真实实现，非桩） */
+/* ★ R529：内核 uapi 标准位图宏。产品 evdev_gamepad.c 在自己文件内定义，
+ *   但本测试是与它**并行编译的独立 TU**，看不到那些 #define ⇒ 这里补一份。
+ *   #ifndef 保护，若将来 evdev_gamepad.c 提到公共头里也不会重定义。 */
+#include <stdint.h>
+#ifndef LONG_BITS
+#define LONG_BITS (sizeof(long) * 8u)
+#endif
+#ifndef BITS_TO_LONGS
+#define BITS_TO_LONGS(nr) (((nr) + LONG_BITS - 1u) / LONG_BITS)
+#endif
+
 #include "cgm_upgrade.h"
 
 /* ★ 本测试程序是**独立可执行文件**（QEMU 里直接跑，不链 rkgame 主体）。
