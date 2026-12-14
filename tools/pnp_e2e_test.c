@@ -292,25 +292,21 @@ static int uinput_make_pad(uidev_t *out, unsigned short vid, unsigned short pid,
             if (sysname[0]) {
                 if (g_verbose)
                     fprintf(stderr, "      [uinput] UI_GET_SYSNAME = '%s'\n", sysname);
-                /* ② 扫 sysfs：/sys/devices/virtual/input/<sysname>/ 下找 event* */
+                /* ② 官方 sysfs 契约：/sys/class/input/<sysname>/eventN/ 是该设备
+                 *    的 event 子目录（uinput 创建设备时内核自己建）。
+                 *    直接列举它，得到唯一确定的 eventN —— 不扫全局、不猜编号。 */
                 for (tries = 0; tries < 300 && !out->devnode[0]; tries++) {
-                    DIR *d = opendir("/sys/class/input");
+                    char dirp[256];
+                    DIR *d;
                     struct dirent *de;
+                    snprintf(dirp, sizeof dirp, "/sys/class/input/%s", sysname);
+                    d = opendir(dirp);
                     if (d) {
                         while ((de = readdir(d)) != NULL) {
-                            char linkp[256], tgt[512];
-                            ssize_t L;
                             if (strncmp(de->d_name, "event", 5) != 0) continue;
-                            snprintf(linkp, sizeof linkp, "/sys/class/input/%s/device", de->d_name);
-                            L = readlink(linkp, tgt, sizeof tgt - 1);
-                            if (L <= 0) continue;
-                            tgt[L] = 0;
-                            /* device 链接指向 .../input/<sysname> 或以 <sysname> 结尾 */
-                            if (strstr(tgt, sysname)) {
-                                snprintf(out->devnode, sizeof out->devnode,
-                                         "/dev/input/%s", de->d_name);
-                                break;
-                            }
+                            snprintf(out->devnode, sizeof out->devnode,
+                                     "/dev/input/%s", de->d_name);
+                            break;
                         }
                         closedir(d);
                     }
@@ -318,34 +314,13 @@ static int uinput_make_pad(uidev_t *out, unsigned short vid, unsigned short pid,
                 }
             }
         }
-        /* ③ 最后兜底：若 sysfs 也没找到，按"最新出现的 eventN"取——
-         *   仍走 sysfs（列举 /sys/class/input/event*），不读 /proc、不猜文件名。 */
+        /* 兜底：若上面 UI_GET_SYSNAME+sysfs 都不成，**不猜 eventN**，直接报错退出。
+         *   ★ R526：原兜底"取最大 eventN"是错的——那时 /dev 下可能只有 event0（键盘），
+         *     拿到的是**别人的设备**，后续所有断言都在测错对象（表现为"产品打不开"）。
+         *     宁可 fail-closed，也不要用错误设备产生假结论。 */
         if (!out->devnode[0]) {
-            for (tries = 0; tries < 300 && !out->devnode[0]; tries++) {
-                DIR *d = opendir("/sys/class/input");
-                struct dirent *de;
-                int best = -1;
-                if (d) {
-                    while ((de = readdir(d)) != NULL) {
-                        int n;
-                        if (strncmp(de->d_name, "event", 5) != 0) continue;
-                        n = atoi(de->d_name + 5);
-                        if (n > best) best = n;
-                    }
-                    closedir(d);
-                }
-                if (best >= 0) {
-                    char cand[64];
-                    struct stat st;
-                    snprintf(cand, sizeof cand, "/dev/input/event%d", best);
-                    if (stat(cand, &st) == 0)
-                        snprintf(out->devnode, sizeof out->devnode, "%s", cand);
-                }
-                if (!out->devnode[0]) usleep(10000);
-            }
-        }
-        if (!out->devnode[0]) {
-            if (g_verbose) fprintf(stderr, "      [uinput] 无法定位 event 节点（sysfs 扫不到）\n");
+            if (g_verbose)
+                fprintf(stderr, "      [uinput] 无法定位 event 节点（sysfs 映射失败）\n");
             ioctl(fd, UI_DEV_DESTROY); close(fd); return -5;
         }
     }

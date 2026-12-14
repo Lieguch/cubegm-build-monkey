@@ -106,7 +106,15 @@ need_node() {   # need_node <path> <模块名>
 }
 case "$1" in
   start)
+    # ★★★ R526 根修：**必须先挂 sysfs**。
+    #   事故：原脚本只 `mount -t devtmpfs /dev`，没挂 /sys。
+    #   pnp_test 拿 UI_GET_SYSNAME 得到 "input19" 后要扫 /sys/class/input/... 才能
+    #   把 sysname 映射到 /dev/input/eventN；/sys 为空 ⇒ 映射失败 ⇒ 退到兜底
+    #   "取最大 eventN"，而此刻 /dev 下只有 event0（键盘）⇒ 所有手柄都指向 event0
+    #   ⇒ 产品 open 了键盘设备 ⇒ 30 台全失败，且失败样子看起来像"产品打不开设备"。
     mount -t devtmpfs devtmpfs /dev 2>&1
+    mount -t sysfs    sysfs    /sys 2>&1
+    mount -t proc     proc     /proc 2>&1
     mkdir -p /dev/dri /dev/snd /dev/input
     ld virtio_mmio
     ld drm; ld drm_kms_helper; ld drm_shmem_helper; ld virtio_gpu
