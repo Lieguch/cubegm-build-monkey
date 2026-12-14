@@ -406,11 +406,46 @@ static int test_one(db_row_t *row, int round, int seq, int with_hat_keys)
      *   表现为 "cgm_evdev_ready(0) = 0"。这不是产品缺陷，是**测试节奏不真实**。
      *   真机插拔就是秒级；本测试按真实节奏：插入后等 1.2s 再让产品枚举。 */
     usleep(1200000);
-    if (!cgm_evdev_ready(0)) {
-        fail_note("  %s 插入后 cgm_evdev_ready(0) = 0（产品未打开真实设备 %s）\n",
-                  tag, pad.devnode);
-        uinput_kill_pad(&pad);
-        return g_fail - fails0;
+    {
+        /* ★ R528 决定性诊断：直接调 open 看返回码，并把产品视角的现场打出来。
+         *   ready() 只是 open() 的包装，返回值 >=0 才算打开。 */
+        int rc_open = cgm_evdev_open(0);
+        if (g_first_probe2) {
+            g_first_probe2 = 0;
+            fprintf(stderr, "      [diag] 我造的=%s  cgm_evdev_open(0)=%d  devnode='%s'\n",
+                    pad.devnode, rc_open, cgm_evdev_devnode(0));
+            /* 我自己也用产品同样的 ioctl 读一遍，确认位图对不对 */
+            {
+                int tfd = open(pad.devnode, O_RDONLY | O_NONBLOCK);
+                if (tfd >= 0) {
+                    unsigned long kb[BITS_TO_LONGS(KEY_MAX + 1)];
+                    unsigned long ab[BITS_TO_LONGS(ABS_MAX + 1)];
+                    struct input_id id;
+                    char nm[128];
+                    memset(kb, 0, sizeof kb); memset(ab, 0, sizeof ab);
+                    int r1 = ioctl(tfd, EVIOCGBIT(EV_KEY, sizeof kb), kb);
+                    int r2 = ioctl(tfd, EVIOCGBIT(EV_ABS, sizeof ab), ab);
+                    int r3 = ioctl(tfd, EVIOCGID, &id);
+                    ioctl(tfd, EVIOCGNAME(sizeof nm - 1), nm);
+                    fprintf(stderr, "      [diag] EVIOCGBIT(KEY)=%d ABS=%d GID=%d name='%s' "
+                                    "BTN_SOUTH=%d BTN_MISC=%d KEYUP=%d ABS_X=%d\n",
+                            r1, r2, r3, nm,
+                            (int)((kb[BTN_SOUTH / LONG_BITS] >> (BTN_SOUTH % LONG_BITS)) & 1),
+                            (int)((kb[BTN_MISC / LONG_BITS] >> (BTN_MISC % LONG_BITS)) & 1),
+                            (int)((kb[KEY_UP / LONG_BITS] >> (KEY_UP % LONG_BITS)) & 1),
+                            (int)((ab[ABS_X / LONG_BITS] >> (ABS_X % LONG_BITS)) & 1));
+                    close(tfd);
+                } else {
+                    fprintf(stderr, "      [diag] 我自己也打不开 %s errno=%d\n", pad.devnode, errno);
+                }
+            }
+        }
+        if (rc_open < 0) {
+            fail_note("  %s 插入后 cgm_evdev_open(0) = %d（产品拒绝该设备 %s）\n",
+                      tag, rc_open, pad.devnode);
+            uinput_kill_pad(&pad);
+            return g_fail - fails0;
+        }
     }
     pass_note();
     /* ★ 自证：让产品自己报出它打开的是哪个设备 —— 不再靠我推测 */
