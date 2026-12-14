@@ -123,6 +123,14 @@ chmod +x "$V/rootfs/mnt/sdcard/cubegm/icube" "$V/rootfs/mnt/sdcard/cubegm/rkgame
 # 测试程序放 rootfs 根，离线可执行
 cp -f "$V/pnp_test" "$V/rootfs/pnp_test"
 chmod +x "$V/rootfs/pnp_test"
+# ★ R537：加入 DRM 能力探针（取自另一 agent 的 qemu-sim/probe/drm_probe.c）。
+#   为什么：driver.so 只打印 "DRM_IOCTL_MODE_CREATE_DUMB failed ret=-1"（ret 不是 errno），
+#   把"设备能力不匹配"说成"设备坏"。探针到 API 层把真实 errno 取回来。
+if [ -f "$ROOT/tools/drm_probe.c" ]; then
+    arm-linux-gnueabihf-gcc -O2 -static -march=armv7-a -mfpu=vfpv3-d16 -mfloat-abi=hard \
+        -o "$V/drm_probe" "$ROOT/tools/drm_probe.c" 2> "$V/drmprobe_cc.log" || echo "  drm_probe 编译失败"
+fi
+[ -f "$V/drm_probe" ] && { cp -f "$V/drm_probe" "$V/rootfs/drm_probe"; chmod +x "$V/rootfs/drm_probe"; }
 
 cat > "$V/rootfs/etc/init.d/S00cgmmod" <<'EOS'
 #!/bin/sh
@@ -164,6 +172,12 @@ case "$1" in
     log "--- /dev/input ---"; ls -l /dev/input 2>&1
     log "--- /dev/uinput ---"; ls -l /dev/uinput 2>&1
     need_node /dev/uinput uinput
+    # ★ R537：DRM 能力探针（取 CREATE_DUMB 真实 errno）
+    if [ -x /drm_probe ]; then
+        log "=== DRM PROBE START ==="
+        /drm_probe 2>&1
+        log "=== DRM PROBE END ==="
+    fi
     # ★ 关键：uinput 就绪后再跑端到端测试
     if [ -x /pnp_test ]; then
         log "=== PNP E2E START ==="
