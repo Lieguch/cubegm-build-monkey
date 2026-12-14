@@ -235,7 +235,8 @@ static int uinput_open_ctl(void)
  *   ★ 只上报段②(BTN_MISC 起)连续 maxidx+1 个键 + BTN_SOUTH，
  *     使"第 k 个枚举键 == BTN_MISC+k"，与 profile 的 N 精确对应。 */
 static int uinput_make_pad(uidev_t *out, unsigned short vid, unsigned short pid,
-                           const char *name, int maxidx, int with_hat, int with_axis)
+                           const char *name, int maxidx, int with_hat, int with_axis,
+                           int kbd_noise)
 {
     int fd, i;
     struct uinput_user_dev ud;
@@ -271,6 +272,16 @@ static int uinput_make_pad(uidev_t *out, unsigned short vid, unsigned short pid,
         if (ioctl(fd, UI_SET_KEYBIT, BTN_MISC + i) < 0) { close(fd); return -2; }
     }
     if (ioctl(fd, UI_SET_KEYBIT, BTN_SOUTH) < 0) { close(fd); return -2; }
+    /* ★★★ R534：**段①/段③ 必须也有键**，否则测不出四段式枚举缺陷。
+     *   实测教训：虚拟设备只填段②(BTN_MISC..) 时，"四段式"与"仅段②"两种实现
+     *   算出的结果**完全相同** ⇒ 故意破坏产品段顺序后门禁仍报 294 全绿（假绿）。
+     *   真机上的国产手柄会报 KEY_*（键盘式键码），正是 R517 修复针对的场景。
+     *   这两个键落在官方段①(KEY_UP=103) 与段③(KEY_A=30)，会**占编号并前移**，
+     *   使"第 N 个键"与"仅段②"的答案**必然不同** ⇒ 门禁能反证。 */
+    if (kbd_noise) {
+        if (ioctl(fd, UI_SET_KEYBIT, KEY_UP) < 0) { close(fd); return -2; }
+        if (ioctl(fd, UI_SET_KEYBIT, KEY_A) < 0) { close(fd); return -2; }
+    }
     if (with_hat) {
         ioctl(fd, UI_SET_ABSBIT, ABS_HAT0X);
         ioctl(fd, UI_SET_ABSBIT, ABS_HAT0Y);
@@ -484,7 +495,7 @@ static int nth_keycode_of_device(const unsigned long *keyb, int idx)
 }
 
 /* ---------------- 单台手柄端到端验证 ---------------- */
-static int test_one(db_row_t *row, int round, int seq, int with_hat_keys)
+static int test_one(db_row_t *row, int round, int seq, int kbd_noise)
 {
     unsigned short vid = (unsigned short)hex4v(row->vid);
     unsigned short pid = (unsigned short)hex4v(row->pid);
@@ -508,11 +519,17 @@ static int test_one(db_row_t *row, int round, int seq, int with_hat_keys)
     for (i = 0; i <= maxidx && i < 32; i++)
         mine_keyb[(BTN_MISC + i) / LONG_BITS] |= 1UL << ((BTN_MISC + i) % LONG_BITS);
     mine_keyb[BTN_SOUTH / LONG_BITS] |= 1UL << (BTN_SOUTH % LONG_BITS);
+    /* ★ R534：与 uinput_make_pad 的 kbd_noise 保持一致（段①/段③ 各一个键） */
+    if (kbd_noise) {
+        mine_keyb[KEY_UP / LONG_BITS] |= 1UL << (KEY_UP % LONG_BITS);
+        mine_keyb[KEY_A  / LONG_BITS] |= 1UL << (KEY_A  % LONG_BITS);
+    }
 
     /* 1) 真实插入 */
     if (uinput_make_pad(&pad, vid, pid, row->name, maxidx,
                         (row->hat_up || row->hat_dn || row->hat_lf || row->hat_rt) ? 1 : 0,
-                        (row->ax_up || row->ax_dn || row->ax_lf || row->ax_rt) ? 1 : 0) != 0) {
+                        (row->ax_up || row->ax_dn || row->ax_lf || row->ax_rt) ? 1 : 0,
+                        kbd_noise) != 0) {
         fail_note("  %s uinput 注册失败（errno=%d）\n", tag, errno);
         return g_fail - fails0;
     }
@@ -766,7 +783,7 @@ int main(int argc, char **argv)
         for (seq = 1; seq <= per && seq <= nall; seq++) {
             db_row_t *r = &all[idx[seq - 1]];
             int bf = g_fail, bp = g_pass;
-            test_one(r, round, seq, 0);
+            test_one(r, round, seq, ((seq % 3) == 0));   /* R534: 每3台1台带KEY_*干扰键 */
             printf("  %s %-26.26s %s:%s  断言 %d 通过 / %d 失败\n",
                    (g_fail == bf) ? "✅" : "❌", r->name[0] ? r->name : "(无名)",
                    r->vid, r->pid, g_pass - bp, g_fail - bf);
