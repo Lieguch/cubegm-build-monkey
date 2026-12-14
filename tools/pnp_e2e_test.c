@@ -571,11 +571,18 @@ static int test_one(db_row_t *row, int round, int seq, int with_hat_keys)
      *   但若 profile 索引超出，就会露馅），键数或第 N 个键必然对不上。
      *   期望值 = 我在 mine_keyb 上跑官方四段得到的键数（外部规格）。 */
     {
-        int want_n = count_bits(mine_keyb);
+        /* ★ R533：外部规格里**包含容量上限**——libretro udev_joypad.c 的
+         *   `UDEV_NUM_BUTTONS = 32`，枚举到 32 个就停（再多的键在 RetroArch 里
+         *   也没有编号可指）。产品的 `g_btn_code[4][32]` 与之一致。
+         *   所以期望值 = min(设备键数, 32)，而不是裸的设备键数。
+         *   实测触发：0378:0003 的 profile maxidx=31，设备有 32+1=33 个键
+         *   （BTN_MISC..+31 与 BTN_SOUTH），产品枚举 32 —— 与规格一致，非缺陷。 */
+        int raw_n = count_bits(mine_keyb);
+        int want_n = raw_n > 32 ? 32 : raw_n;
         int got_n = cgm_evdev_btn_count(0);
         if (got_n != want_n) {
-            fail_note("  %s 枚举键数不符：外部规格=%d，产品=%d（段顺序可能写错）\n",
-                      tag, want_n, got_n);
+            fail_note("  %s 枚举键数不符：外部规格=min(%d,32)=%d，产品=%d（段顺序可能写错）\n",
+                      tag, raw_n, want_n, got_n);
         } else {
             pass_note();
         }
