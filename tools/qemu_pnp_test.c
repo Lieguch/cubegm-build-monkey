@@ -295,7 +295,9 @@ static void vdev_ev(int da, unsigned short type, unsigned short code, int value)
         ev->type = type;
         ev->code = code;
         ev->value = value;
-        ev->time = 0;   /* 桩宏已 #undef，此处 time 是真正的结构体字段 */
+        /* 桩宏已 #undef，此处 time 是真正的结构体字段（struct timeval） */
+        ev->time.tv_sec = 0;
+        ev->time.tv_usec = 0;
     }
     v->qt = nq;
 }
