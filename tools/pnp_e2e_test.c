@@ -279,6 +279,40 @@ static int uinput_make_pad(uidev_t *out, unsigned short vid, unsigned short pid,
         ioctl(fd, UI_SET_ABSBIT, ABS_X);
         ioctl(fd, UI_SET_ABSBIT, ABS_Y);
     }
+    /* ★★★ R531 根因修复：**必须 UI_ABS_SETUP 设定量程**。
+     *
+     * 事故（实测 6 台失败）：profile 用绝对摇杆（`up_ax=-1`）的手柄，
+     *   "轴 UP/RIGHT 未生效"。产品侧代码是对的，根因在**我造的设备不带量程**：
+     *   不调 UI_ABS_SETUP 时内核给该轴的 absinfo 是 minimum=maximum=0，
+     *   产品 `cgm_evdev_open()` 里的
+     *       `if (ioctl(EVIOCGABS) == 0 && ai.maximum > ai.minimum)`
+     *   因此不成立 ⇒ `g_ax_cal[slot][axis][0] = -1`（标记"该轴不参与映射"）
+     *   ⇒ `ev_apply()` 的轴分支被整体跳过 ⇒ 注入任何值都不产生方向位。
+     *
+     * 修法：按真实手柄的量程设定 —— X/Y 轴 [-32768, 32767]、flat=1024，
+     *   hat [-1, 1]、flat=0。这正是内核 `input_set_abs_params()` 的标准参数，
+     *   与真机 USB 手柄一致（真机由 HID 描述符给出同样的量程）。 */
+    if (with_axis) {
+        struct uinput_abs_setup as;
+        memset(&as, 0, sizeof as);
+        as.code = ABS_X;
+        as.absinfo.minimum = -32768; as.absinfo.maximum = 32767;
+        as.absinfo.flat = 1024; as.absinfo.fuzz = 16;
+        as.absinfo.value = 0;
+        if (ioctl(fd, UI_ABS_SETUP, &as) < 0) { close(fd); return -6; }
+        as.code = ABS_Y;
+        if (ioctl(fd, UI_ABS_SETUP, &as) < 0) { close(fd); return -6; }
+    }
+    if (with_hat) {
+        struct uinput_abs_setup as;
+        memset(&as, 0, sizeof as);
+        as.code = ABS_HAT0X;
+        as.absinfo.minimum = -1; as.absinfo.maximum = 1;
+        as.absinfo.flat = 0; as.absinfo.fuzz = 0; as.absinfo.value = 0;
+        if (ioctl(fd, UI_ABS_SETUP, &as) < 0) { close(fd); return -6; }
+        as.code = ABS_HAT0Y;
+        if (ioctl(fd, UI_ABS_SETUP, &as) < 0) { close(fd); return -6; }
+    }
 
     /* 设备身份：优先 uinput_setup（4.4+ 支持 VID/PID/name） */
     memset(&usetup, 0, sizeof usetup);
