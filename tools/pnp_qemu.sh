@@ -90,19 +90,34 @@ cat > "$V/rootfs/etc/init.d/S00cgmmod" <<'EOS'
 #!/bin/sh
 # ★ 本项目新增（不是原厂文件，红线遵守）。
 #   真机上这些驱动由内核 built-in 提供；本沙箱加载**同版本内核的真实模块**。
+#
+# ★★★ R524 根修：**不得用 `2>/dev/null` 掩盖 modprobe 失败**。
+#   事故：R523 版本里 `ld() { modprobe "$1" 2>/dev/null; }` 把错误全吞掉，
+#   表现为 `/dev/uinput` 不存在但日志无任何线索 ⇒ 白跑一轮。
+#   现在：每次 modprobe 都打到串口；最终校验关键节点是否出现，缺失即打印 dmesg 末段。
 log() { echo "cmdmod: $*"; }
-ld() { modprobe "$1" 2>/dev/null; }
+ld() {
+    if modprobe "$1" 2>&1; then log "modprobe $1 OK"
+    else log "!!! modprobe $1 FAILED"; fi
+}
+need_node() {   # need_node <path> <模块名>
+    if [ -e "$1" ]; then log "节点就绪 $1"
+    else log "!!! 缺节点 $1（模块 $2）"; dmesg | tail -25; fi
+}
 case "$1" in
   start)
-    mount -t devtmpfs devtmpfs /dev 2>/dev/null
+    mount -t devtmpfs devtmpfs /dev 2>&1
     mkdir -p /dev/dri /dev/snd /dev/input
     ld virtio_mmio
     ld drm; ld drm_kms_helper; ld drm_shmem_helper; ld virtio_gpu
     ld snd; ld snd_pcm; ld snd_dummy
-    ld uinput
+    ld input_core 2>/dev/null || true
+    ld evdev
     ld joydev
-    log "--- /dev/input ---"; ls -l /dev/input 2>/dev/null
-    log "--- /dev/uinput ---"; ls -l /dev/uinput 2>/dev/null
+    ld uinput
+    log "--- /dev/input ---"; ls -l /dev/input 2>&1
+    log "--- /dev/uinput ---"; ls -l /dev/uinput 2>&1
+    need_node /dev/uinput uinput
     # ★ 关键：uinput 就绪后再跑端到端测试
     if [ -x /pnp_test ]; then
         log "=== PNP E2E START ==="
@@ -133,7 +148,14 @@ timeout "$SECS" qemu-system-arm -M virt -cpu cortex-a7 -m 2048 \
 echo "  qemu rc=$?（124=超时未退，正常）  行数=$(wc -l < "$V/pnp_boot.log")"
 
 echo "########## 8) 结果判定 ##########"
-hit() { c=$(grep -acE "$2" "$V/pnp_boot.log" 2>/dev/null || echo 0); [ "$c" -gt 0 ] && printf "  ✓ [%3d] %s\n" "$c" "$1" || printf "  · [  0] %s\n" "$1"; }
+# ★ R524：原写法 `c=$(grep -acE ... || echo 0)` 在 grep 无匹配时返回 "0\n0"（grep 自己
+#   也打一行 0），导致 `[ "$c" -gt 0 ]` 报 "Illegal number"。改为纯 grep -c 并兜底。
+hit() {
+    c=$(grep -acE "$2" "$V/pnp_boot.log" 2>/dev/null)
+    [ -n "$c" ] || c=0
+    if [ "$c" -gt 0 ] 2>/dev/null; then printf "  ✓ [%3d] %s\n" "$c" "$1"
+    else printf "  · [  0] %s\n" "$1"; fi
+}
 hit "内核起来"                "Linux version [0-9]"
 hit "uinput 设备节点"          "/dev/uinput"
 hit "evdev db 载入"            "db 载入 [0-9]+ 条 profile"
