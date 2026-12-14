@@ -92,6 +92,9 @@ static int g_fd[4] = { -1, -1, -1, -1 };
 /* ★★★ R518：设备归属表（st_rdev）—— 同一条物理设备只归最低号 slot。
  *   0 = 空槽。拔出后由 cgm_evdev_revalidate() 清零，让新设备可重新占位。 */
 static unsigned long long g_owner_rdev[4];
+/* ★ R527：记录每个 slot 实际打开的 /dev/input/eventN，供诊断/端到端测试自证
+ *   "产品打开的是不是我造的那台"。纯观测，不参与任何逻辑判断。 */
+static char g_devpath[4][32];
 
 static unsigned int g_key[4];
 static int g_btn_code[4][32];     /* 序号 → keycode */
@@ -409,6 +412,9 @@ int cgm_evdev_open(int slot)
         build_btn_order(slot, keyb);
         g_fd[slot] = fd;
         g_key[slot] = 0;
+        /* R527：记录真实路径（观测用） */
+        { size_t L = strlen(path); if (L >= sizeof g_devpath[slot]) L = sizeof g_devpath[slot] - 1;
+          memcpy(g_devpath[slot], path, L); g_devpath[slot][L] = 0; }
         /* ★ R322：摇杆绝对轴校准——center=(min+max)/2；flat=max(内核 flat, 量程/32)，
          *   防"静止值≠center"与"flat=0 噪声"把方向钉死（16 号 trace DOWN 恒按根因）。 */
         {
@@ -461,6 +467,15 @@ unsigned int cgm_evdev_state(int slot)
 {
     if (slot < 0 || slot > 3) return 0;
     return g_key[slot];
+}
+
+/* ★ R527：该 slot 实际打开的 device node（"/dev/input/eventN"），未打开返回 ""。
+ *   纯观测接口：让端到端测试能自证"产品打开的是不是我造的那台设备"，
+ *   而不是靠日志推测（上一轮 30 台全测了键盘，正是因为无法自证）。 */
+const char *cgm_evdev_devnode(int slot)
+{
+    if (slot < 0 || slot > 3) return "";
+    return g_devpath[slot];
 }
 
 /* ---------------- 事件 → rkgame 位域 ----------------
@@ -595,6 +610,7 @@ unsigned int cgm_evdev_poll(int slot)
             g_owner_rdev[slot] = 0;
             g_match[slot] = NULL;
             g_key[slot] = 0;
+            g_devpath[slot][0] = 0;
             (void)cgm_evdev_open(slot);      /* 立刻尝试接住新设备（热插拔） */
             return (int)g_key[slot];
         }
@@ -608,6 +624,7 @@ unsigned int cgm_evdev_poll(int slot)
             g_owner_rdev[slot] = 0;
             g_match[slot] = NULL;
             g_key[slot] = 0;
+            g_devpath[slot][0] = 0;
         }
         return (int)g_key[slot];
     }

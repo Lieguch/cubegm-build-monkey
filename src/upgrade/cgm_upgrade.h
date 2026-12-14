@@ -94,6 +94,10 @@ const char *cgm_evdev_profile_name(int slot);
  *   返回 rkgame 位域（RK_* 常量）；slot 非法返回 0。 */
 unsigned int cgm_evdev_state(int slot);
 
+/* ★ R527：该 slot 实际打开的 device node（如 "/dev/input/event3"），未打开返回 ""。
+ *   纯观测接口，不参与逻辑。端到端测试用它自证"产品打开的是不是我造的设备"。 */
+const char *cgm_evdev_devnode(int slot);
+
 #ifdef __cplusplus
 }
 #endif

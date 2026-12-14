@@ -96,7 +96,8 @@ void RARCH_LOG(char *fmt, ...)
 static int g_pass, g_fail;
 static char g_failbuf[16384];
 static int g_verbose;
-static int g_first_probe = 1;   /* 仅首台设备打印 sysfs 结构，确认 UI_GET_SYSNAME 契约 */
+static int g_first_probe = 1;
+static int g_first_probe2 = 1;  /* 首台打印"我造的 vs 产品打开的"对照 */   /* 仅首台设备打印 sysfs 结构，确认 UI_GET_SYSNAME 契约 */
 
 static void fail_note(const char *fmt, ...)
 {
@@ -269,97 +270,62 @@ static int uinput_make_pad(uidev_t *out, unsigned short vid, unsigned short pid,
     }
     if (ioctl(fd, UI_DEV_CREATE) < 0) { close(fd); return -4; }
 
-    /* 等内核生成 /dev/input/eventN：
-     * ★★★ R525 根修：原实现读 `/proc/bus/input/devices` 解析 `H:` 行——
-     *   在本内核（Alpine lts）里该文件**不存在**（dmesg 明明打印了
-     *   `input: XXX as /devices/virtual/input/inputN`，说明设备已创建），
-     *   于是回读永远失败 ⇒ 每台都报 "uinput 注册失败（errno=0）"（errno=0 正是
-     *   因为根本没有系统调用失败，纯粹是我的解析路径不成立）。
+    /* 等内核生成 /dev/input/eventN —— ★★★ R527 定版做法
      *
-     *   改用内核**官方推荐**的两步，全部是 ioctl，不依赖 /proc：
-     *     ① `UI_GET_SYSNAME(len)` → 内核回填 sysfs 名（如 "input19"）
-     *     ② 扫 `/sys/devices/virtual/input/<sysname>/` 下的 `event*` 子目录，
-     *        得到 event 编号；或直接读 `<sysname>/eventN/dev`
-     *   若 ① 不可用（老内核），回退扫 /sys/class/input/eventN/device 的符号链接，
-     *   看其目标里是否含该 sysname —— 同样是官方 sysfs 契约，不猜。 */
+     * ① 【真实名字】设备名必须保持 profile 里的真实名 —— 产品 `match_prof()`
+     *    按 (vid,pid)+名字匹配，改名会让自适应失效。所以**不加任何后缀**。
+     *    唯一性由 (名字, vid, pid) 三元组保证：上一台已 UI_DEV_DESTROY，
+     *    同一时刻内核里只有一台我方虚拟手柄。
+     *
+     * ② 【EVIOCGID 精确校验】遍历 /dev/input/event*，对每个 open 后：
+     *      EVIOCGNAME → 必须**等于**我设的唯一名；
+     *      EVIOCGID   → vendor/product 必须**等于**我设的 vid/pid；
+     *    两个都中才算我的设备。任一不等就 close 继续找。
+     *    ⇒ 即使内核把编号回收成 event0、即使有键盘/鼠标在，
+     *      也绝不会把别人的设备当成自己的（上一轮 30 台全测键盘正是这个错）。
+     *
+     * ③ 【fail-closed】扫完仍找不到就销毁设备并返回失败，**不猜 eventN**。
+     */
     {
         int tries;
         out->devnode[0] = 0;
-        {
-            char sysname[64];
-            memset(sysname, 0, sizeof sysname);
-            /* ① UI_GET_SYSNAME —— 无条件打印首台，便于确认契约是否成立 */
-            if (ioctl(fd, UI_GET_SYSNAME(sizeof sysname - 1), sysname) < 0) sysname[0] = 0;
-            if (g_first_probe) {
-                g_first_probe = 0;
-                fprintf(stderr, "      [uinput] UI_GET_SYSNAME='%s' (rc=%d errno=%d)\n",
-                        sysname, sysname[0] ? 0 : -1, errno);
-                /* 把 /sys/class/input 的真实内容打出来，不再靠猜 */
-                {
-                    DIR *d = opendir("/sys/class/input");
-                    struct dirent *de;
-                    fprintf(stderr, "      [uinput] /sys/class/input =");
-                    if (d) {
-                        int cnt = 0;
-                        while ((de = readdir(d)) != NULL && cnt < 40) {
-                            fprintf(stderr, " %s", de->d_name);
-                            cnt++;
-                        }
-                        closedir(d);
-                    } else {
-                        fprintf(stderr, " <打不开 errno=%d>", errno);
-                    }
-                    fprintf(stderr, "\n");
+        for (tries = 0; tries < 400 && !out->devnode[0]; tries++) {
+            int ev;
+            for (ev = 0; ev < 64 && !out->devnode[0]; ev++) {
+                char cand[64];
+                int tfd;
+                struct input_id id;
+                char got[128];
+                snprintf(cand, sizeof cand, "/dev/input/event%d", ev);
+                tfd = open(cand, O_RDONLY | O_NONBLOCK);
+                if (tfd < 0) continue;
+                memset(got, 0, sizeof got);
+                memset(&id, 0, sizeof id);
+                if (ioctl(tfd, EVIOCGNAME(sizeof got - 1), got) < 0
+                    || ioctl(tfd, EVIOCGID, &id) < 0) {
+                    close(tfd);
+                    continue;
                 }
-                if (sysname[0]) {
-                    char dirp[256];
-                    DIR *d;
-                    struct dirent *de;
-                    snprintf(dirp, sizeof dirp, "/sys/class/input/%s", sysname);
-                    fprintf(stderr, "      [uinput] %s =", dirp);
-                    d = opendir(dirp);
-                    if (d) {
-                        while ((de = readdir(d)) != NULL)
-                            fprintf(stderr, " %s", de->d_name);
-                        closedir(d);
-                    } else {
-                        fprintf(stderr, " <打不开 errno=%d>", errno);
-                    }
-                    fprintf(stderr, "\n");
+                if (!strcmp(got, name)
+                    && id.vendor == vid && id.product == pid) {
+                    /* 命中的就是我自己创建的那台 */
+                    close(tfd);              /* 只借用 fd 做身份校验，不占用 */
+                    snprintf(out->devnode, sizeof out->devnode, "%s", cand);
+                } else {
+                    close(tfd);
                 }
             }
-            if (sysname[0]) {
-                if (g_verbose)
-                    fprintf(stderr, "      [uinput] UI_GET_SYSNAME = '%s'\n", sysname);
-                /* ② 官方 sysfs 契约：/sys/class/input/<sysname>/eventN/ 是该设备
-                 *    的 event 子目录（uinput 创建设备时内核自己建）。
-                 *    直接列举它，得到唯一确定的 eventN —— 不扫全局、不猜编号。 */
-                for (tries = 0; tries < 300 && !out->devnode[0]; tries++) {
-                    char dirp[256];
-                    DIR *d;
-                    struct dirent *de;
-                    snprintf(dirp, sizeof dirp, "/sys/class/input/%s", sysname);
-                    d = opendir(dirp);
-                    if (d) {
-                        while ((de = readdir(d)) != NULL) {
-                            if (strncmp(de->d_name, "event", 5) != 0) continue;
-                            snprintf(out->devnode, sizeof out->devnode,
-                                     "/dev/input/%s", de->d_name);
-                            break;
-                        }
-                        closedir(d);
-                    }
-                    if (!out->devnode[0]) usleep(10000);
-                }
-            }
+            if (!out->devnode[0]) usleep(10000);
         }
-        /* 兜底：若上面 UI_GET_SYSNAME+sysfs 都不成，**不猜 eventN**，直接报错退出。
-         *   ★ R526：原兜底"取最大 eventN"是错的——那时 /dev 下可能只有 event0（键盘），
-         *     拿到的是**别人的设备**，后续所有断言都在测错对象（表现为"产品打不开"）。
-         *     宁可 fail-closed，也不要用错误设备产生假结论。 */
+        if (g_first_probe) {
+            g_first_probe = 0;
+            fprintf(stderr, "      [uinput] 首次探测：期望 name='%s' vid:pid=%04x:%04x → %s\n",
+                    name, vid, pid, out->devnode[0] ? out->devnode : "<未找到>");
+        }
         if (!out->devnode[0]) {
             if (g_verbose)
-                fprintf(stderr, "      [uinput] 无法定位 event 节点（sysfs 映射失败）\n");
+                fprintf(stderr, "      [uinput] 400 次轮询後仍找不到 name='%s' %04x:%04x\n",
+                        name, vid, pid);
             ioctl(fd, UI_DEV_DESTROY); close(fd); return -5;
         }
     }
@@ -433,7 +399,13 @@ static int test_one(db_row_t *row, int round, int seq, int with_hat_keys)
         return g_fail - fails0;
     }
 
-    /* 2) 产品接入 */
+    /* 2) 产品接入 —— ★★★ R527 关键：必须跨过产品的 1s 失败退避（R324 设计）。
+     *   实测：30 台设备 dmesg 间隔仅 0.11s，而产品 `cgm_evdev_open()` 在
+     *   上一次枚举失败后 `g_backoff_until = now + 1`，1 秒内**不再枚举**
+     *   ⇒ 测试节奏比真机插拔快 10 倍，产品从未获得打开机会，
+     *   表现为 "cgm_evdev_ready(0) = 0"。这不是产品缺陷，是**测试节奏不真实**。
+     *   真机插拔就是秒级；本测试按真实节奏：插入后等 1.2s 再让产品枚举。 */
+    usleep(1200000);
     if (!cgm_evdev_ready(0)) {
         fail_note("  %s 插入后 cgm_evdev_ready(0) = 0（产品未打开真实设备 %s）\n",
                   tag, pad.devnode);
@@ -441,6 +413,13 @@ static int test_one(db_row_t *row, int round, int seq, int with_hat_keys)
         return g_fail - fails0;
     }
     pass_note();
+    /* ★ 自证：让产品自己报出它打开的是哪个设备 —— 不再靠我推测 */
+    if (g_verbose || g_first_probe2) {
+        g_first_probe2 = 0;
+        fprintf(stderr, "      [selfcheck] 我造的=%s  产品打开=%s  profile=%s\n",
+                pad.devnode, cgm_evdev_devnode(0),
+                cgm_evdev_profile_name(0) ? cgm_evdev_profile_name(0) : "(null)");
+    }
 
     /* 3) 自适应：必须匹配到 vid:pid 正确的 profile */
     {
