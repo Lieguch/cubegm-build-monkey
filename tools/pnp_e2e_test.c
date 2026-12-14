@@ -280,7 +280,7 @@ static int uinput_make_pad(uidev_t *out, unsigned short vid, unsigned short pid,
      *     ② 扫 `/sys/devices/virtual/input/<sysname>/` 下的 `event*` 子目录，
      *        得到 event 编号；或直接读 `<sysname>/eventN/dev`
      *   若 ① 不可用（老内核），回退扫 /sys/class/input/eventN/device 的符号链接，
-     *   看其目标里是否含该 sysname —— 同样是官方 sysfs 契约，不猜。
+     *   看其目标里是否含该 sysname —— 同样是官方 sysfs 契约，不猜。 */
     {
         int tries;
         out->devnode[0] = 0;
