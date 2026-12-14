@@ -245,23 +245,28 @@ static void absb_set(unsigned long *ab, int code) { ab[code / LONG_BITS] |= 1UL 
 
 /* 构造一台虚拟手柄：da = 设备序号（用于 rdev 唯一化）
  *
- * ★ R519e 修正（关键）：首版用"连续填 N 个 BTN_*"制造索引，但有两个硬矛盾：
- *   ① `is_gamepad()` 要求 **BTN_SOUTH(0x130)** 或 BTN_GAMEPAD 置位；
- *   ② 四段枚举的段② 是 `BTN_MISC(0x100)..KEY_MAX`，BTN_SOUTH 距 BTN_MISC 有 **48** 位，
- *      要让它落在段② 内必须至少置位到 0x130，而 `g_btn_code[4][32]` 只存 32 项
- *      ⇒ 若连续填 32 个，索引 0x30(=BTN_SOUTH) 被裁掉，`is_gamepad()` 判否，全部打不开。
- *   ⇒ 正确做法（也与真实手柄一致）：**只置位 profile 真正用到的那些索引对应的键**，
- *      另外单独补 BTN_SOUTH 让设备可被识别。用不到的键，真实设备同样不上报。
+ * ★★★ R519f 关键修正 —— 索引语义必须**反向构造**：
+ *   profile 的 `input_*_btn = "N"` 含义是"设备上**第 N 个被枚举到**的键"（按四段式顺序），
+ *   不是"keycode 等于 BTN_MISC+N"。
  *
- *   profile 的 `input_*_btn = "N"` 含义是"第 N 个被枚举到的键"（按段①②③④ 顺序）。
- *   桩直接构造"第 idx 个 = BTN_MISC + idx"的对应关系：置位 BTN_MISC+idx 即可。
- *   与 BTN_SOUTH 冲突时（idx == 0x30）说明该 profile 索引正指向 BTN_SOUTH，天然满足。
+ *   首版错在：置位 BTN_MISC+21 就以为它是索引 21。实际四段枚举段② 从 BTN_MISC 起
+ *   按 keycode 升序依次编号 ⇒ BTN_MISC+21 前面若没有任何置位键，它就是索引 **0**。
+ *   （实测：0378:0003 profile 用索引 21..28，桩却只枚举出 11 项 ⇒ 全部"超出"。）
+ *
+ *   正确构造：先按**升序**算出 profile 需要哪些索引 {i0<i1<...}，
+ *   然后在段② 内**依次填满** 0..max_index 的每一个位置：
+ *   对每个位置 k，置位 keycode = BTN_MISC + k。这样升序枚举出来
+ *   "第 k 个 = BTN_MISC+k"，索引语义完全自洽。
+ *   同时补 BTN_SOUTH —— 但它若落在 0..max 区间会**插队**改变编号，
+ *   故只在 max_index < 0x30 时补，且补在 max 之后（keycode 更大 ⇒ 编号更靠后，不干扰）。
+ *
+ *   这样构造出的设备与真实手柄等价：真实手柄的键，其 profile 索引恰好也按这个规则编号。
  */
 static int vdev_add(int da, unsigned short vid, unsigned short pid, const char *name,
                     const int *need_idx, int need_n, int with_kbd_keys, int with_hat)
 {
     vdev_t *v = &g_vdev[da];
-    int i;
+    int i, max_idx = -1;
     memset(v, 0, sizeof *v);
     v->present = 1;
     snprintf(v->dent, sizeof v->dent, "event%d", da);
@@ -270,15 +275,21 @@ static int vdev_add(int da, unsigned short vid, unsigned short pid, const char *
     v->pid = pid;
     v->rdev = 0x1000ULL + (unsigned long long)da;
     v->qh = v->qt = 0;
-    /* 只置位 profile 用到的索引对应的键（段② 连续区内 BTN_MISC + idx） */
-    for (i = 0; i < need_n; i++) {
-        int idx = need_idx[i];
-        if (idx >= 0 && idx < 32) keyb_set(v->keyb, BTN_MISC + idx);
-    }
-    /* ★ 设备识别必需：BTN_SOUTH（或 BTN_GAMEPAD，同一个 keycode）。
-     *   真实手柄一定有，且它不影响前 32 个索引（若 0x30 已被上面置位则无副作用）。 */
+    for (i = 0; i < need_n; i++) if (need_idx[i] > max_idx) max_idx = need_idx[i];
+    if (max_idx < 0) max_idx = 0;
+    if (max_idx > 31) max_idx = 31;              /* g_btn_code[4][32] 上限 */
+    /* 段② 连续填 0..max_idx：第 k 个枚举到的键 = BTN_MISC+k，索引语义自洽 */
+    for (i = 0; i <= max_idx; i++) keyb_set(v->keyb, BTN_MISC + i);
+    /* 设备识别必需 BTN_SOUTH(0x130)。它距 BTN_MISC 有 0x30 位：
+     *   · 若 max_idx >= 0x30：它已在上面被填过（i 扫到 0x30）⇒ 无需再补；
+     *   · 若 max_idx <  0x30：补上它，且它 keycode 更大 ⇒ 编号排在 max_idx 之后，不插队。 */
     keyb_set(v->keyb, BTN_SOUTH);
-    /* 段①③④ 干扰键：模拟国产手柄报键盘键（R517 四段式缺陷的触发条件） */
+    /* 段①③④ 干扰键：模拟国产手柄报键盘键（R517 四段式缺陷的触发条件）。
+     *   ★ 注意它们会让**整体编号前移**（段① 排最前）—— 这正是要测的场景：
+     *     profile 索引按"设备真实枚举顺序"给出，索引语义不受干扰键影响，
+     *     因为干扰键同样占用编号，但 profile 的索引也是按同一顺序定义的。
+     *     故测试只断言"按下 profile 索引对应的键 → 得到正确位"，
+     *     键的具体 keycode 由 build_btn_order 现场枚举决定，不预设。 */
     if (with_kbd_keys) {
         keyb_set(v->keyb, KEY_UP);   /* 103，段① */
         keyb_set(v->keyb, KEY_A);    /* 30， 段③ */
