@@ -287,8 +287,46 @@ static int uinput_make_pad(uidev_t *out, unsigned short vid, unsigned short pid,
         {
             char sysname[64];
             memset(sysname, 0, sizeof sysname);
-            /* ① UI_GET_SYSNAME */
+            /* ① UI_GET_SYSNAME —— 无条件打印首台，便于确认契约是否成立 */
             if (ioctl(fd, UI_GET_SYSNAME(sizeof sysname - 1), sysname) < 0) sysname[0] = 0;
+            if (g_first_probe) {
+                g_first_probe = 0;
+                fprintf(stderr, "      [uinput] UI_GET_SYSNAME='%s' (rc=%d errno=%d)\n",
+                        sysname, sysname[0] ? 0 : -1, errno);
+                /* 把 /sys/class/input 的真实内容打出来，不再靠猜 */
+                {
+                    DIR *d = opendir("/sys/class/input");
+                    struct dirent *de;
+                    fprintf(stderr, "      [uinput] /sys/class/input =");
+                    if (d) {
+                        int cnt = 0;
+                        while ((de = readdir(d)) != NULL && cnt < 40) {
+                            fprintf(stderr, " %s", de->d_name);
+                            cnt++;
+                        }
+                        closedir(d);
+                    } else {
+                        fprintf(stderr, " <打不开 errno=%d>", errno);
+                    }
+                    fprintf(stderr, "\n");
+                }
+                if (sysname[0]) {
+                    char dirp[256];
+                    DIR *d;
+                    struct dirent *de;
+                    snprintf(dirp, sizeof dirp, "/sys/class/input/%s", sysname);
+                    fprintf(stderr, "      [uinput] %s =", dirp);
+                    d = opendir(dirp);
+                    if (d) {
+                        while ((de = readdir(d)) != NULL)
+                            fprintf(stderr, " %s", de->d_name);
+                        closedir(d);
+                    } else {
+                        fprintf(stderr, " <打不开 errno=%d>", errno);
+                    }
+                    fprintf(stderr, "\n");
+                }
+            }
             if (sysname[0]) {
                 if (g_verbose)
                     fprintf(stderr, "      [uinput] UI_GET_SYSNAME = '%s'\n", sysname);
