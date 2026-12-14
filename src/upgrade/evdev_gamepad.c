@@ -454,6 +454,15 @@ const char *cgm_evdev_profile_name(int slot)
     return g_match[slot] ? g_match[slot]->name : NULL;
 }
 
+/* ★ R521：纯状态读取（无 IO）。端到端测试注入真实事件后靠它断言位域，
+ *   不能靠 poll 的返回值——poll 无事件时返回同一值，无法区分
+ *   "没读到事件" 与 "读到了但状态未变"。 */
+unsigned int cgm_evdev_state(int slot)
+{
+    if (slot < 0 || slot > 3) return 0;
+    return g_key[slot];
+}
+
 /* ---------------- 事件 → rkgame 位域 ----------------
  * ★ R322 语义定案（16 号 trace 根因）：旧实现在三处把"释放/回中"事件映射成 0
  *   —— 置位后永不清除 ⇒ 方向键永久卡死（tag=K 358/358 恒 0x40；第 6 轮 0xf0

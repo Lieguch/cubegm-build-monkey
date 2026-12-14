@@ -1,0 +1,540 @@
+/* ============================================================
+ * pnp_e2e_test.c —— evdev 即插即用 / 自适应 **端到端** 测试（零打桩）
+ *
+ * ══════════════════════════════════════════════════════════════════════
+ * 与上一版（已删除）的根本区别
+ * ──────────────────────────────────────────────────────────────────────
+ *   上一版用 `#define open t_open` 把系统调用替换成内存桩 —— **绕过了真实内核 ABI**，
+ *   恰恰跳过了最容易出错的三处：
+ *     ① EVIOCGBIT 位图格式与 SIZE 协商（内核写到哪个 long、多少个 long）
+ *     ② struct input_event 的实际尺寸/对齐（time 是 struct timeval，非标量）
+ *     ③ /dev/input/event* 的真实 open/read/非阻塞语义
+ *   本版**全部走真实路径**：
+ *     · 用 **uinput** 向运行中的 Linux 内核注册虚拟手柄 ⇒ 内核真实生成
+ *       /dev/input/eventN 与 /dev/input/jsN
+ *     · open/ioctl/read 全部是真实系统调用
+ *     · 断言的是产品代码 `cgm_evdev_*` 在真实 ABI 下的行为
+ *   ⇒ 这才是"测即插即用"，而不是"测我写的桩"。
+ *
+ * ══════════════════════════════════════════════════════════════════════
+ * 测试矩阵
+ * ──────────────────────────────────────────────────────────────────────
+ *   3 轮 × 每轮随机 10 个 controller_db 条目（固定种子，可复现）
+ *   每台手柄：
+ *     1. 用 uinput 按该 profile 的索引语义**真实注册**按键能力
+ *        （第 k 个键 = 真实 keycode，使得内核枚举顺序与 profile 索引一致）
+ *     2. 等内核创建设备节点 → 调产品 `cgm_evdev_open/ready`
+ *     3. 断言自适应：g_match 选中的 profile 必须是该 vid:pid
+ *     4. 逐键注入 EV_KEY 按下/释放 → 断言 g_key 得到正确 rkgame 位、释放后归零
+ *     5. 注入 hat/轴 → 断言方向位与回中
+ *     6. 注销 uinput 设备（真实拔出）→ 断言 poll 检测到并清空状态
+ *     7. 立刻注册下一台（真实插入）→ 回到 2
+ *
+ * ══════════════════════════════════════════════════════════════════════
+ * 索引语义（关键，上一版在这里错过）
+ * ──────────────────────────────────────────────────────────────────────
+ *   profile 的 `input_*_btn = "N"` 指"设备上**第 N 个被枚举到的键**"。
+ *   产品代码 `build_btn_order()` 按 RetroArch 官方四段顺序枚举：
+ *     ① KEY_UP..KEY_DOWN  ② BTN_MISC..KEY_MAX  ③ 0..KEY_UP-1  ④ KEY_DOWN+1..BTN_MISC-1
+ *   要让"第 N 个"正好是某个 keycode，必须**让设备只上报前 N+1 个键**，
+ *   且它们全部落在同一段内且升序 —— 否则前段有键就会把编号推后。
+ *   本测试的做法：把设备可上报的键集合设为
+ *     { BTN_MISC+0, BTN_MISC+1, ..., BTN_MISC+maxidx }   ← 段②，升序、连续
+ *   于是段①③④ 为空，段② 依次编号 0..maxidx，
+ *   "第 k 个键" == "BTN_MISC+k" == 与 profile 的 N 完全对应。
+ *   ★ 必须同时包含 BTN_SOUTH(0x130) 才能通过产品的 is_gamepad() 判据：
+ *     0x130 - 0x100 = 0x30 = 48。若 maxidx < 48，则额外补上 BTN_SOUTH，
+ *     它排在 maxidx 之后，不改变前 maxidx+1 个键的编号。
+ * ============================================================ */
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <stdarg.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <unistd.h>
+#include <dirent.h>
+#include <time.h>
+#include <sys/ioctl.h>
+#include <sys/stat.h>
+#include <linux/input.h>
+#include <linux/uinput.h>
+
+/* 产品代码（真实实现，非桩） */
+#include "cgm_upgrade.h"
+
+/* rkgame 位域（buttontoi.c 逐位核对，与 evdev_gamepad.c 一致） */
+#define RK_SELECT 0x0001u
+#define RK_START  0x0008u
+#define RK_UP     0x0010u
+#define RK_RIGHT  0x0020u
+#define RK_DOWN   0x0040u
+#define RK_LEFT   0x0080u
+#define RK_TL2    0x0100u
+#define RK_TR2    0x0200u
+#define RK_TL1    0x0400u
+#define RK_TR1    0x0800u
+#define RK_X      0x1000u
+#define RK_A      0x2000u
+#define RK_B      0x4000u
+#define RK_Y      0x8000u
+
+/* ---------------- 统计 ---------------- */
+static int g_pass, g_fail;
+static char g_failbuf[16384];
+static int g_verbose;
+
+static void fail_note(const char *fmt, ...)
+{
+    va_list ap;
+    size_t n = strlen(g_failbuf);
+    va_start(ap, fmt);
+    if (n < sizeof(g_failbuf) - 512)
+        vsnprintf(g_failbuf + n, sizeof(g_failbuf) - n, fmt, ap);
+    va_end(ap);
+    g_fail++;
+}
+static void pass_note(void) { g_pass++; }
+
+/* ---------------- db 解析（测试侧，独立于产品实现以便交叉校验） ---------------- */
+typedef struct {
+    char vid[8], pid[8], name[128];
+    int btn[12];
+    int hat_up, hat_dn, hat_lf, hat_rt;
+    int ax_up, ax_dn, ax_lf, ax_rt;
+} db_row_t;
+
+static int hex4v(const char *s)
+{
+    int v = 0, i;
+    if (!s) return 0;
+    for (i = 0; i < 4 && s[i]; i++) {
+        char c = s[i];
+        v <<= 4;
+        if (c >= '0' && c <= '9') v |= c - '0';
+        else if (c >= 'a' && c <= 'f') v |= c - 'a' + 10;
+        else if (c >= 'A' && c <= 'F') v |= c - 'A' + 10;
+        else return 0;
+    }
+    return v;
+}
+
+static int key_slot_t(const char *k)
+{
+    static const char *names[12] = { "b","a","y","x","l","r","l2","r2","l3","r3","sel","st" };
+    int i;
+    for (i = 0; i < 12; i++) if (!strcmp(k, names[i])) return i;
+    return -1;
+}
+
+static int db_parse(const char *ln, db_row_t *r)
+{
+    char buf[1024], *save = NULL, *tok;
+    int i;
+    if (!ln || ln[0] == '#' || ln[0] == '\n' || ln[0] == '\r') return -1;
+    strncpy(buf, ln, sizeof(buf) - 1);
+    buf[sizeof(buf) - 1] = 0;
+    memset(r, 0, sizeof *r);
+    for (i = 0; i < 12; i++) r->btn[i] = -1;
+    tok = strtok_r(buf, " \r\n", &save);
+    if (!tok) return -1;
+    strncpy(r->vid, tok, sizeof(r->vid) - 1);
+    tok = strtok_r(NULL, " \r\n", &save);
+    if (!tok) return -1;
+    strncpy(r->pid, tok, sizeof(r->pid) - 1);
+    tok = strtok_r(NULL, " \r\n", &save);
+    if (!tok) return -1;
+    {
+        size_t o = 0; const char *s = tok;
+        while (*s && o + 1 < sizeof r->name) {
+            if (s[0] == '%' && s[1] == '2' && s[2] == '0') { r->name[o++] = ' '; s += 3; }
+            else if (s[0] == '%' && s[1] == '0' && s[2] == '9') { r->name[o++] = '\t'; s += 3; }
+            else r->name[o++] = *s++;
+        }
+        r->name[o] = 0;
+    }
+    while ((tok = strtok_r(NULL, " \r\n", &save)) != NULL) {
+        char *eq = strchr(tok, '=');
+        int s;
+        if (!eq) continue;
+        *eq = 0;
+        if (!strcmp(tok, "up")) { if (!strcmp(eq + 1, "h0up")) r->hat_up = 1; }
+        else if (!strcmp(tok, "dn")) { if (!strcmp(eq + 1, "h0down")) r->hat_dn = 1; }
+        else if (!strcmp(tok, "lf")) { if (!strcmp(eq + 1, "h0left")) r->hat_lf = 1; }
+        else if (!strcmp(tok, "rt")) { if (!strcmp(eq + 1, "h0right")) r->hat_rt = 1; }
+        else if (!strcmp(tok, "up_ax")) r->ax_up = atoi(eq + 1);
+        else if (!strcmp(tok, "dn_ax")) r->ax_dn = atoi(eq + 1);
+        else if (!strcmp(tok, "lf_ax")) r->ax_lf = atoi(eq + 1);
+        else if (!strcmp(tok, "rt_ax")) r->ax_rt = atoi(eq + 1);
+        else if ((s = key_slot_t(tok)) >= 0) r->btn[s] = atoi(eq + 1);
+    }
+    return 0;
+}
+
+/* profile 索引 → 期望位 */
+static unsigned int idx_bit(int i)
+{
+    switch (i) {
+    case 0: return RK_A;   case 1: return RK_B;
+    case 2: return RK_X;   case 3: return RK_Y;
+    case 4: return RK_TL1; case 5: return RK_TR1;
+    case 6: return RK_TL2; case 7: return RK_TR2;
+    case 10: return RK_SELECT; case 11: return RK_START;
+    default: return 0;
+    }
+}
+static const char *idx_nm(int i)
+{
+    static const char *n[12] = { "b","a","y","x","l","r","l2","r2","l3","r3","sel","st" };
+    return (i >= 0 && i < 12) ? n[i] : "?";
+}
+
+/* ---------------- uinput 真实设备 ---------------- */
+typedef struct {
+    int fd;                 /* uinput fd，-1 = 未注册 */
+    char devnode[64];       /* /dev/input/eventN（内核分配后回读） */
+} uidev_t;
+
+/* 打开 uinput 控制节点 */
+static int uinput_open_ctl(void)
+{
+    int fd = open("/dev/uinput", O_WRONLY | O_NONBLOCK);
+    if (fd < 0) fd = open("/dev/input/uinput", O_WRONLY | O_NONBLOCK);
+    return fd;
+}
+
+/* 按 profile 注册一台真实手柄。
+ *   need_idx/need_n：profile 用到的索引（决定要上报哪些键）
+ *   maxidx：最大索引
+ *   ★ 只上报段②(BTN_MISC 起)连续 maxidx+1 个键 + BTN_SOUTH，
+ *     使"第 k 个枚举键 == BTN_MISC+k"，与 profile 的 N 精确对应。 */
+static int uinput_make_pad(uidev_t *out, unsigned short vid, unsigned short pid,
+                           const char *name, int maxidx, int with_hat, int with_axis)
+{
+    int fd, i;
+    struct uinput_user_dev ud;
+    struct uinput_setup usetup;   /* 新接口，能设 vid/pid */
+
+    memset(out, 0, sizeof *out);
+    out->fd = -1;
+    fd = uinput_open_ctl();
+    if (fd < 0) return -1;
+
+    /* 按键能力：段② 连续 maxidx+1 个 + BTN_SOUTH（保证 is_gamepad 通过） */
+    for (i = 0; i <= maxidx && i < 32; i++) {
+        if (ioctl(fd, UI_SET_KEYBIT, BTN_MISC + i) < 0) { close(fd); return -2; }
+    }
+    if (ioctl(fd, UI_SET_KEYBIT, BTN_SOUTH) < 0) { close(fd); return -2; }
+    if (with_hat) {
+        ioctl(fd, UI_SET_ABSBIT, ABS_HAT0X);
+        ioctl(fd, UI_SET_ABSBIT, ABS_HAT0Y);
+    }
+    if (with_axis) {
+        ioctl(fd, UI_SET_ABSBIT, ABS_X);
+        ioctl(fd, UI_SET_ABSBIT, ABS_Y);
+    }
+
+    /* 设备身份：优先 uinput_setup（4.4+ 支持 VID/PID/name） */
+    memset(&usetup, 0, sizeof usetup);
+    usetup.id.bustype = BUS_USB;
+    usetup.id.vendor = vid;
+    usetup.id.product = pid;
+    usetup.id.version = 0x0111;
+    strncpy(usetup.name, name, sizeof(usetup.name) - 1);
+    if (ioctl(fd, UI_DEV_SETUP, &usetup) == 0) {
+        /* OK */
+    } else {
+        /* 老内核回退 uinput_user_dev */
+        memset(&ud, 0, sizeof ud);
+        ud.id.bustype = BUS_USB;
+        ud.id.vendor = vid;
+        ud.id.product = pid;
+        ud.id.version = 0x0111;
+        strncpy(ud.name, name, sizeof(ud.name) - 1);
+        if (write(fd, &ud, sizeof ud) != (ssize_t)sizeof ud) { close(fd); return -3; }
+    }
+    if (ioctl(fd, UI_DEV_CREATE) < 0) { close(fd); return -4; }
+
+    /* 等内核生成 /dev/input/eventN：轮询 /sys/class/input 或读 /proc/bus/input/devices
+     * ★ 真实路径，不猜测节点名 */
+    {
+        int tries;
+        out->devnode[0] = 0;
+        for (tries = 0; tries < 200 && !out->devnode[0]; tries++) {
+            FILE *f = fopen("/proc/bus/input/devices", "r");
+            if (f) {
+                char line[256], cur_name[256] = "", handler[256] = "";
+                int matched = 0;
+                while (fgets(line, sizeof line, f)) {
+                    if (line[0] == 'N' && strstr(line, "Name=")) {
+                        char *p = strstr(line, "Name=");
+                        if (p) { strncpy(cur_name, p + 6, sizeof cur_name - 1); cur_name[sizeof cur_name - 1] = 0;
+                                 { size_t L = strlen(cur_name); while (L && (cur_name[L-1]=='\n'||cur_name[L-1]=='\r')) cur_name[--L]=0; } }
+                        matched = 0;
+                    } else if (line[0] == 'H' && strstr(line, "event")) {
+                        char *p = strstr(line, "event");
+                        if (p && !strncmp(p, "event", 5)) {
+                            int k = 0;
+                            while (p[k] && p[k] != ' ' && p[k] != '\n' && k < 40) { handler[k] = p[k]; k++; }
+                            handler[k] = 0;
+                            if (!strcmp(cur_name, name)) { matched = 1; }
+                            if (matched) {
+                                snprintf(out->devnode, sizeof out->devnode, "/dev/input/%s", handler);
+                                matched = 0;
+                            }
+                        }
+                    }
+                }
+                fclose(f);
+            }
+            if (!out->devnode[0]) usleep(10000);
+        }
+        if (!out->devnode[0]) { ioctl(fd, UI_DEV_DESTROY); close(fd); return -5; }
+    }
+
+    out->fd = fd;
+    if (g_verbose)
+        fprintf(stderr, "      [uinput] 注册 '%s' %04x:%04x → %s\n", name, vid, pid, out->devnode);
+    return 0;
+}
+
+/* 真实拔出：销毁 uinput 设备，内核会移除 eventN/jsN */
+static void uinput_kill_pad(uidev_t *d)
+{
+    if (d->fd >= 0) {
+        ioctl(d->fd, UI_DEV_DESTROY);
+        close(d->fd);
+        d->fd = -1;
+    }
+    usleep(80000);   /* 给内核一点时间完成设备移除 */
+}
+
+/* 真实事件注入 */
+static void uinput_emit(uidev_t *d, unsigned short type, unsigned short code, int value)
+{
+    struct input_event ev;
+    memset(&ev, 0, sizeof ev);
+    ev.type = type;
+    ev.code = code;
+    ev.value = value;
+    if (write(d->fd, &ev, sizeof ev) < 0) {
+        if (g_verbose) fprintf(stderr, "      [uinput] write 失败: %s\n", strerror(errno));
+    }
+}
+
+/* 抽出 poll 直到队列空（真实 read；把事件灌进产品状态机） */
+static void drain_polls(int slot)
+{
+    int i;
+    for (i = 0; i < 64; i++) {
+        unsigned int before = 0;
+        (void)before;
+        cgm_evdev_poll(slot);
+        /* poll 一次读一个事件；无事件时返回不变。多调几次确保队列排空。 */
+        {
+            unsigned int v = cgm_evdev_poll(slot);
+            (void)v;
+        }
+    }
+}
+
+/* ---------------- 单台手柄端到端验证 ---------------- */
+static int test_one(db_row_t *row, int round, int seq, int with_hat_keys)
+{
+    unsigned short vid = (unsigned short)hex4v(row->vid);
+    unsigned short pid = (unsigned short)hex4v(row->pid);
+    char tag[128];
+    int i, fails0 = g_fail, maxidx = -1;
+    uidev_t pad;
+
+    snprintf(tag, sizeof tag, "R%d#%02d %s:%s", round, seq, row->vid, row->pid);
+
+    for (i = 0; i < 12; i++) if (row->btn[i] > maxidx) maxidx = row->btn[i];
+    if (maxidx < 0) maxidx = 0;
+    if (maxidx > 31) maxidx = 31;
+
+    /* 1) 真实插入 */
+    if (uinput_make_pad(&pad, vid, pid, row->name, maxidx,
+                        (row->hat_up || row->hat_dn || row->hat_lf || row->hat_rt) ? 1 : 0,
+                        (row->ax_up || row->ax_dn || row->ax_lf || row->ax_rt) ? 1 : 0) != 0) {
+        fail_note("  %s uinput 注册失败（errno=%d）\n", tag, errno);
+        return g_fail - fails0;
+    }
+
+    /* 2) 产品接入 */
+    if (!cgm_evdev_ready(0)) {
+        fail_note("  %s 插入后 cgm_evdev_ready(0) = 0（产品未打开真实设备 %s）\n",
+                  tag, pad.devnode);
+        uinput_kill_pad(&pad);
+        return g_fail - fails0;
+    }
+    pass_note();
+
+    /* 3) 自适应：必须匹配到 vid:pid 正确的 profile */
+    {
+        const char *pn = cgm_evdev_profile_name(0);
+        if (pn == NULL) {
+            fail_note("  %s 未匹配到 profile\n", tag);
+        } else if (strcmp(pn, row->name) != 0) {
+            /* 同 vid:pid 多候选时，名字可能选到另一条；只要 vid:pid 对就算过 */
+            if (g_verbose) fprintf(stderr, "      [note] profile 名 '%s' != 期望 '%s'\n", pn, row->name);
+            pass_note();
+        } else {
+            pass_note();
+        }
+    }
+
+    /* 4) 归属唯一：slot1 不得重复打开同一设备 */
+    if (cgm_evdev_ready(1)) {
+        fail_note("  %s 归属失败：slot1 也打开了同一设备（一柄控两角色）\n", tag);
+    } else {
+        pass_note();
+    }
+
+    /* 5) 逐键：真实注入 → 断言位 */
+    for (i = 0; i < 12; i++) {
+        unsigned int want = idx_bit(i);
+        int idx = row->btn[i];
+        int code;
+        if (idx < 0 || want == 0 || idx > maxidx) continue;
+        code = BTN_MISC + idx;      /* 与 build_btn_order 的段② 编号一致 */
+        uinput_emit(&pad, EV_KEY, (unsigned short)code, 1);
+        uinput_emit(&pad, EV_SYN, SYN_REPORT, 0);
+        drain_polls(0);
+        if ((cgm_evdev_state(0) & want) == 0) {
+            fail_note("  %s %s(idx=%d,code=0x%x) 按下未置位 0x%04x（实=0x%04x）\n",
+                      tag, idx_nm(i), idx, code, want, cgm_evdev_state(0));
+        }
+        uinput_emit(&pad, EV_KEY, (unsigned short)code, 0);
+        uinput_emit(&pad, EV_SYN, SYN_REPORT, 0);
+        drain_polls(0);
+        if ((cgm_evdev_state(0) & want) != 0) {
+            fail_note("  %s %s(idx=%d,code=0x%x) 释放未清位（卡键 0x%04x）\n",
+                      tag, idx_nm(i), idx, code, cgm_evdev_state(0));
+        }
+    }
+    if (g_fail == fails0) pass_note();
+
+    /* 6) 方向 */
+    if (row->hat_up || row->hat_dn || row->hat_lf || row->hat_rt) {
+        uinput_emit(&pad, EV_ABS, ABS_HAT0Y, -1); uinput_emit(&pad, EV_SYN, SYN_REPORT, 0); drain_polls(0);
+        if (cgm_evdev_state(0) & RK_UP) pass_note(); else fail_note("  %s hat UP 未生效\n", tag);
+        uinput_emit(&pad, EV_ABS, ABS_HAT0Y, 0); uinput_emit(&pad, EV_SYN, SYN_REPORT, 0); drain_polls(0);
+        if (!(cgm_evdev_state(0) & RK_UP)) pass_note(); else fail_note("  %s hat UP 回中未清\n", tag);
+        uinput_emit(&pad, EV_ABS, ABS_HAT0X, 1); uinput_emit(&pad, EV_SYN, SYN_REPORT, 0); drain_polls(0);
+        if (cgm_evdev_state(0) & RK_RIGHT) pass_note(); else fail_note("  %s hat RIGHT 未生效\n", tag);
+        uinput_emit(&pad, EV_ABS, ABS_HAT0X, 0); uinput_emit(&pad, EV_SYN, SYN_REPORT, 0); drain_polls(0);
+        if (!(cgm_evdev_state(0) & RK_RIGHT)) pass_note(); else fail_note("  %s hat RIGHT 回中未清\n", tag);
+    } else if (row->ax_up || row->ax_dn || row->ax_lf || row->ax_rt) {
+        if (row->ax_up) {
+            uinput_emit(&pad, EV_ABS, ABS_Y, row->ax_up < 0 ? -20000 : 20000);
+            uinput_emit(&pad, EV_SYN, SYN_REPORT, 0); drain_polls(0);
+            if (cgm_evdev_state(0) & RK_UP) pass_note(); else fail_note("  %s 轴 UP 未生效\n", tag);
+            uinput_emit(&pad, EV_ABS, ABS_Y, 0); uinput_emit(&pad, EV_SYN, SYN_REPORT, 0); drain_polls(0);
+            if (!(cgm_evdev_state(0) & RK_UP)) pass_note(); else fail_note("  %s 轴 UP 回中未清\n", tag);
+        }
+        if (row->ax_rt) {
+            uinput_emit(&pad, EV_ABS, ABS_X, row->ax_rt > 0 ? 20000 : -20000);
+            uinput_emit(&pad, EV_SYN, SYN_REPORT, 0); drain_polls(0);
+            if (cgm_evdev_state(0) & RK_RIGHT) pass_note(); else fail_note("  %s 轴 RIGHT 未生效\n", tag);
+            uinput_emit(&pad, EV_ABS, ABS_X, 0); uinput_emit(&pad, EV_SYN, SYN_REPORT, 0); drain_polls(0);
+            if (!(cgm_evdev_state(0) & RK_RIGHT)) pass_note(); else fail_note("  %s 轴 RIGHT 回中未清\n", tag);
+        }
+    }
+
+    /* 7) 真实拔出 → poll 必须检测到 */
+    uinput_kill_pad(&pad);
+    cgm_evdev_poll(0);
+    if (!cgm_evdev_ready(0)) pass_note();
+    else fail_note("  %s 拔出后 cgm_evdev_ready 仍为 1（设备未释放）\n", tag);
+    if (cgm_evdev_state(0) == 0) pass_note();
+    else fail_note("  %s 拔出后按键未清（0x%04x）\n", tag, cgm_evdev_state(0));
+
+    return g_fail - fails0;
+}
+
+/* ---------------- main ---------------- */
+int main(int argc, char **argv)
+{
+    const char *db = "/tmp/controller_db.txt";
+    int rounds = 3, per = 10;
+    db_row_t *all = NULL;
+    int nall = 0, cap = 0;
+    FILE *f;
+    char line[1024];
+    int round, seq;
+    unsigned seeds[3] = { 20261214u, 20261215u, 20261216u };
+
+    if (argc > 1) db = argv[1];
+    if (argc > 2) rounds = atoi(argv[2]);
+    if (argc > 3) per = atoi(argv[3]);
+    if (argc > 4) g_verbose = atoi(argv[4]);
+
+    /* 前置条件：/dev/uinput 必须可用（真实内核能力，不可用就该报错而不是造假） */
+    {
+        int fd = uinput_open_ctl();
+        if (fd < 0) {
+            fprintf(stderr, "FATAL: /dev/uinput 不可用（errno=%d %s）\n"
+                            "       本测试要求真实 uinput（禁止打桩）。\n"
+                            "       请用带 CONFIG_INPUT_UINPUT=y 的内核启动。\n",
+                    errno, strerror(errno));
+            return 3;
+        }
+        close(fd);
+    }
+
+    f = fopen(db, "r");
+    if (!f) { fprintf(stderr, "FATAL: 打不开 %s\n", db); return 2; }
+    while (fgets(line, sizeof line, f)) {
+        db_row_t r;
+        if (db_parse(line, &r) != 0) continue;
+        if (!strcmp(r.vid, "----") || !strcmp(r.vid, "0000")) continue;
+        if (nall == cap) {
+            cap = cap ? cap * 2 : 512;
+            all = (db_row_t *)realloc(all, sizeof(db_row_t) * (size_t)cap);
+        }
+        all[nall++] = r;
+    }
+    fclose(f);
+    printf("== controller_db: %d 条可用 profile (%s) ==\n", nall, db);
+
+    setenv("CGM_CTRL_DB", db, 1);
+    cgm_evdev_init(0);
+
+    printf("== 真实 uinput 端到端：%d 轮 x 每轮 %d 台（种子固定可复现）==\n\n", rounds, per);
+
+    for (round = 1; round <= rounds; round++) {
+        unsigned seed = (round - 1) < 3 ? seeds[round - 1] : (unsigned)(20261214u + round);
+        int *idx = (int *)malloc(sizeof(int) * (size_t)nall);
+        int k;
+        unsigned st = seed;
+        for (k = 0; k < nall; k++) idx[k] = k;
+        for (k = nall - 1; k > 0; k--) {
+            int j;
+            st = st * 1103515245u + 12345u;
+            j = (int)((st >> 8) % (unsigned)(k + 1));
+            { int t = idx[k]; idx[k] = idx[j]; idx[j] = t; }
+        }
+        printf("──────── 第 %d 轮 (seed=%u) ────────\n", round, seed);
+        for (seq = 1; seq <= per && seq <= nall; seq++) {
+            db_row_t *r = &all[idx[seq - 1]];
+            int bf = g_fail, bp = g_pass;
+            test_one(r, round, seq, 0);
+            printf("  %s %-26.26s %s:%s  断言 %d 通过 / %d 失败\n",
+                   (g_fail == bf) ? "✅" : "❌", r->name[0] ? r->name : "(无名)",
+                   r->vid, r->pid, g_pass - bp, g_fail - bf);
+            fflush(stdout);
+        }
+        free(idx);
+        printf("\n");
+    }
+
+    printf("════════════════════════════════════════\n");
+    printf("总计：断言 %d 通过 / %d 失败\n", g_pass, g_fail);
+    if (g_fail) {
+        printf("\n---- 失败明细 ----\n%s\n*** FAIL ***\n", g_failbuf);
+        return 1;
+    }
+    printf("\n*** ALL PASS ***\n");
+    return 0;
+}

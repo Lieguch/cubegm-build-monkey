@@ -86,6 +86,14 @@ int cgm_evdev_ready(int slot);
 /* 当前槽位匹配到的 profile 名（用于日志/诊断），无则返回 NULL。 */
 const char *cgm_evdev_profile_name(int slot);
 
+/* ★ R521：读取该槽位当前按键位域，**不产生任何 IO**（纯状态读取）。
+ *   与 cgm_evdev_poll 的区别：poll 会 read() 一个事件并推进状态机；
+ *   state 只把当前 g_key[slot] 交出来。供测试/诊断断言用——
+ *   端到端测试必须能"注入事件后读真实状态"，而不能靠 poll 的返回值反推
+ *   （poll 无事件时也返回同一值，无法区分"没读到"与"读到了但没变"）。
+ *   返回 rkgame 位域（RK_* 常量）；slot 非法返回 0。 */
+unsigned int cgm_evdev_state(int slot);
+
 #ifdef __cplusplus
 }
 #endif
