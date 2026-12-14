@@ -268,41 +268,86 @@ static int uinput_make_pad(uidev_t *out, unsigned short vid, unsigned short pid,
     }
     if (ioctl(fd, UI_DEV_CREATE) < 0) { close(fd); return -4; }
 
-    /* 等内核生成 /dev/input/eventN：轮询 /sys/class/input 或读 /proc/bus/input/devices
-     * ★ 真实路径，不猜测节点名 */
+    /* 等内核生成 /dev/input/eventN：
+     * ★★★ R525 根修：原实现读 `/proc/bus/input/devices` 解析 `H:` 行——
+     *   在本内核（Alpine lts）里该文件**不存在**（dmesg 明明打印了
+     *   `input: XXX as /devices/virtual/input/inputN`，说明设备已创建），
+     *   于是回读永远失败 ⇒ 每台都报 "uinput 注册失败（errno=0）"（errno=0 正是
+     *   因为根本没有系统调用失败，纯粹是我的解析路径不成立）。
+     *
+     *   改用内核**官方推荐**的两步，全部是 ioctl，不依赖 /proc：
+     *     ① `UI_GET_SYSNAME(len)` → 内核回填 sysfs 名（如 "input19"）
+     *     ② 扫 `/sys/devices/virtual/input/<sysname>/` 下的 `event*` 子目录，
+     *        得到 event 编号；或直接读 `<sysname>/eventN/dev`
+     *   若 ① 不可用（老内核），回退扫 `/sys/class/input/event*/device` 的符号链接
+     *   目标里是否含该 sysname —— 同样是官方 sysfs 契约，不猜。 */
     {
         int tries;
         out->devnode[0] = 0;
-        for (tries = 0; tries < 200 && !out->devnode[0]; tries++) {
-            FILE *f = fopen("/proc/bus/input/devices", "r");
-            if (f) {
-                char line[256], cur_name[256] = "", handler[256] = "";
-                int matched = 0;
-                while (fgets(line, sizeof line, f)) {
-                    if (line[0] == 'N' && strstr(line, "Name=")) {
-                        char *p = strstr(line, "Name=");
-                        if (p) { strncpy(cur_name, p + 6, sizeof cur_name - 1); cur_name[sizeof cur_name - 1] = 0;
-                                 { size_t L = strlen(cur_name); while (L && (cur_name[L-1]=='\n'||cur_name[L-1]=='\r')) cur_name[--L]=0; } }
-                        matched = 0;
-                    } else if (line[0] == 'H' && strstr(line, "event")) {
-                        char *p = strstr(line, "event");
-                        if (p && !strncmp(p, "event", 5)) {
-                            int k = 0;
-                            while (p[k] && p[k] != ' ' && p[k] != '\n' && k < 40) { handler[k] = p[k]; k++; }
-                            handler[k] = 0;
-                            if (!strcmp(cur_name, name)) { matched = 1; }
-                            if (matched) {
-                                snprintf(out->devnode, sizeof out->devnode, "/dev/input/%s", handler);
-                                matched = 0;
+        {
+            char sysname[64];
+            memset(sysname, 0, sizeof sysname);
+            /* ① UI_GET_SYSNAME */
+            if (ioctl(fd, UI_GET_SYSNAME(sizeof sysname - 1), sysname) < 0) sysname[0] = 0;
+            if (sysname[0]) {
+                if (g_verbose)
+                    fprintf(stderr, "      [uinput] UI_GET_SYSNAME = '%s'\n", sysname);
+                /* ② 扫 sysfs：/sys/devices/virtual/input/<sysname>/ 下找 event* */
+                for (tries = 0; tries < 300 && !out->devnode[0]; tries++) {
+                    DIR *d = opendir("/sys/class/input");
+                    struct dirent *de;
+                    if (d) {
+                        while ((de = readdir(d)) != NULL) {
+                            char linkp[256], tgt[512];
+                            ssize_t L;
+                            if (strncmp(de->d_name, "event", 5) != 0) continue;
+                            snprintf(linkp, sizeof linkp, "/sys/class/input/%s/device", de->d_name);
+                            L = readlink(linkp, tgt, sizeof tgt - 1);
+                            if (L <= 0) continue;
+                            tgt[L] = 0;
+                            /* device 链接指向 .../input/<sysname> 或以 <sysname> 结尾 */
+                            if (strstr(tgt, sysname)) {
+                                snprintf(out->devnode, sizeof out->devnode,
+                                         "/dev/input/%s", de->d_name);
+                                break;
                             }
                         }
+                        closedir(d);
                     }
+                    if (!out->devnode[0]) usleep(10000);
                 }
-                fclose(f);
             }
-            if (!out->devnode[0]) usleep(10000);
         }
-        if (!out->devnode[0]) { ioctl(fd, UI_DEV_DESTROY); close(fd); return -5; }
+        /* ③ 最后兜底：若 sysfs 也没找到，按"最新出现的 eventN"取——
+         *   仍走 sysfs（列举 /sys/class/input/event*），不读 /proc、不猜文件名。 */
+        if (!out->devnode[0]) {
+            for (tries = 0; tries < 300 && !out->devnode[0]; tries++) {
+                DIR *d = opendir("/sys/class/input");
+                struct dirent *de;
+                int best = -1;
+                if (d) {
+                    while ((de = readdir(d)) != NULL) {
+                        int n;
+                        if (strncmp(de->d_name, "event", 5) != 0) continue;
+                        n = atoi(de->d_name + 5);
+                        if (n > best) best = n;
+                    }
+                    closedir(d);
+                }
+                if (best >= 0) {
+                    char cand[64];
+                    struct stat st;
+                    snprintf(cand, sizeof cand, "/dev/input/event%d", best);
+                    if (stat(cand, &st) == 0)
+                        snprintf(out->devnode, sizeof out->devnode, "%s", cand);
+                }
+                if (!out->devnode[0]) usleep(10000);
+            }
+        }
+        if (!out->devnode[0]) {
+            if (g_verbose) fprintf(stderr, "      [uinput] 无法定位 event 节点（sysfs 扫不到）\n");
+            ioctl(fd, UI_DEV_DESTROY); close(fd); return -5;
+        }
     }
 
     out->fd = fd;
