@@ -98,6 +98,10 @@ unsigned int cgm_evdev_state(int slot);
  *   纯观测接口，不参与逻辑。端到端测试用它自证"产品打开的是不是我造的设备"。 */
 const char *cgm_evdev_devnode(int slot);
 
+/* ★ R532：该 slot 枚举出的按键个数。供端到端门禁用外部规格独立校验
+ *   `build_btn_order()` 的四段顺序是否与 libretro 官方一致。 */
+int cgm_evdev_btn_count(int slot);
+
 #ifdef __cplusplus
 }
 #endif

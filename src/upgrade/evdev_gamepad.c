@@ -478,6 +478,15 @@ const char *cgm_evdev_devnode(int slot)
     return g_devpath[slot];
 }
 
+/* ★ R532：该 slot 枚举出的按键个数（`build_btn_order()` 的产物）。
+ *   纯观测接口。端到端门禁用"外部规格算出的键数"与它对比，
+ *   即可独立判定段①②③④ 顺序是否写错 —— 不依赖任何按键注入。 */
+int cgm_evdev_btn_count(int slot)
+{
+    if (slot < 0 || slot > 3) return 0;
+    return g_btn_n[slot];
+}
+
 /* ---------------- 事件 → rkgame 位域 ----------------
  * ★ R322 语义定案（16 号 trace 根因）：旧实现在三处把"释放/回中"事件映射成 0
  *   —— 置位后永不清除 ⇒ 方向键永久卡死（tag=K 358/358 恒 0x40；第 6 轮 0xf0

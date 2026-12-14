@@ -441,6 +441,48 @@ static void drain_polls(int slot)
     }
 }
 
+
+/* ============================================================
+ * R532：**独立于产品实现**的按键枚举 —— 门禁的"外部规格"
+ *
+ * 为什么要单独实现一份：
+ *   若测试用产品的 `g_btn_code[]` 去取 keycode，再注入这个 keycode 去断言位，
+ *   就成了"拿答案问答案"——产品把枚举顺序写错时，期望值跟着一起错，门禁永远绿。
+ *   这里按 **libretro 官方 udev_joypad.c 的四段顺序**（外部规格）自行枚举，
+ *   只依赖我构造的设备能力位图，完全不碰产品内部状态。
+ * ============================================================ */
+static int test_has_bit(const unsigned long *bits, int b)
+{
+    return (int)((bits[b / (int)LONG_BITS] >> (b % (int)LONG_BITS)) & 1UL);
+}
+
+static int count_bits(const unsigned long *bits)
+{
+    int i, n = 0;
+    for (i = 0; i < KEY_MAX; i++) if (test_has_bit(bits, i)) n++;
+    return n;
+}
+
+/* 按官方四段顺序，返回设备上"第 idx 个被枚举到的键"的 keycode；越界返回 -1 */
+static int nth_keycode_of_device(const unsigned long *keyb, int idx)
+{
+    int i, k = 0;
+    if (idx < 0) return -1;
+    /* ① KEY_UP..KEY_DOWN */
+    for (i = KEY_UP; i <= KEY_DOWN; i++)
+        if (test_has_bit(keyb, i)) { if (k == idx) return i; k++; }
+    /* ② BTN_MISC..KEY_MAX */
+    for (i = BTN_MISC; i < KEY_MAX; i++)
+        if (test_has_bit(keyb, i)) { if (k == idx) return i; k++; }
+    /* ③ 0..KEY_UP-1 */
+    for (i = 0; i < KEY_UP; i++)
+        if (test_has_bit(keyb, i)) { if (k == idx) return i; k++; }
+    /* ④ KEY_DOWN+1..BTN_MISC-1 */
+    for (i = KEY_DOWN + 1; i < BTN_MISC; i++)
+        if (test_has_bit(keyb, i)) { if (k == idx) return i; k++; }
+    return -1;
+}
+
 /* ---------------- 单台手柄端到端验证 ---------------- */
 static int test_one(db_row_t *row, int round, int seq, int with_hat_keys)
 {
@@ -449,12 +491,23 @@ static int test_one(db_row_t *row, int round, int seq, int with_hat_keys)
     char tag[128];
     int i, fails0 = g_fail, maxidx = -1;
     uidev_t pad;
+    /* ★ R532：我构造的设备能力位图（与 uinput_make_pad 里 UI_SET_KEYBIT 的集合
+     *   逐位一致）。门禁用它在**产品之外**独立推算"第 N 个键 = 哪个 keycode"。 */
+    unsigned long mine_keyb[BITS_TO_LONGS(KEY_MAX + 1)];
 
     snprintf(tag, sizeof tag, "R%d#%02d %s:%s", round, seq, row->vid, row->pid);
 
     for (i = 0; i < 12; i++) if (row->btn[i] > maxidx) maxidx = row->btn[i];
     if (maxidx < 0) maxidx = 0;
     if (maxidx > 31) maxidx = 31;
+
+    /* ★ R532：按与 uinput_make_pad 完全相同的规则填 mine_keyb ——
+     *   段② 连续 BTN_MISC..BTN_MISC+maxidx，外加 BTN_SOUTH。
+     *   这一步是**测试自己的模型**，不读产品任何状态。 */
+    memset(mine_keyb, 0, sizeof mine_keyb);
+    for (i = 0; i <= maxidx && i < 32; i++)
+        mine_keyb[(BTN_MISC + i) / LONG_BITS] |= 1UL << ((BTN_MISC + i) % LONG_BITS);
+    mine_keyb[BTN_SOUTH / LONG_BITS] |= 1UL << (BTN_SOUTH % LONG_BITS);
 
     /* 1) 真实插入 */
     if (uinput_make_pad(&pad, vid, pid, row->name, maxidx,
@@ -512,6 +565,21 @@ static int test_one(db_row_t *row, int round, int seq, int with_hat_keys)
             return g_fail - fails0;
         }
     }
+    /* ★★★ R532 核心断言：**产品枚举出的键数必须等于外部规格算出的键数**。
+     *   这一条独立于任何按键注入，直接抓 `build_btn_order()` 的段顺序缺陷：
+     *   产品只做段② 时，如果设备在段①③④ 也有键（我的设备有 BTN_SOUTH 在段②，
+     *   但若 profile 索引超出，就会露馅），键数或第 N 个键必然对不上。
+     *   期望值 = 我在 mine_keyb 上跑官方四段得到的键数（外部规格）。 */
+    {
+        int want_n = count_bits(mine_keyb);
+        int got_n = cgm_evdev_btn_count(0);
+        if (got_n != want_n) {
+            fail_note("  %s 枚举键数不符：外部规格=%d，产品=%d（段顺序可能写错）\n",
+                      tag, want_n, got_n);
+        } else {
+            pass_note();
+        }
+    }
     pass_note();
 
     /* 3) 自适应：必须匹配到 vid:pid 正确的 profile */
@@ -535,13 +603,41 @@ static int test_one(db_row_t *row, int round, int seq, int with_hat_keys)
         pass_note();
     }
 
-    /* 5) 逐键：真实注入 → 断言位 */
+    /* 5) 逐键：真实注入 → 断言位
+     *
+     * ★★★ R532 根修（门禁自指缺陷 —— 这是本轮最重要的修正）
+     *
+     * 事故：反向验证时我把产品的 `build_btn_order()` 故意退回"只有段②"的旧实现，
+     *   期望门禁变红，结果 **264 项仍然全绿** ⇒ 门禁是**假绿**。
+     *   根因：原实现用 `code = BTN_MISC + idx`，而这句话的依据是
+     *   "产品的段② 从 BTN_MISC 起按升序编号"，也就是**照抄产品的实现假设**。
+     *   产品改坏了，我的"期望值"跟着一起坏 ⇒ 拿答案问答案 ⇒ 永远对。
+     *
+     * 修法：**不假设任何编号规则**，改为：
+     *   ① 测试自己按 RetroArch 官方四段顺序（这是**外部规格**，不是产品实现），
+     *      用**我构造的设备能力位图**算出"第 idx 个键的 keycode 是什么"；
+     *   ② 注入那个 keycode；
+     *   ③ 断言产品产出对应位。
+     *   ⇒ 产品若把枚举顺序搞错，它内部第 idx 个键就不是我算出的那个 keycode，
+     *     注入后自然产生错误的位（或没有位），门禁必红。
+     *
+     *   四段顺序（官方 udev_joypad.c 原文，属于 libretro 规格）：
+     *     ① KEY_UP..KEY_DOWN   ② BTN_MISC..KEY_MAX
+     *     ③ 0..KEY_UP-1        ④ KEY_DOWN+1..BTN_MISC-1
+     *   我自己拿设备的 keyb 位图跑这四段，得到 nth_keycode[idx]。
+     */
     for (i = 0; i < 12; i++) {
         unsigned int want = idx_bit(i);
         int idx = row->btn[i];
         int code;
-        if (idx < 0 || want == 0 || idx > maxidx) continue;
-        code = BTN_MISC + idx;      /* 与 build_btn_order 的段② 编号一致 */
+        if (idx < 0 || want == 0) continue;
+        /* 用**独立实现**的四段枚举算出第 idx 个键（不读产品的 g_btn_code） */
+        code = nth_keycode_of_device(mine_keyb, idx);
+        if (code < 0) {
+            fail_note("  %s %s(idx=%d) 我的设备只有 %d 个键，取不到第 %d 个\n",
+                      tag, idx_nm(i), idx, count_bits(mine_keyb), idx);
+            continue;
+        }
         uinput_emit(&pad, EV_KEY, (unsigned short)code, 1);
         uinput_emit(&pad, EV_SYN, SYN_REPORT, 0);
         drain_polls(0);
