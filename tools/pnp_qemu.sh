@@ -1,0 +1,151 @@
+#!/bin/sh
+# ============================================================================
+# pnp_qemu.sh —— evdev 即插即用 / 自适应 **端到端** 测试（复用 bootchain.sh 的真实链路）
+#
+# ## 为什么单独一个脚本而不是改 bootchain.sh
+#   bootchain.sh 的职责是「跑通原厂启动链」，已被 35+ 轮验证、有 7 条固化结论。
+#   本脚本**只做增量**：复用它的内核/rootfs/kmods/S00cgmmod，额外注入一个
+#   ARM 静态测试程序 `pnp_test`，在 uinput 模块加载后执行。
+#   ⇒ 不改 bootchain.sh 一行，避免破坏已验证行为。
+#
+# ## 关键：这里**没有桩**
+#   · 内核 = Alpine vmlinuz-lts（真实 Linux 6.12，非原厂裁剪版）
+#   · uinput = Alpine modloop 里**真实的 uinput.ko**，由 S00cgmmod `modprobe` 加载
+#   · pnp_test 用 `UI_DEV_CREATE` 让内核真实生成 /dev/input/eventN
+#   · 产品代码 `evdev_gamepad.c` 走真实 open/ioctl/read
+#   · 断言读的是产品真实状态 `cgm_evdev_state()`
+#
+# ## 前置
+#   · bootchain.sh 已能跑通（首次会下载 vmlinuz/modloop/解 rootfs，约 2-3 分钟）
+#   · tools/pnp_e2e_test.c 已用 arm-linux-gnueabihf-gcc 编成静态 ELF
+#
+# 用法： sh tools/pnp_qemu.sh [秒数]     默认 180 秒
+# ============================================================================
+set -u
+ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+V="${CGM_BOOTCHAIN_DIR:-/tmp/cgm}"
+SECS="${1:-180}"
+A="$ROOT/bootchain/assets"
+NB="https://dl-cdn.alpinelinux.org/alpine/v3.21/releases/armv7/netboot"
+
+mkdir -p "$V"
+echo "########## 0) 依赖 ##########"
+for c in qemu-system-arm unsquashfs cpio arm-linux-gnueabihf-gcc nproc; do
+    printf "  %-26s %s\n" "$c" "$(command -v $c 2>/dev/null || echo '缺')"
+done
+if ! command -v qemu-system-arm >/dev/null 2>&1 || ! command -v unsquashfs >/dev/null 2>&1; then
+    apt-get update -qq > "$V/apt.log" 2>&1
+    DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends \
+        qemu-system-arm squashfs-tools cpio gcc-arm-linux-gnueabihf >> "$V/apt.log" 2>&1
+    echo "  apt rc=$?"
+fi
+
+echo "########## 1) 通用 ARMv7 内核（真实 Linux，非原厂裁剪版）##########"
+# 依据 bootchain.sh 结论【E】：原厂 zImage 是 RK3036 专用，QEMU 上必挂。
+if [ ! -s "$V/vmlinuz" ]; then
+    curl -sfL --max-time 180 -o "$V/vmlinuz" "$NB/vmlinuz-lts" || { echo "  ★ 内核下载失败"; exit 11; }
+fi
+echo "  vmlinuz = $(stat -c%s "$V/vmlinuz") B"
+
+echo "########## 2) 真实内核模块（含 uinput / joydev / evdev）##########"
+sh "$ROOT/tools/fetch_kmods.sh" "$V/rootfs/lib/modules" 2>&1 | sed 's/^/  /'
+UINPUT_KO=$(find "$V/rootfs/lib/modules" -name 'uinput.ko*' 2>/dev/null | head -1)
+JOYDEV_KO=$(find "$V/rootfs/lib/modules" -name 'joydev.ko*' 2>/dev/null | head -1)
+echo "  uinput.ko = ${UINPUT_KO:-★缺失}"
+echo "  joydev.ko = ${JOYDEV_KO:-★缺失}"
+[ -n "$UINPUT_KO" ] || { echo "  ★ 无 uinput 模块 ⇒ 本测试无法进行（这是真实依赖，不可伪造）"; exit 12; }
+
+echo "########## 3) 解原厂 rootfs ##########"
+if [ ! -d "$V/rootfs/bin" ]; then
+    rm -rf "$V/rootfs"
+    unsquashfs -q -no-xattrs -d "$V/rootfs" "$A/rootfs.sqsh" > "$V/unsq.log" 2>&1
+    echo "  rc=$?  条目=$(find "$V/rootfs" 2>/dev/null | wc -l)"
+fi
+
+echo "########## 4) 编 pnp_test（ARM 静态，连产品代码）##########"
+arm-linux-gnueabihf-gcc -O1 -static -march=armv7-a -mfpu=vfpv3-d16 -mfloat-abi=hard \
+    -DCGM_ENABLE_EVDEV -I "$ROOT/src/upgrade" -I "$ROOT/src/compat" \
+    -o "$V/pnp_test" "$ROOT/tools/pnp_e2e_test.c" "$ROOT/src/upgrade/evdev_gamepad.c" \
+    2> "$V/pnp_cc.log"
+RC=$?
+echo "  rc=$RC  $(stat -c%s "$V/pnp_test" 2>/dev/null || echo 0) B"
+if [ "$RC" != "0" ]; then echo "  --- 编译错误 ---"; head -25 "$V/pnp_cc.log" | sed 's/^/    /'; exit 13; fi
+
+echo "########## 5) 铺 SD + S00cgmmod（含 uinput 加载 + 跑 pnp_test）##########"
+mkdir -p "$V/rootfs/proc" "$V/rootfs/sys" "$V/rootfs/tmp" "$V/rootfs/run" \
+         "$V/rootfs/dev/pts" "$V/rootfs/dev/shm" \
+         "$V/rootfs/mnt/sdcard/cubegm/lib"
+cp -a "$A/sdcard/." "$V/rootfs/mnt/sdcard/cubegm/" 2>/dev/null
+# 手柄库（产品要读它做自适应匹配）
+cp -f "$ROOT/_sdcard_drop/latest_sram/cubegm/controller_db.txt" \
+      "$V/rootfs/mnt/sdcard/cubegm/controller_db.txt" 2>/dev/null
+# 补 /sdcard 符号链接：产品代码里路径常量是 /sdcard/cubegm/...
+ln -sfn /mnt/sdcard "$V/rootfs/sdcard" 2>/dev/null
+chmod +x "$V/rootfs/mnt/sdcard/cubegm/icube" "$V/rootfs/mnt/sdcard/cubegm/rkgame" 2>/dev/null
+# 测试程序放 rootfs 根，离线可执行
+cp -f "$V/pnp_test" "$V/rootfs/pnp_test"
+chmod +x "$V/rootfs/pnp_test"
+
+cat > "$V/rootfs/etc/init.d/S00cgmmod" <<'EOS'
+#!/bin/sh
+# ★ 本项目新增（不是原厂文件，红线遵守）。
+#   真机上这些驱动由内核 built-in 提供；本沙箱加载**同版本内核的真实模块**。
+log() { echo "cmdmod: $*"; }
+ld() { modprobe "$1" 2>/dev/null; }
+case "$1" in
+  start)
+    mount -t devtmpfs devtmpfs /dev 2>/dev/null
+    mkdir -p /dev/dri /dev/snd /dev/input
+    ld virtio_mmio
+    ld drm; ld drm_kms_helper; ld drm_shmem_helper; ld virtio_gpu
+    ld snd; ld snd_pcm; ld snd_dummy
+    ld uinput
+    ld joydev
+    log "--- /dev/input ---"; ls -l /dev/input 2>/dev/null
+    log "--- /dev/uinput ---"; ls -l /dev/uinput 2>/dev/null
+    # ★ 关键：uinput 就绪后再跑端到端测试
+    if [ -x /pnp_test ]; then
+        log "=== PNP E2E START ==="
+        /pnp_test /sdcard/cubegm/controller_db.txt 3 10 0 2>&1
+        log "=== PNP E2E RC=$? ==="
+    else
+        log "!!! /pnp_test 不存在"
+    fi
+    ;;
+esac
+exit 0
+EOS
+chmod +x "$V/rootfs/etc/init.d/S00cgmmod"
+echo "  /sdcard/cubegm 文件数 = $(find "$V/rootfs/mnt/sdcard/cubegm" -type f 2>/dev/null | wc -l)"
+
+echo "########## 6) initramfs（系统 cpio，newc）##########"
+( cd "$V/rootfs" && find . -print0 | cpio --null -o -H newc --quiet 2>/dev/null | gzip -6 > "$V/initramfs.cpio.gz" )
+echo "  initramfs.gz = $(stat -c%s "$V/initramfs.cpio.gz") B"
+
+echo "########## 7) 启动（${SECS}s）##########"
+set +e
+timeout "$SECS" qemu-system-arm -M virt -cpu cortex-a7 -m 2048 \
+  -display none -serial stdio -monitor none -no-reboot -net none \
+  -global virtio-mmio.force-legacy=false \
+  -device virtio-gpu-device \
+  -kernel "$V/vmlinuz" -initrd "$V/initramfs.cpio.gz" \
+  -append "console=ttyAMA0 rdinit=/sbin/init loglevel=7" > "$V/pnp_boot.log" 2>&1
+echo "  qemu rc=$?（124=超时未退，正常）  行数=$(wc -l < "$V/pnp_boot.log")"
+
+echo "########## 8) 结果判定 ##########"
+hit() { c=$(grep -acE "$2" "$V/pnp_boot.log" 2>/dev/null || echo 0); [ "$c" -gt 0 ] && printf "  ✓ [%3d] %s\n" "$c" "$1" || printf "  · [  0] %s\n" "$1"; }
+hit "内核起来"                "Linux version [0-9]"
+hit "uinput 设备节点"          "/dev/uinput"
+hit "evdev db 载入"            "db 载入 [0-9]+ 条 profile"
+hit "evdev slot 打开"          "slot[0-9] 打开 /dev/input/event"
+hit "PNP 测试启动"             "PNP E2E START"
+hit "PNP 测试结束"             "PNP E2E RC="
+hit "全部通过"                 "ALL PASS"
+hit "有失败"                   "\*\*\* [0-9]+ FAIL \*\*\*|FATAL"
+echo
+echo "  --- PNP 测试输出（从 START 到 RC）---"
+sed -n '/PNP E2E START/,/PNP E2E RC=/p' "$V/pnp_boot.log" 2>/dev/null | head -80 | sed 's/^/    /'
+echo
+echo "  --- 末 10 行 ---"
+tail -10 "$V/pnp_boot.log" 2>/dev/null | sed 's/^/    /'
+echo "########## DONE（完整日志: $V/pnp_boot.log）##########"
