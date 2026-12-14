@@ -63,6 +63,19 @@
 /* 产品代码（真实实现，非桩） */
 #include "cgm_upgrade.h"
 
+/* ★ 本测试程序是**独立可执行文件**（QEMU 里直接跑，不链 rkgame 主体）。
+ *   evdev_gamepad.c 的日志走原厂 RARCH_LOG（可观测纪律），这里提供同签名的
+ *   真实实现 —— 输出到 stderr，不是桩：它的语义就是"把日志打出来"，
+ *   与 rkgame 里 RARCH_LOG → trace.log 的作用相同。 */
+#include <stdarg.h>
+void RARCH_LOG(char *fmt, ...)
+{
+    va_list ap;
+    va_start(ap, fmt);
+    vfprintf(stderr, fmt, ap);
+    va_end(ap);
+}
+
 /* rkgame 位域（buttontoi.c 逐位核对，与 evdev_gamepad.c 一致） */
 #define RK_SELECT 0x0001u
 #define RK_START  0x0008u
