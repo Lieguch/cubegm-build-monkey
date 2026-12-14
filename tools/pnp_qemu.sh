@@ -47,20 +47,25 @@ if [ ! -s "$V/vmlinuz" ]; then
 fi
 echo "  vmlinuz = $(stat -c%s "$V/vmlinuz") B"
 
-echo "########## 2) 真实内核模块（含 uinput / joydev / evdev）##########"
+echo "########## 2) 解原厂 rootfs ##########"
+if [ ! -d "$V/rootfs/bin" ]; then
+    rm -rf "$V/rootfs"
+    unsquashfs -q -no-xattrs -d "$V/rootfs" "$A/rootfs.sqsh" > "$V/unsq.log" 2>&1
+    echo "  rc=$?  条目=$(find "$V/rootfs" 2>/dev/null | wc -l)"
+fi
+
+# ★★★ R536 根修：**必须先解 rootfs 再放模块**。
+#   事故：原顺序是先 fetch_kmods 到 $V/rootfs/lib/modules，再 `rm -rf $V/rootfs`
+#   解 rootfs ⇒ 模块被整个删掉 ⇒ 启动后 `modprobe evdev FAILED`、
+#   `/dev/uinput` 不存在、PNP 测试 FATAL 退出。
+#   此前没暴露，是因为 rootfs 目录早已存在（`if [ ! -d "$V/rootfs/bin" ]` 跳过解包）。
+echo "########## 3) 真实内核模块（含 uinput / joydev / evdev）##########"
 sh "$ROOT/tools/fetch_kmods.sh" "$V/rootfs/lib/modules" 2>&1 | sed 's/^/  /'
 UINPUT_KO=$(find "$V/rootfs/lib/modules" -name 'uinput.ko*' 2>/dev/null | head -1)
 JOYDEV_KO=$(find "$V/rootfs/lib/modules" -name 'joydev.ko*' 2>/dev/null | head -1)
 echo "  uinput.ko = ${UINPUT_KO:-★缺失}"
 echo "  joydev.ko = ${JOYDEV_KO:-★缺失}"
 [ -n "$UINPUT_KO" ] || { echo "  ★ 无 uinput 模块 ⇒ 本测试无法进行（这是真实依赖，不可伪造）"; exit 12; }
-
-echo "########## 3) 解原厂 rootfs ##########"
-if [ ! -d "$V/rootfs/bin" ]; then
-    rm -rf "$V/rootfs"
-    unsquashfs -q -no-xattrs -d "$V/rootfs" "$A/rootfs.sqsh" > "$V/unsq.log" 2>&1
-    echo "  rc=$?  条目=$(find "$V/rootfs" 2>/dev/null | wc -l)"
-fi
 
 echo "########## 4) 编 pnp_test（ARM 静态，连产品代码）##########"
 # ★★★ R535：测试必须链接**构成产物的同一份对象** `build/obj/cgm_evdev_gamepad.o`，
