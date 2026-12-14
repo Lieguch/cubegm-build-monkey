@@ -243,20 +243,25 @@ void RARCH_LOG(char *fmt, ...)
 static void keyb_set(unsigned long *kb, int code) { kb[code / LONG_BITS] |= 1UL << (code % LONG_BITS); }
 static void absb_set(unsigned long *ab, int code) { ab[code / LONG_BITS] |= 1UL << (code % LONG_BITS); }
 
-/* 标准 XInput 布局按键集（索引 0..12，正好对上多数 profile 的 b/a/y/x/l/r/l2/r2/sel/st/l3/r3） */
-static const int k_std_btns[] = {
-    BTN_SOUTH, BTN_EAST, BTN_NORTH, BTN_WEST,
-    BTN_TL, BTN_TR, BTN_TL2, BTN_TR2,
-    BTN_SELECT, BTN_START, BTN_MODE, BTN_THUMBL, BTN_THUMBR
-};
-#define N_STD_BTN ((int)(sizeof k_std_btns / sizeof k_std_btns[0]))
-
-/* 构造一台虚拟手柄：da = 设备序号（用于 rdev 唯一化） */
+/* 构造一台虚拟手柄：da = 设备序号（用于 rdev 唯一化）
+ *
+ * ★ R519d 修正：`need_btn_n` 必须 ≥ profile 里用到的**最大索引 + 1**。
+ *   首版固定塞 13 个键，导致 20 键手柄（索引到 28）出现
+ *   "索引 N 超出设备按键数 13" —— 那是**测试桩不真实**，不是产品缺陷。
+ *   真实手柄的 keyb 一定包含它 profile 里所有索引指向的键。
+ *
+ * 填充方式（精确可控）：在**段② BTN_MISC..KEY_MAX** 里连续置位 N 个键
+ *   `[BTN_MISC, BTN_MISC+N)`，于是四段枚举的段②产出索引 0..N-1 恰好
+ *   对应 `BTN_MISC + i`，索引语义完全可预测。
+ *   ★ 同时保证 N ≥ 0x31：因为 BTN_SOUTH(=BTN_A=BTN_GAMEPAD=0x130) 必须
+ *     出现才能通过 `is_gamepad()`；0x130 在连续集合内的条件是 N > 0x30。
+ *     它在索引 0x30 处，不影响前 need 个索引的语义。
+ */
 static int vdev_add(int da, unsigned short vid, unsigned short pid, const char *name,
-                    int with_kbd_keys, int with_hat, int with_axis)
+                    int need_btn_n, int with_kbd_keys, int with_hat)
 {
     vdev_t *v = &g_vdev[da];
-    int i;
+    int i, total;
     memset(v, 0, sizeof *v);
     v->present = 1;
     snprintf(v->dent, sizeof v->dent, "event%d", da);
@@ -265,18 +270,20 @@ static int vdev_add(int da, unsigned short vid, unsigned short pid, const char *
     v->pid = pid;
     v->rdev = 0x1000ULL + (unsigned long long)da;
     v->qh = v->qt = 0;
-    /* 按键：标准布局。若 with_kbd_keys，额外塞两个键盘键（模拟国产手柄报 KEY_*，
-     * 正是 R517 四段式枚举缺陷的触发条件） */
-    for (i = 0; i < N_STD_BTN; i++) keyb_set(v->keyb, k_std_btns[i]);
+    total = need_btn_n > 0x31 ? need_btn_n : 0x31;
+    if (total > 32) total = 32;                  /* 与 g_btn_code[4][32] 一致 */
+    /* 段②：连续 BTN_MISC.. */
+    for (i = 0; i < total; i++) keyb_set(v->keyb, BTN_MISC + i);
+    /* 段①③④ 的干扰键：模拟国产手柄报键盘键（正是 R517 四段式缺陷的触发条件）。
+     * 它们分别落在段①/段③，会**排到**段② 之前/之后，但不打乱段②内部顺序。 */
     if (with_kbd_keys) {
-        keyb_set(v->keyb, KEY_UP);     /* 103，落在官方第①段 */
-        keyb_set(v->keyb, KEY_A);      /* 30，落在官方第③段 */
+        keyb_set(v->keyb, KEY_UP);   /* 103，段① 最前 */
+        keyb_set(v->keyb, KEY_A);    /* 30， 段③ 之后 */
     }
     /* 绝对轴 */
     absb_set(v->absb, ABS_X);
     absb_set(v->absb, ABS_Y);
     if (with_hat) { absb_set(v->absb, ABS_HAT0X); absb_set(v->absb, ABS_HAT0Y); }
-    (void)with_axis;
     return 0;
 }
 
@@ -409,10 +416,14 @@ static int test_one_device(db_row_t *row, int round, int seq, int with_kbd_keys)
 
     snprintf(tag, sizeof tag, "R%d#%02d %s:%s", round, seq, row->vid, row->pid);
 
-    /* 1) 插入 */
+    /* 1) 插入：need_btn_n = profile 里用到的最大索引 + 1（真实手柄必然如此） */
     evdev_reset();
     memset(g_vdev, 0, sizeof g_vdev);
-    vdev_add(da, vid, pid, row->name, with_kbd_keys, 1, 1);
+    {
+        int need = 1;
+        for (i = 0; i < 12; i++) if (row->btn[i] >= need) need = row->btn[i] + 1;
+        vdev_add(da, vid, pid, row->name, need, with_kbd_keys, 1);
+    }
 
     if (!cgm_evdev_ready(0)) {
         fail_note("  %s 插入后 slot0 未能打开\n", tag);
