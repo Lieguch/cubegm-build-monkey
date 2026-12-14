@@ -246,6 +246,26 @@ static int uinput_make_pad(uidev_t *out, unsigned short vid, unsigned short pid,
     fd = uinput_open_ctl();
     if (fd < 0) return -1;
 
+    /* ★★★ R530 根因修复：**必须先 UI_SET_EVBIT 声明事件类型**。
+     *
+     * 事故（实测数据）：30 台设备全部报
+     *     EVIOCGBIT(KEY)=96  ABS=8  GID=0  name='Nintendo Switch Left Joy-Con'
+     *     BTN_SOUTH=0  BTN_MISC=0  KEYUP=0  ABS_X=0
+     * —— 内核明明返回了 96 字节位图（长度正确），**但所有位都是 0**。
+     * 于是产品的 `is_gamepad()`（靠 BTN_SOUTH/BTN_GAMEPAD 判定）必然判否
+     * ⇒ `cgm_evdev_open()` 返回 -1 ⇒ 测试全红，看起来像"产品打不开设备"。
+     *
+     * 根因：Linux uinput 的 ABI 要求**先用 `UI_SET_EVBIT` 把事件类型放进
+     *   `evbit`，`UI_SET_KEYBIT`/`UI_SET_ABSBIT` 才会被 `uinput_dev_setup()`
+     *   复制进 `keybit`/`absbit`**。我只调了后者、漏了前者，
+     *   所以内核从未把 EV_KEY/EV_ABS 登记为该设备的能力，位图自然全零。
+     *   （对照：老式 `write(uinput_user_dev)` 接口也必须在 write 前设 evbit。）
+     *
+     * 修法：先 EVBIT，再 KEYBIT/ABSBIT —— 严格按内核文档顺序。 */
+    if (ioctl(fd, UI_SET_EVBIT, EV_KEY) < 0) { close(fd); return -2; }
+    if (ioctl(fd, UI_SET_EVBIT, EV_ABS) < 0) { close(fd); return -2; }
+    if (ioctl(fd, UI_SET_EVBIT, EV_SYN) < 0) { close(fd); return -2; }
+
     /* 按键能力：段② 连续 maxidx+1 个 + BTN_SOUTH（保证 is_gamepad 通过） */
     for (i = 0; i <= maxidx && i < 32; i++) {
         if (ioctl(fd, UI_SET_KEYBIT, BTN_MISC + i) < 0) { close(fd); return -2; }
