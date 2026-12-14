@@ -97,7 +97,7 @@ static int g_pass, g_fail;
 static char g_failbuf[16384];
 static int g_verbose;
 static int g_first_probe = 1;
-static int g_first_probe2 = 1;  /* 首台打印"我造的 vs 产品打开的"对照 */   /* 仅首台设备打印 sysfs 结构，确认 UI_GET_SYSNAME 契约 */
+static int g_first_probe2 = 1;  /* 仅首台：打印"我造的 vs 产品视角"决定性诊断 */
 
 static void fail_note(const char *fmt, ...)
 {
@@ -448,13 +448,6 @@ static int test_one(db_row_t *row, int round, int seq, int with_hat_keys)
         }
     }
     pass_note();
-    /* ★ 自证：让产品自己报出它打开的是哪个设备 —— 不再靠我推测 */
-    if (g_verbose || g_first_probe2) {
-        g_first_probe2 = 0;
-        fprintf(stderr, "      [selfcheck] 我造的=%s  产品打开=%s  profile=%s\n",
-                pad.devnode, cgm_evdev_devnode(0),
-                cgm_evdev_profile_name(0) ? cgm_evdev_profile_name(0) : "(null)");
-    }
 
     /* 3) 自适应：必须匹配到 vid:pid 正确的 profile */
     {
