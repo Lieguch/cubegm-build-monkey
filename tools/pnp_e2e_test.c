@@ -96,6 +96,7 @@ void RARCH_LOG(char *fmt, ...)
 static int g_pass, g_fail;
 static char g_failbuf[16384];
 static int g_verbose;
+static int g_first_probe = 1;   /* 仅首台设备打印 sysfs 结构，确认 UI_GET_SYSNAME 契约 */
 
 static void fail_note(const char *fmt, ...)
 {
