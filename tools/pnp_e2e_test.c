@@ -247,6 +247,7 @@ static const char *idx_nm(int i)
 typedef struct {
     int fd;                 /* uinput fd，-1 = 未注册 */
     char devnode[64];       /* /dev/input/eventN（内核分配后回读） */
+    char sysname[32];       /* UI_GET_SYSNAME 得到的 inputN（**设备唯一身份**） */
 } uidev_t;
 
 /* 打开 uinput 控制节点 */
@@ -390,17 +391,72 @@ static int uinput_make_pad(uidev_t *out, unsigned short vid, unsigned short pid,
      *
      * ③ 【fail-closed】扫完仍找不到就销毁设备并返回失败，**不猜 eventN**。
      */
+    /* ★★★ R542 根因修复：设备发现必须按 **sysname（inputN）** 精确匹配。
+     *   事故（dual 场景实测）：两台同名同 vid:pid 的设备（1拖2 的两口），
+     *   旧逻辑按 (name, vid, pid) 找到**第一台**就认定"是我的" ⇒ 第 2 台的 devnode
+     *   被记成第 1 台的 event0 ⇒ 后面对"第 2 台"的注入全打在第 1 台上，
+     *   看起来像"第 2 台键位错"，其实是测试认错了设备。
+     *   UI_GET_SYSNAME 返回本 fd 对应的 inputN，是内核给的唯一身份，不受同名影响。 */
     {
+        char want_sys[32];
         int tries;
         out->devnode[0] = 0;
+        memset(want_sys, 0, sizeof want_sys);
+        if (ioctl(fd, UI_GET_SYSNAME(sizeof want_sys), want_sys) < 0)
+            want_sys[0] = 0;
+        snprintf(out->sysname, sizeof out->sysname, "%s", want_sys);
         for (tries = 0; tries < 400 && !out->devnode[0]; tries++) {
             int ev;
             for (ev = 0; ev < 64 && !out->devnode[0]; ev++) {
-                char cand[64];
-                int tfd;
+                char cand[64], link[128], tgt[160];
+                int tfd, n;
                 struct input_id id;
                 char got[128];
                 snprintf(cand, sizeof cand, "/dev/input/event%d", ev);
+                /* 法一（精确）：/sys/class/input/inputN/eventM ⇒ 这台设备的 event 节点 */
+                if (want_sys[0]) {
+                    snprintf(link, sizeof link, "/sys/class/input/%s", want_sys);
+                    n = (int)readlink(link, tgt, sizeof tgt - 1);
+                    if (n > 0) {
+                        tgt[n] = 0;
+                        /* 扫该 input 目录下的 event* */
+                        DIR *sd = opendir(link);
+                        if (sd) {
+                            struct dirent *se;
+                            char sub[200], subl[260], subt[300];
+                            while ((se = readdir(sd)) != NULL) {
+                                int m;
+                                if (strncmp(se->d_name, "event", 5) != 0) continue;
+                                snprintf(sub, sizeof sub, "%s/%s", link, se->d_name);
+                                m = (int)readlink(sub, subl, sizeof subl - 1);
+                                (void)m;
+                                snprintf(out->devnode, sizeof out->devnode, "/dev/input/%s", se->d_name);
+                                break;
+                            }
+                            closedir(sd);
+                        }
+                    }
+                }
+                if (out->devnode[0]) {
+                    /* 校验一下：名字与 vid:pid 确实是我设的 */
+                    tfd = open(out->devnode, O_RDONLY | O_NONBLOCK);
+                    if (tfd >= 0) {
+                        memset(got, 0, sizeof got);
+                        memset(&id, 0, sizeof id);
+                        if (ioctl(tfd, EVIOCGNAME(sizeof got - 1), got) >= 0
+                            && ioctl(tfd, EVIOCGID, &id) >= 0
+                            && !strcmp(got, name)
+                            && id.vendor == vid && id.product == pid) {
+                            close(tfd);
+                        } else {
+                            close(tfd);
+                            out->devnode[0] = 0;
+                        }
+                    } else {
+                        out->devnode[0] = 0;
+                    }
+                    if (out->devnode[0]) break;
+                }
                 tfd = open(cand, O_RDONLY | O_NONBLOCK);
                 if (tfd < 0) continue;
                 memset(got, 0, sizeof got);
@@ -410,10 +466,10 @@ static int uinput_make_pad(uidev_t *out, unsigned short vid, unsigned short pid,
                     close(tfd);
                     continue;
                 }
-                if (!strcmp(got, name)
+                /* 法二（回退）：无 sysname 时才用 (name,vid,pid) —— 仅当系统中只有一台同身份设备 */
+                if (!want_sys[0] && !strcmp(got, name)
                     && id.vendor == vid && id.product == pid) {
-                    /* 命中的就是我自己创建的那台 */
-                    close(tfd);              /* 只借用 fd 做身份校验，不占用 */
+                    close(tfd);
                     snprintf(out->devnode, sizeof out->devnode, "%s", cand);
                 } else {
                     close(tfd);
