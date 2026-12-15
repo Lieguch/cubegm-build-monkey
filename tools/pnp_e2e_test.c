@@ -530,6 +530,9 @@ static int test_one(db_row_t *row, int round, int seq, int kbd_noise)
     char tag[128];
     int i, fails0 = g_fail, maxidx = -1;
     uidev_t pad;
+#ifdef PNP_REBUILD_ENTRY
+    unsigned int fb0 = g_joydev_fallback_calls;   /* R538: 回退分支计数（应保持 0） */
+#endif
     /* ★ R532：我构造的设备能力位图（与 uinput_make_pad 里 UI_SET_KEYBIT 的集合
      *   逐位一致）。门禁用它在**产品之外**独立推算"第 N 个键 = 哪个 keycode"。 */
     unsigned long mine_keyb[BITS_TO_LONGS(KEY_MAX + 1)];
@@ -763,6 +766,18 @@ static int test_one(db_row_t *row, int round, int seq, int kbd_noise)
     else fail_note("  %s 拔出后 cgm_evdev_ready 仍为 1（设备未释放）\n", tag);
     if (pnp_state() == 0) pass_note();
     else fail_note("  %s 拔出后按键未清（0x%04x）\n", tag, pnp_state());
+
+#ifdef PNP_REBUILD_ENTRY
+    /* ★ R538：evdev 主通道必须真的接管 —— 原厂 joydev 回退分支持零。
+     *   回退（rkj_joydev_path）只在 cgm_evdev_ready()==0 时走 ⇒ 计数>0 说明
+     *   "evdev 没生效/没接上"，即使按键断言偶然通过也不算复刻侧自适应成立。 */
+    if (g_joydev_fallback_calls != fb0) {
+        fail_note("  %s 走了原厂 joydev 回退分支 %u 次（evdev 主通道未接管）\n",
+                  tag, g_joydev_fallback_calls - fb0);
+    } else {
+        pass_note();
+    }
+#endif
 
     return g_fail - fails0;
 }
