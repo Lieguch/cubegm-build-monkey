@@ -222,6 +222,7 @@ case "$1" in
 esac
 exit 0
 EOS
+sed -i "s/@PNP_DUAL@/${PNP_DUAL:-0}/" "$V/rootfs/etc/init.d/S00cgmmod"   # R541: dual 场景开关
 chmod +x "$V/rootfs/etc/init.d/S00cgmmod"
 echo "  /sdcard/cubegm 文件数 = $(find "$V/rootfs/mnt/sdcard/cubegm" -type f 2>/dev/null | wc -l)"
 
