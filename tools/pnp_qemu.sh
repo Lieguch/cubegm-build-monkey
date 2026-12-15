@@ -74,19 +74,48 @@ echo "########## 4) 编 pnp_test（ARM 静态，连产品代码）##########"
 #     · 用 .o ⇒ 测的正是被链接进 `rkgame.evdev.elf` 的机器码（同一份 flags/同一份宏）；
 #     · 现场重编 ⇒ 只是"源码能过测试"，产物里那份可能因为开关没开而根本没编进去
 #       （本轮真实的错：CGM_UPGRADE 默认关，产物里 0 个 evdev 符号，测试却全绿）。
+# ★★★ R538（用户要求）：**复刻侧入口链**测试。
+#   此前只链 cgm_evdev_gamepad.o（升级层 API），用户指出那"只是原厂 rkgame 的调试结果"。
+#   现在改为链**产物里的四份 .o**，只调复刻产物自己的入口 ReadJoystickProc()：
+#     FUN_0000c7d8_ReadJoystickProc.o   ← 产物入口（调 ReadUSBJoy(0..3)）
+#     cgm_readusbjoy_evdev.o            ← ReadUSBJoy 的 evdev 替换实现
+#     cgm_evdev_gamepad.o              ← evdev 主通道
+#     factory_local.o                  ← 全局变量（joy_key/joystick_fd/USB_Table…，产物也链它）
+#   断言读 joy_key[0..3]（P1 位域，就是 mui_ReadJoystick 读的那个）。
+#   ⇒ ReadUSBJoy 的 evdev 分支没编进产物 / 没接上 ⇒ 此处必红。
+PNP_MODE="${PNP_MODE:-rebuild}"     # rebuild（默认，复刻侧入口）| api（直调 cgm_evdev_* 旧口径）
 EVDEV_OBJ="$ROOT/build/obj/cgm_evdev_gamepad.o"
-if [ -f "$EVDEV_OBJ" ]; then
-    echo "  ★ 链接产物同款对象: $EVDEV_OBJ"
-    echo "    sha256 = $(sha256sum "$EVDEV_OBJ" | cut -d' ' -f1)"
-    LINK_SRC="$EVDEV_OBJ"
+RJB_OBJ="$ROOT/build/obj/cgm_readusbjoy_evdev.o"
+RJP_OBJ="$ROOT/build/obj/FUN_0000c7d8_ReadJoystickProc.o"
+FAC_OBJ="$ROOT/build/factory_local.o"
+if [ "$PNP_MODE" = "rebuild" ]; then
+    for f in "$EVDEV_OBJ" "$RJB_OBJ" "$RJP_OBJ" "$FAC_OBJ"; do
+        [ -f "$f" ] || { echo "  ★★ 缺 $f ⇒ 无法做复刻侧入口测试"; exit 14; }
+    done
+    echo "  ★ 复刻侧入口链对象（全部来自产物 build/obj）:"
+    for f in "$EVDEV_OBJ" "$RJB_OBJ" "$RJP_OBJ" "$FAC_OBJ"; do
+        echo "    $(stat -c%s "$f" 2>/dev/null) B  $(sha256sum "$f" | cut -d' ' -f1)  $(basename "$f")"
+    done
+    arm-linux-gnueabihf-gcc -O1 -static -march=armv7-a -mfpu=vfpv3-d16 -mfloat-abi=hard \
+        -DPNP_REBUILD_ENTRY -DCGM_ENABLE_EVDEV \
+        -I "$ROOT/src/upgrade" -I "$ROOT/src/compat" \
+        -o "$V/pnp_test" "$ROOT/tools/pnp_e2e_test.c" \
+        "$RJP_OBJ" "$RJB_OBJ" "$EVDEV_OBJ" "$FAC_OBJ" \
+        2> "$V/pnp_cc.log"
 else
-    echo "  ★★ 缺 $EVDEV_OBJ ⇒ 回退现场重编（测的不是产物里的那份）"
-    LINK_SRC="$ROOT/src/upgrade/evdev_gamepad.c"
+    if [ -f "$EVDEV_OBJ" ]; then
+        echo "  ★ 链接产物同款对象: $EVDEV_OBJ"
+        echo "    sha256 = $(sha256sum "$EVDEV_OBJ" | cut -d' ' -f1)"
+        LINK_SRC="$EVDEV_OBJ"
+    else
+        echo "  ★★ 缺 $EVDEV_OBJ ⇒ 回退现场重编（测的不是产物里的那份）"
+        LINK_SRC="$ROOT/src/upgrade/evdev_gamepad.c"
+    fi
+    arm-linux-gnueabihf-gcc -O1 -static -march=armv7-a -mfpu=vfpv3-d16 -mfloat-abi=hard \
+        -DCGM_ENABLE_EVDEV -I "$ROOT/src/upgrade" -I "$ROOT/src/compat" \
+        -o "$V/pnp_test" "$ROOT/tools/pnp_e2e_test.c" "$LINK_SRC" \
+        2> "$V/pnp_cc.log"
 fi
-arm-linux-gnueabihf-gcc -O1 -static -march=armv7-a -mfpu=vfpv3-d16 -mfloat-abi=hard \
-    -DCGM_ENABLE_EVDEV -I "$ROOT/src/upgrade" -I "$ROOT/src/compat" \
-    -o "$V/pnp_test" "$ROOT/tools/pnp_e2e_test.c" "$LINK_SRC" \
-    2> "$V/pnp_cc.log"
 RC=$?
 echo "  rc=$RC  $(stat -c%s "$V/pnp_test" 2>/dev/null || echo 0) B"
 if [ "$RC" != "0" ]; then echo "  --- 编译错误 ---"; head -25 "$V/pnp_cc.log" | sed 's/^/    /'; exit 13; fi
