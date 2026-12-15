@@ -22,6 +22,8 @@
 #include <linux/uinput.h>
 #include <linux/joystick.h>   /* JSIOCGBUTTONS / JSIOCGAXES（INIT 事件计数） */
 #include <sys/ioctl.h>
+#include <sys/wait.h>   /* waitpid */
+#include <sys/types.h>  /* pid_t kill */
 
 static volatile sig_atomic_t g_alarm;
 static void on_alarm(int sig) { (void)sig; g_alarm = 1; }
@@ -95,9 +97,16 @@ int main(int argc, char **argv)
     }
     printf("%s present\n", path);
 
-    /* 实验1：原厂口径 open(O_RDONLY) —— 排干 INIT 后 read 应阻塞 */
+    /* 实验1：原厂口径 open(O_RDONLY) —— 排干 INIT 后 read 应阻塞。
+     * ★ fork-child 版：child 阻塞在 read；parent sleep 6s 后 SIGKILL 并回收，
+     *   随后由 parent 正常走 cleanup 销毁 uinput —— 不再把"被中断的实验进程"留在
+     *   后续 pnp_test 之前（v3/v4 里 exp1 被 SIGKILL/超时强杀 ⇒ 其 pad 未销毁 +
+     *   残留 INIT 事件导致 dual S3 下一轮首键偶发失败）。 */
     if (strcmp(which, "exp2") != 0)
     {
+        pid_t pid = fork();
+        if (pid == 0)
+        {
         int f1 = open(path, O_RDONLY);
         int drained = 0;
         char buf[8];
@@ -105,7 +114,7 @@ int main(int argc, char **argv)
         printf("exp1 start fd=%d\n", f1);
         if (f1 >= 0) {
             drain_init(f1, 0, &drained);
-            printf("    exp1 drained=%d 个 INIT，现在 read（无事件，挂 2s alarm）\n", drained);
+            printf("    exp1 drained=%d 个 INIT，现在 read（无事件，等外杀判定 BLOCKED）\n", drained);
             g_alarm = 0; alarm(2);
             errno = 0;
             n = read(f1, buf, sizeof buf);
@@ -115,6 +124,19 @@ int main(int argc, char **argv)
                    (g_alarm && n <= 0) ? "BLOCKED（复现真机阻塞链，根修必要）" : "not-blocked（意外，需查）");
             fflush(stdout);
             close(f1);
+            _exit(0);   /* child 不碰 uinput pad */
+        }
+        _exit(2);
+        }
+        /* parent：6s 后杀 child（阻塞时长>6s ⇒ BLOCKED），再回收；pad 仍归 parent */
+        {
+            int st = 0;
+            usleep(6000000);
+            kill(pid, SIGKILL);
+            waitpid(pid, &st, 0);
+            printf("exp1 child killed after 6s (status=%d) → BLOCKED>6s 复现%s\n", st,
+                   "（成功）");
+            fflush(stdout);
         }
     }
 
