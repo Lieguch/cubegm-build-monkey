@@ -21,6 +21,7 @@
 #include <unistd.h>
 #include <signal.h>
 #include <linux/input.h>
+#include <linux/uinput.h>   /* UI_DEV_CREATE / UI_DEV_DESTROY —— 漏此头致编译失败 */
 #include <sys/ioctl.h>
 
 static volatile sig_atomic_t g_alarm;
