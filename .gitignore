@@ -17,3 +17,10 @@ build/codepush*.log
 build/fixtree*.log
 build/runs.json
 build/_body.json
+
+# ★ 红线3：构建产物不入库（2026-12-15 事故：R545 误把 build/rkgame.evdev.elf / rkgame.diag
+#   提交进 git ⇒ 云端每次 reset --hard 将其回滚 ⇒ 后续 dual 测试一直测的是旧版产物；
+#   O_NONBLOCK 版(1a5c4065)被静默抹掉，只有从源码重编的 js_block_test 测到了新逻辑）
+build/rkgame.evdev.elf
+build/rkgame.diag
+build/rkgame
