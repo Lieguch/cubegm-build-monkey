@@ -163,6 +163,13 @@ if [ -f "$ROOT/tools/drm_probe.c" ]; then
         -o "$V/drm_probe" "$ROOT/tools/drm_probe.c" 2> "$V/drmprobe_cc.log" || echo "  drm_probe 编译失败"
 fi
 [ -f "$V/drm_probe" ] && { cp -f "$V/drm_probe" "$V/rootfs/drm_probe"; chmod +x "$V/rootfs/drm_probe"; }
+# ★ R543d：joydev 阻塞复现实验（真机 43 号重启根因的 QEMU 复现装置）。
+#   独立小程：uinput 造一只"存在但不发事件"的手柄 → open js0 纯 O_RDONLY + read
+#   ⇒ exp1 应 BLOCKED / exp2(O_NONBLOCK) 应 EAGAIN。跑完释放设备，不干扰后续 pnp_test。
+if [ -f "$ROOT/tools/js_block_test.c" ]; then
+    arm-linux-gnueabihf-gcc -O2 -static -march=armv7-a -mfpu=vfpv3-d16 -mfloat-abi=hard         -o "$V/js_block_test" "$ROOT/tools/js_block_test.c" 2> "$V/jsblock_cc.log" || echo "  js_block_test 编译失败"
+    [ -f "$V/js_block_test" ] && { cp -f "$V/js_block_test" "$V/rootfs/js_block_test"; chmod +x "$V/rootfs/js_block_test"; }
+fi
 
 cat > "$V/rootfs/etc/init.d/S00cgmmod" <<'EOS'
 #!/bin/sh
@@ -211,6 +218,11 @@ case "$1" in
         log "=== DRM PROBE END ==="
     fi
     # ★ 关键：uinput 就绪后再跑端到端测试
+    if [ -x /js_block_test ]; then
+        log "=== JSBLOCK START ==="
+        /js_block_test /dev/input/js0 2>&1
+        log "=== JSBLOCK RC=$? ==="
+    fi
     if [ -x /pnp_test ]; then
         log "=== PNP E2E START ==="
         /pnp_test /sdcard/cubegm/controller_db.txt 3 10 0 @PNP_DUAL@ 2>&1
