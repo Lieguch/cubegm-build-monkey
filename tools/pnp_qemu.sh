@@ -96,10 +96,13 @@ if [ "$PNP_MODE" = "rebuild" ]; then
     for f in "$EVDEV_OBJ" "$RJB_OBJ" "$RJP_OBJ" "$FAC_OBJ"; do
         echo "    $(stat -c%s "$f" 2>/dev/null) B  $(sha256sum "$f" | cut -d' ' -f1)  $(basename "$f")"
     done
+    # 最小闭包 stubs：ReadUSBJoy 的**回退分支**引用的 3 个原厂函数（evdev 主通道不调）。
+    # 带计数，断言计数==0（>0 ⇒ 走了回退 ⇒ evdev 没生效 ⇒ 测试报错）。
     arm-linux-gnueabihf-gcc -O1 -static -march=armv7-a -mfpu=vfpv3-d16 -mfloat-abi=hard \
         -DPNP_REBUILD_ENTRY -DCGM_ENABLE_EVDEV \
         -I "$ROOT/src/upgrade" -I "$ROOT/src/compat" \
-        -o "$V/pnp_test" "$ROOT/tools/pnp_e2e_test.c" \
+        -Wl,--allow-multiple-definition \
+        -o "$V/pnp_test" "$ROOT/tools/pnp_e2e_test.c" "$ROOT/tools/pnp_rebuild_stubs.c" \
         "$RJP_OBJ" "$RJB_OBJ" "$EVDEV_OBJ" "$FAC_OBJ" \
         2> "$V/pnp_cc.log"
 else
