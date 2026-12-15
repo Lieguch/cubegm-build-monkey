@@ -1040,6 +1040,11 @@ int dual_main(const char *dbpath, int verbose)
                             (twin.ax_up||twin.ax_dn||twin.ax_lf||twin.ax_rt), 0) != 0) {
             printf("[dual] S1 造第1台失败\n"); return 3;
         }
+        /* ★ R544：设备注册后必须先让产品有机会打开它（与 S2/S3/S4 一致）。
+         *   此前 S1 注册后立即注入 ⇒ 第一个键的事件在产品 open 之前发出 ⇒ 丢失 ⇒ "b 未置位"。
+         *   这是测试时序缺陷，不是产品缺陷（S3 同一台设备 10/0 可证）。 */
+        usleep(300000);
+        drain_polls(0);
         {   /* 用与 test_one 相同的办法: 按 index 注入, 读 state */
             int k, pass = 0, fail = 0;
             /* 取本台设备的 keyb 以算 nth_keycode */
