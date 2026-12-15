@@ -106,16 +106,25 @@ static const cgm_prof *g_match[4];
  *   旧代码用裸 value 的符号判方向 ⇒ "128>0"把 DOWN 永久钉死。 */
 static int g_ax_cal[4][2][2];
 
-/* ★ R324（2026-11-05）：evdev 失败退避 —— 真机 16/17/18 轮 UI「满屏只加载几块+宕机」根因。
- *   ReadJoystickThread 每 ~15ms 调 ReadJoystickProc → ReadUSBJoy(0..3)；无实体手柄时每槽
- *   access("/dev/input/jsN")<0 → CGM_ENABLE_EVDEV 分支 → cgm_evdev_ready → cgm_evdev_open，
- *   而 cgm_evdev_open 每次 open("/dev/input/event0")+ioctl×4+close，无任何幂等/退避守卫 ⇒
- *   每次调用都完整重枚举 /dev/input（真机 18 轮 strace：opendir 42 次、open event0 42 次）。
- *   M15 纯净版对照（QEMU 实测）：access js 7119 次但 opendir=0（无从 evdev 层）⇒ 空转源头是 evdev。
- *   ★ 修法：失败路径退避 1s（time() 秒级——冷期为 1s，秒级足够；工厂侧已有 time 符号，
- *     不用 clock_gettime 以免触发「单侧未建模」门禁）；成功路径与开放状态不受影响；
- *     退避仅抑制「已知无手柄」时的全量重枚举，不改变 R322「原厂 jsN 优先」语义。 */
-static time_t g_backoff_until[4];   /* 每槽下次可重试的时刻（秒），0 = 立即可试 */
+/* ★★★ R543（2026-12-15 真机实测根因）：**扫描级**变化检测，取代"按 slot 盲目退避"。
+ *
+ *   真机现象：同时接 1拖1 与 1拖2，1拖2 的 2 号手柄缺 L/R；拔插后再接均失效。
+ *   QEMU 复现（tools/pnp_e2e_test.c dual 场景）：第 2 台插入后**没有任何 slot 打开它**，
+ *   直到 ~1s 后才有 slot 退避到期去枚举 —— 且谁先到期谁抢到 slot0，槽位顺序错乱。
+ *
+ *   根因：R324 的退避是**按 slot** 的。slot1..3 在"设备还没插"时枚举失败 ⇒ 各自进入 1s 冷期。
+ *   新设备插入后，必须等某个 slot 的冷期结束才会被枚举到 ⇒ 平均延迟 ~0.5s，最坏 1s；
+ *   期间若再拔插，冷期又被刷新 ⇒ 永远接不住。这不是某个型号的问题，是即插即用链条的结构缺陷。
+ *
+ *   修法：退避只作用于「扫描」这个动作，且以 **/dev/input 目录的变化** 为重扫信号：
+ *     · 设备增删都会改 /dev/input 的 st_mtime/st_ctime（devtmpfs 创建/删除节点）；
+ *     · 变了 ⇒ 立即重扫（不等退避）；没变 ⇒ 退避期内不扫（保留 R324 的防空转）。
+ *   ⇒ 设备一插入就在下一帧被接住（≤15ms，即 ReadJoystickThread 的轮询周期）。 */
+static time_t   g_scan_backoff_until;            /* 下次允许"无变化重扫"的时刻 */
+static ino_t     g_dir_id;                       /* 上次扫描时 /dev/input 的 st_ino */
+static time_t    g_dir_mtime, g_dir_ctime;       /* 上次扫描时 /dev/input 的 mtime/ctime */
+static int       g_dir_seen;                     /* 是否已采过样 */
+static unsigned  g_scan_gen;                     /* 每次真实扫描 +1（诊断用） */
 
 /* ---------------- 数据库 ---------------- */
 
@@ -319,6 +328,23 @@ static const cgm_prof *match_prof(unsigned short vid, unsigned short pid, const 
     return NULL;
 }
 
+/* ★ R543：/dev/input 是否自上次扫描后发生过变化（设备增删）。
+ *   只用 stat（一次系统调用），不打开任何设备节点。
+ *   返回：1 = 有变化（或首次）⇒ 应立即重扫；0 = 无变化。 */
+static int input_dir_changed(void)
+{
+    struct stat st;
+    if (stat("/dev/input", &st) < 0) return 1;   /* 拿不到信息 ⇒ 保守地按"有变化"处理 */
+    if (!g_dir_seen) {
+        g_dir_seen = 1;
+        g_dir_id = st.st_ino; g_dir_mtime = st.st_mtime; g_dir_ctime = st.st_ctime;
+        return 1;
+    }
+    if (st.st_ino != g_dir_id || st.st_mtime != g_dir_mtime || st.st_ctime != g_dir_ctime)
+        return 1;
+    return 0;
+}
+
 int cgm_evdev_open(int slot)
 {
     DIR *d;
@@ -329,11 +355,14 @@ int cgm_evdev_open(int slot)
      *   否则 ReadJoystickThread 每 ~15ms 调 ReadUSBJoy(0..3)，无手柄时每槽都全量
      *   opendir(/dev/input)+open(event0)+ioctl×4+close，真机 18 轮实测 42 次空转，
      *   拖垮 UI 主循环 ⇒ menu.raw 图块表从未加载 ⇒「满屏只加载几块+宕机」。 */
+    /* ★★★ R543：退避改为**扫描级**（一个全局值），且 /dev/input 有变化时**立即**重扫。
+     *   R324 的按-slot 退避会把"新插入的设备"堵在冷期外（见上方状态区注释）。 */
     {
         time_t now = time(NULL);
-        if (g_backoff_until[slot] > now)
-            return g_fd[slot];   /* 冷期内：不枚举，保持 -1 */
-        g_backoff_until[slot] = 0;
+        int changed = input_dir_changed();
+        if (!changed && g_scan_backoff_until > now)
+            return g_fd[slot];   /* 目录没变化 + 冷期内：不扫 */
+        if (changed) g_scan_backoff_until = 0;   /* 有变化 ⇒ 清冷期，立刻扫 */
     }
     /* ★★★ R272（回退到第 6 轮形态）：这里曾有"失败退避 1 s"的早退。
      *   第 6 轮（无退避、无去重）实测：tag=K=549、用户证实"按键无迟滞"；
@@ -346,11 +375,20 @@ int cgm_evdev_open(int slot)
      *   而主链 ReadUSBJoy 只调 cgm_evdev_poll→cgm_evdev_open，从不调 cgm_evdev_init
      *   ⇒ 426 条 profile 从未装载，match_prof 恒返回 NULL，只剩兜底映射（全量库形同虚设）。 */
     load_db(getenv("CGM_CTRL_DB") ? getenv("CGM_CTRL_DB") : CGM_DB_PATH);
+    g_scan_gen++;
     d = opendir("/dev/input");
     if (d == NULL) {
         RARCH_LOG("[evdev] /dev/input 打不开（errno=%d）\n", errno);
-        g_backoff_until[slot] = time(NULL) + 1;   /* R324：失败退避 1s */
+        g_scan_backoff_until = time(NULL) + 1;   /* R324/R543：失败退避 1s（扫描级） */
         return -1;
+    }
+    /* 采样目录身份：本次扫描看到的 /dev/input 状态（扫描后若再变化，下次调用会被检测到） */
+    {
+        struct stat st;
+        if (stat("/dev/input", &st) == 0) {
+            g_dir_seen = 1;
+            g_dir_id = st.st_ino; g_dir_mtime = st.st_mtime; g_dir_ctime = st.st_ctime;
+        }
     }
     while ((e = readdir(d)) != NULL) {
         char path[128], name[256];
@@ -389,14 +427,18 @@ int cgm_evdev_open(int slot)
             struct stat st_dev_now;
             int owner;
             if (fstat(fd, &st_dev_now) < 0) { close(fd); continue; }
-            /* 找这台设备的最低未被占 slot：已被更低 slot 持有 ⇒ 本 slot 跳过它 */
+            /* ★ R543：判据改为「**任一** slot 持有 ⇒ 本 slot 跳过」。
+             *   旧判据只查 j < slot：当 slot0 的设备被拔、slot0 重新枚举时，
+             *   会把 slot1 正在用的设备再开一遍 ⇒ 一柄控两角色（真机「2 号手柄串键」同源）。
+             *   一条物理设备在任一时刻只归一个 slot，与 slot 编号大小无关。 */
             owner = slot;
             {
                 int j;
-                for (j = 0; j < slot; j++) {
+                for (j = 0; j < 4; j++) {
+                    if (j == slot) continue;
                     if (g_owner_rdev[j] == (unsigned long long)st_dev_now.st_rdev
                         && g_fd[j] >= 0) {
-                        owner = j;   /* 已被更低 slot 持有 */
+                        owner = j;   /* 已被别的 slot 持有 */
                         break;
                     }
                 }
@@ -438,7 +480,7 @@ int cgm_evdev_open(int slot)
         return fd;
     }
     closedir(d);
-    g_backoff_until[slot] = time(NULL) + 1;   /* R324：枚举完未命中手柄 ⇒ 退避 1s，避免每 15ms 空转 */
+    g_scan_backoff_until = time(NULL) + 1;   /* R543：扫描级退避 1s（目录有变化时会被立即打断） */
     return -1;   /* ★ R272：不再设退避时间戳（随去重一并撤回）—— R324 恢复失败退避 */
 }
 
