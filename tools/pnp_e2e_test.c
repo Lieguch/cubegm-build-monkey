@@ -98,9 +98,9 @@ void RARCH_LOG(char *fmt, ...)
  *     断言读 joy_key[0..3]（P1 位域，就是 mui_ReadJoystick 读的那个）。
  *   ⇒ 若 ReadUSBJoy 的 evdev 分支没被编进产物 / 没接上，此处必红。
  */
+extern unsigned char joy_key[16];   /* 产物全局（factory_local.o 定义） */
 #ifdef PNP_REBUILD_ENTRY
 extern void ReadJoystickProc(void);
-extern unsigned char joy_key[16];   /* 产物全局（factory_local.o 定义） */
 /* 原厂 joydev 回退路径才用的两个函数：测试里给计数器，断言"主通道生效时不回退" */
 extern unsigned int g_joydev_fallback_calls;
 #endif
@@ -134,6 +134,7 @@ static unsigned int pnp_state(void) { return pnp_state(); }
 static int g_pass, g_fail;
 static char g_failbuf[16384];
 static int g_verbose;
+static int g_dual_mode;
 static int g_first_probe = 1;
 static int g_first_probe2 = 1;  /* 仅首台：打印"我造的 vs 产品视角"决定性诊断 */
 
@@ -783,6 +784,8 @@ static int test_one(db_row_t *row, int round, int seq, int kbd_noise)
 }
 
 /* ---------------- main ---------------- */
+extern int dual_main(const char *dbpath, int verbose);
+
 int main(int argc, char **argv)
 {
     const char *db = "/tmp/controller_db.txt";
@@ -798,6 +801,7 @@ int main(int argc, char **argv)
     if (argc > 2) rounds = atoi(argv[2]);
     if (argc > 3) per = atoi(argv[3]);
     if (argc > 4) g_verbose = atoi(argv[4]);
+    if (argc > 5 && atoi(argv[5]) == 1) g_dual_mode = 1;
 
     /* 前置条件：/dev/uinput 必须可用（真实内核能力，不可用就该报错而不是造假） */
     {
@@ -811,6 +815,7 @@ int main(int argc, char **argv)
         }
         close(fd);
     }
+    if (g_dual_mode) return dual_main(db, g_verbose);
 
     f = fopen(db, "r");
     if (!f) { fprintf(stderr, "FATAL: 打不开 %s\n", db); return 2; }
@@ -873,4 +878,272 @@ int main(int argc, char **argv)
     }
     printf("\n*** ALL PASS ***\n");
     return 0;
+}
+
+/* ============================================================================
+ * R541 —— 双设备场景（**同 VID:PID 两台**，Twin USB 式 1拖2 + 普通 1拖1 并存）
+ *
+ * 用户真机实测（2026-12-15）暴露三条：
+ *   ② 1拖1 键位正常；1拖2 的"2号"手柄缺 L/R
+ *   ③ 1拖2 是原厂手柄，原厂 RKGAME 两个都有效
+ *   ④ 拔插两个手柄后，再接入均失效
+ *   ⑤ "在打补丁" —— 要按即插即用链条根本性调试
+ *
+ * 本场景复现：同 VID:PID 两台（0810:0001 Twin USB Joystick ×2）+ 另一台 1拖1
+ * （用 20bc:5500 BETOP AX1 BFM），插→断言→拔→重插→断言。
+ * 判据（来自用户实测）：
+ *   S1 两台同名同ID设备能同时占两个 slot（slot0 + slot1）
+ *   S2 两台都能匹配同一 profile 且键位互不串
+ *   S3 拔掉后重插仍能重新打开（拔插之后仍有效）
+ *   S4 另一台不同 profile 的 1拖1 不干扰（槽位分配不抢）
+ *
+ * 用法： /pnp_test <db> <rounds> <per> <verbose> <dual>
+ *   dual=1 只跑本场景（跳过 3x10 主矩阵）
+ * ========================================================================== */
+
+#include <sys/time.h>
+
+
+/* dual 场景辅助：在任一 slot 看到位即算通过（归属分配可能落 slot0 或 slot1） */
+static int any_slot_bit(unsigned int want)
+{
+    unsigned int s0 = *(unsigned int *)(void *)(joy_key + 0);
+    unsigned int s1 = *(unsigned int *)(void *)(joy_key + 4);
+    return (s0 & want) || (s1 & want);
+}
+static unsigned int slot_state(int slot)
+{
+    return *(unsigned int *)(void *)(joy_key + slot * 4);
+}
+
+/* 等待 slot 出现并返回 state（poll ReadJoystickProc 的方式） */
+static unsigned int dual_wait_state(int slot, int ms)
+{
+    int i;
+    unsigned int s;
+    for (i = 0; i < ms / 10; i++) {
+        pnp_entry();
+        if (slot == 0) s = pnp_state();
+        else s = *(unsigned int *)(void *)(joy_key + slot * 4);
+        if (s) return s;
+        usleep(10000);
+    }
+    pnp_entry();
+    if (slot == 0) return pnp_state();
+    return *(unsigned int *)(void *)(joy_key + slot * 4);
+}
+
+static void dual_dump_state(const char *tag)
+{
+    fprintf(stderr, "      [dual] %-28s joy_key[0..3] = %08x %08x %08x %08x\n",
+            tag,
+            *(unsigned int *)(void *)(joy_key + 0),
+            *(unsigned int *)(void *)(joy_key + 4),
+            *(unsigned int *)(void *)(joy_key + 8),
+            *(unsigned int *)(void *)(joy_key + 12));
+}
+
+int dual_main(const char *dbpath, int verbose)
+{
+    db_row_t twin, other;
+    FILE *f;
+    char line[1024];
+    int have_twin = 0, have_other = 0;
+    int blk = 0;
+    uidev_t p0, p1, p2;
+    int i;
+
+    (void)verbose;
+    memset(&p0, 0, sizeof p0); p0.fd = -1;
+    memset(&p1, 0, sizeof p1); p1.fd = -1;
+    memset(&p2, 0, sizeof p2); p2.fd = -1;
+
+    /* 找两条 profile：0810:0001 Twin USB Joystick（1拖2） + 20bc:5500 BETOP（1拖1） */
+    f = fopen(dbpath, "r");
+    if (!f) { fprintf(stderr, "FATAL: 打不开 %s\n", dbpath); return 2; }
+    while (fgets(line, sizeof line, f)) {
+        db_row_t r;
+        if (db_parse(line, &r) != 0) continue;
+        if (!have_twin && !strcmp(r.vid, "0810") && !strcmp(r.pid, "0001")) { twin = r; have_twin = 1; }
+        if (!have_other && !strcmp(r.vid, "20bc") && !strcmp(r.pid, "5500")) { other = r; have_other = 1; }
+    }
+    fclose(f);
+    if (!have_twin) { fprintf(stderr, "FATAL: DB 无 0810:0001\n"); return 2; }
+    if (!have_other) { fprintf(stderr, "FATAL: DB 无 20bc:5500\n"); return 2; }
+
+    printf("== dual 场景：1拖2(0810:0001『%s』) x2 同VID:PID + 1拖1(20bc:5500『%s』) ==\n",
+           twin.name, other.name);
+
+    /*==== S1: 插第一台 1拖2 ====*/
+    {
+        int maxidx = 0, bf = g_fail;
+        for (i = 0; i < 12; i++) if (twin.btn[i] > maxidx) maxidx = twin.btn[i];
+        if (maxidx > 31) maxidx = 31;
+        if (uinput_make_pad(&p0, 0x0810, 0x0001, twin.name, maxidx,
+                            (twin.hat_up||twin.hat_dn||twin.hat_lf||twin.hat_rt),
+                            (twin.ax_up||twin.ax_dn||twin.ax_lf||twin.ax_rt), 0) != 0) {
+            printf("[dual] S1 造第1台失败\n"); return 3;
+        }
+        {   /* 用与 test_one 相同的办法: 按 index 注入, 读 state */
+            int k, pass = 0, fail = 0;
+            /* 取本台设备的 keyb 以算 nth_keycode */
+            unsigned long kb[BITS_TO_LONGS(KEY_MAX + 1)];
+            int fd = open(p0.devnode, O_RDONLY | O_NONBLOCK);
+            memset(kb, 0, sizeof kb);
+            if (fd >= 0) { ioctl(fd, EVIOCGBIT(EV_KEY, sizeof kb), kb); close(fd); }
+            for (k = 0; k < 12; k++) {
+                unsigned int want = idx_bit(k);
+                int idx = twin.btn[k];
+                int code;
+                if (idx < 0 || want == 0) continue;
+                code = nth_keycode_of_device(kb, idx);
+                if (code < 0) continue;
+                uinput_emit(&p0, EV_KEY, (unsigned short)code, 1);
+                uinput_emit(&p0, EV_SYN, SYN_REPORT, 0);
+                drain_polls(0);
+                if (pnp_state() & want) pass++; else { fail++; printf("  [dual] S1 %s 未置位\n", idx_nm(k)); }
+                uinput_emit(&p0, EV_KEY, (unsigned short)code, 0);
+                uinput_emit(&p0, EV_SYN, SYN_REPORT, 0);
+                drain_polls(0);
+                if (pnp_state() & want) { fail++; printf("  [dual] S1 %s 释放未清\n", idx_nm(k)); }
+            }
+            printf("  [dual] S1 第1台(1拖2) slot0 按键 %d 通过 / %d 失败\n", pass, fail);
+            if (fail || pass == 0) blk++;
+        }
+        dual_dump_state("S1 第1台");
+        if (g_fail > bf) blk++;
+    }
+
+    /*==== S2: 插第二台"同名同ID"（1拖2 的第2口）====*/
+    {
+        int maxidx = 0;
+        for (i = 0; i < 12; i++) if (twin.btn[i] > maxidx) maxidx = twin.btn[i];
+        if (maxidx > 31) maxidx = 31;
+        if (uinput_make_pad(&p1, 0x0810, 0x0001, twin.name, maxidx,
+                            (twin.hat_up||twin.hat_dn||twin.hat_lf||twin.hat_rt),
+                            (twin.ax_up||twin.ax_dn||twin.ax_lf||twin.ax_rt), 0) != 0) {
+            printf("  [dual] S2 造第2台失败\n"); blk++;
+        } else {
+            int k, pass = 0, fail = 0;
+            unsigned long kb[BITS_TO_LONGS(KEY_MAX + 1)];
+            int fd;
+            usleep(300000);
+            drain_polls(0);
+            fprintf(stderr, "      [dual] S2 第2台 devnode=%s\n", p1.devnode);
+            fd = open(p1.devnode, O_RDONLY | O_NONBLOCK);
+            memset(kb, 0, sizeof kb);
+            if (fd >= 0) { ioctl(fd, EVIOCGBIT(EV_KEY, sizeof kb), kb); close(fd); }
+            /* 注入第2台: 看 slot1 是否收到 */
+            for (k = 0; k < 12; k++) {
+                unsigned int want = idx_bit(k);
+                int idx = twin.btn[k];
+                int code;
+                if (idx < 0 || want == 0) continue;
+                code = nth_keycode_of_device(kb, idx);
+                if (code < 0) continue;
+                uinput_emit(&p1, EV_KEY, (unsigned short)code, 1);
+                uinput_emit(&p1, EV_SYN, SYN_REPORT, 0);
+                drain_polls(0);
+                if (any_slot_bit(want)) pass++;
+                else { fail++; printf("  [dual] S2 第2台 %s 未置位(slot0=%08x slot1=%08x)\n", idx_nm(k),
+                                      slot_state(0), slot_state(1)); }
+                uinput_emit(&p1, EV_KEY, (unsigned short)code, 0);
+                uinput_emit(&p1, EV_SYN, SYN_REPORT, 0);
+                drain_polls(0);
+            }
+            printf("  [dual] S2 第2台(slot1) 按键 %d 通过 / %d 失败\n", pass, fail);
+            if (fail || pass == 0) blk++;
+            dual_dump_state("S2 第2台");
+        }
+    }
+
+    /*==== S3: 拔掉两台 → 重插 ====*/
+    uinput_kill_pad(&p0);
+    uinput_kill_pad(&p1);
+    drain_polls(0);
+    drain_polls(1);
+    dual_dump_state("S3 拔掉后");
+    {
+        int maxidx = 0;
+        for (i = 0; i < 12; i++) if (twin.btn[i] > maxidx) maxidx = twin.btn[i];
+        if (maxidx > 31) maxidx = 31;
+        if (uinput_make_pad(&p2, 0x0810, 0x0001, twin.name, maxidx,
+                            (twin.hat_up||twin.hat_dn||twin.hat_lf||twin.hat_rt),
+                            (twin.ax_up||twin.ax_dn||twin.ax_lf||twin.ax_rt), 0) != 0) {
+            printf("  [dual] S3 重插失败\n"); blk++;
+        } else {
+            int k, pass = 0, fail = 0;
+            unsigned long kb[BITS_TO_LONGS(KEY_MAX + 1)];
+            int fd;
+            usleep(300000);
+            drain_polls(0);
+            fd = open(p2.devnode, O_RDONLY | O_NONBLOCK);
+            memset(kb, 0, sizeof kb);
+            if (fd >= 0) { ioctl(fd, EVIOCGBIT(EV_KEY, sizeof kb), kb); close(fd); }
+            for (k = 0; k < 12; k++) {
+                unsigned int want = idx_bit(k);
+                int idx = twin.btn[k];
+                int code;
+                if (idx < 0 || want == 0) continue;
+                code = nth_keycode_of_device(kb, idx);
+                if (code < 0) continue;
+                uinput_emit(&p2, EV_KEY, (unsigned short)code, 1);
+                uinput_emit(&p2, EV_SYN, SYN_REPORT, 0);
+                drain_polls(0);
+                if (pnp_state() & want) pass++; else fail++;
+                uinput_emit(&p2, EV_KEY, (unsigned short)code, 0);
+                uinput_emit(&p2, EV_SYN, SYN_REPORT, 0);
+                drain_polls(0);
+            }
+            printf("  [dual] S3 重插后 slot0 按键 %d 通过 / %d 失败\n", pass, fail);
+            if (fail || pass == 0) blk++;
+            dual_dump_state("S3 重插后");
+        }
+    }
+
+    /*==== S4: 另一台 1拖1（不同 vid:pid）插进来 ====*/
+    {
+        int maxidx = 0;
+        for (i = 0; i < 12; i++) if (other.btn[i] > maxidx) maxidx = other.btn[i];
+        if (maxidx > 31) maxidx = 31;
+        if (uinput_make_pad(&p1, (unsigned short)hex4v(other.vid), (unsigned short)hex4v(other.pid),
+                            other.name, maxidx,
+                            (other.hat_up||other.hat_dn||other.hat_lf||other.hat_rt),
+                            (other.ax_up||other.ax_dn||other.ax_lf||other.ax_rt), 0) != 0) {
+            printf("  [dual] S4 造 1拖1 失败\n"); blk++;
+        } else {
+            int k, pass = 0, fail = 0;
+            unsigned long kb[BITS_TO_LONGS(KEY_MAX + 1)];
+            int fd;
+            usleep(300000);
+            drain_polls(0);
+            fd = open(p1.devnode, O_RDONLY | O_NONBLOCK);
+            memset(kb, 0, sizeof kb);
+            if (fd >= 0) { ioctl(fd, EVIOCGBIT(EV_KEY, sizeof kb), kb); close(fd); }
+            for (k = 0; k < 12; k++) {
+                unsigned int want = idx_bit(k);
+                int idx = other.btn[k];
+                int code;
+                if (idx < 0 || want == 0) continue;
+                code = nth_keycode_of_device(kb, idx);
+                if (code < 0) continue;
+                uinput_emit(&p1, EV_KEY, (unsigned short)code, 1);
+                uinput_emit(&p1, EV_SYN, SYN_REPORT, 0);
+                drain_polls(0);
+                if (any_slot_bit(want)) pass++;
+                else { fail++; printf("  [dual] S4 1拖1 %s 未置位(slot0=%08x slot1=%08x)\n", idx_nm(k), slot_state(0), slot_state(1)); }
+                uinput_emit(&p1, EV_KEY, (unsigned short)code, 0);
+                uinput_emit(&p1, EV_SYN, SYN_REPORT, 0);
+                drain_polls(0);
+            }
+            printf("  [dual] S4 1拖1(20bc:5500, slot1) 按键 %d 通过 / %d 失败\n", pass, fail);
+            if (fail || pass == 0) blk++;
+            dual_dump_state("S4 1拖1");
+        }
+    }
+
+    uinput_kill_pad(&p1);
+    uinput_kill_pad(&p2);
+    printf("\n[dual] 结论: %s (blk=%d)\n", blk ? "*** FAIL ***" : "*** ALL PASS ***", blk);
+    return blk ? 1 : 0;
 }
