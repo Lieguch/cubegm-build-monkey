@@ -87,6 +87,24 @@ void RARCH_LOG(char *fmt, ...)
     va_end(ap);
 }
 
+/* ★★★ R538：复刻侧入口模式（-DPNP_REBUILD_ENTRY）
+ *
+ * 为什么：此前本测试直接调 cgm_evdev_* —— 那测的是**我们自己的升级层 API**，
+ *   不是「复刻产物自己会不会用它」。用户指出：那只是原厂 rkgame 的调试结果。
+ *   复刻侧真正的入口是 main() → ... → ReadJoystickProc()（重建的产物函数），
+ *   它调 ReadUSBJoy(0..3) → cgm_evdev_ready/poll → cgm_evdev_*。
+ *   ⇒ 本模式链接**产物里的那几份 .o**（ReadJoystickProc.o / cgm_readusbjoy_evdev.o /
+ *     cgm_evdev_gamepad.o / factory_local.o 全局），只调 ReadJoystickProc()，
+ *     断言读 joy_key[0..3]（P1 位域，就是 mui_ReadJoystick 读的那个）。
+ *   ⇒ 若 ReadUSBJoy 的 evdev 分支没被编进产物 / 没接上，此处必红。
+ */
+#ifdef PNP_REBUILD_ENTRY
+extern void ReadJoystickProc(void);
+extern unsigned char joy_key[16];   /* 产物全局（factory_local.o 定义） */
+/* 原厂 joydev 回退路径才用的两个函数：测试里给计数器，断言"主通道生效时不回退" */
+extern unsigned int g_joydev_fallback_calls;
+#endif
+
 /* rkgame 位域（buttontoi.c 逐位核对，与 evdev_gamepad.c 一致） */
 #define RK_SELECT 0x0001u
 #define RK_START  0x0008u
@@ -102,6 +120,15 @@ void RARCH_LOG(char *fmt, ...)
 #define RK_A      0x2000u
 #define RK_B      0x4000u
 #define RK_Y      0x8000u
+
+/* ---------------- 入口切换（直调 API vs 走复刻产物入口） ---------------- */
+#ifdef PNP_REBUILD_ENTRY
+static void pnp_entry(void) { ReadJoystickProc(); }
+static unsigned int pnp_state(void) { return *(unsigned int *)(void *)joy_key; }
+#else
+static void pnp_entry(void) { cgm_evdev_poll(0); }
+static unsigned int pnp_state(void) { return pnp_state(); }
+#endif
 
 /* ---------------- 统计 ---------------- */
 static int g_pass, g_fail;
@@ -436,19 +463,20 @@ static void uinput_emit(uidev_t *d, unsigned short type, unsigned short code, in
     }
 }
 
-/* 抽出 poll 直到队列空（真实 read；把事件灌进产品状态机） */
+/* 抽出 poll 直到队列空（真实 read；把事件灌进产品状态机）
+ * ★ R538：rebuild 模式下**只能走 ReadJoystickProc()**（复刻产物入口），
+ *   不能直接 cgm_evdev_poll —— 否则又是"我自己调 API"而不是"产物自己调"。 */
 static void drain_polls(int slot)
 {
     int i;
+    (void)slot;
     for (i = 0; i < 64; i++) {
-        unsigned int before = 0;
-        (void)before;
-        cgm_evdev_poll(slot);
-        /* poll 一次读一个事件；无事件时返回不变。多调几次确保队列排空。 */
-        {
-            unsigned int v = cgm_evdev_poll(slot);
-            (void)v;
-        }
+#ifdef PNP_REBUILD_ENTRY
+        pnp_entry();      /* = ReadJoystickProc() → ReadUSBJoy(0..3) → cgm_evdev_poll */
+#else
+        cgm_evdev_poll(0);
+        cgm_evdev_poll(0);
+#endif
     }
 }
 
@@ -541,10 +569,22 @@ static int test_one(db_row_t *row, int round, int seq, int kbd_noise)
      *   表现为 "cgm_evdev_ready(0) = 0"。这不是产品缺陷，是**测试节奏不真实**。
      *   真机插拔就是秒级；本测试按真实节奏：插入后等 1.2s 再让产品枚举。 */
     usleep(1200000);
+#ifdef PNP_REBUILD_ENTRY
+    /* ★ R538：rebuild 模式下**由产物自己**去打开设备 —— 调一次 ReadJoystickProc()
+     *   （= 产物入口，内部 ReadUSBJoy → cgm_evdev_ready → cgm_evdev_open）。
+     *   若我们这里替它调 cgm_evdev_open，就变成"测试帮产物开好了"。 */
+    pnp_entry();
+#endif
     {
         /* ★ R528 决定性诊断：直接调 open 看返回码，并把产品视角的现场打出来。
-         *   ready() 只是 open() 的包装，返回值 >=0 才算打开。 */
+         *   ready() 只是 open() 的包装，返回值 >=0 才算打开。
+         * ★ R538：rebuild 模式下**禁止**这里调 cgm_evdev_open —— 那会"测试替产物把设备开好"，
+         *   把 ReadUSBJoy evdev 分支没接上的缺陷掩盖成绿。改为**纯观测** devnode 是否非空。 */
+#ifdef PNP_REBUILD_ENTRY
+        int rc_open = (cgm_evdev_devnode(0)[0] != 0) ? 1 : -1;
+#else
         int rc_open = cgm_evdev_open(0);
+#endif
         if (g_first_probe2) {
             g_first_probe2 = 0;
             fprintf(stderr, "      [diag] 我造的=%s  cgm_evdev_open(0)=%d  devnode='%s'\n",
@@ -605,6 +645,12 @@ static int test_one(db_row_t *row, int round, int seq, int kbd_noise)
         }
     }
     pass_note();
+#ifdef PNP_REBUILD_ENTRY
+    fprintf(stderr, "      [rebuild] ReadJoystickProc() 后 joy_key[0..3]=%08x %08x %08x %08x (evdev slot0 devnode=%s)\n",
+            *(unsigned int *)(void *)(joy_key + 0), *(unsigned int *)(void *)(joy_key + 4),
+            *(unsigned int *)(void *)(joy_key + 8), *(unsigned int *)(void *)(joy_key + 12),
+            cgm_evdev_devnode(0)[0] ? cgm_evdev_devnode(0) : "(空)");
+#endif
 
     /* 3) 自适应：必须匹配到 vid:pid 正确的 profile */
     {
@@ -665,16 +711,16 @@ static int test_one(db_row_t *row, int round, int seq, int kbd_noise)
         uinput_emit(&pad, EV_KEY, (unsigned short)code, 1);
         uinput_emit(&pad, EV_SYN, SYN_REPORT, 0);
         drain_polls(0);
-        if ((cgm_evdev_state(0) & want) == 0) {
+        if ((pnp_state() & want) == 0) {
             fail_note("  %s %s(idx=%d,code=0x%x) 按下未置位 0x%04x（实=0x%04x）\n",
-                      tag, idx_nm(i), idx, code, want, cgm_evdev_state(0));
+                      tag, idx_nm(i), idx, code, want, pnp_state());
         }
         uinput_emit(&pad, EV_KEY, (unsigned short)code, 0);
         uinput_emit(&pad, EV_SYN, SYN_REPORT, 0);
         drain_polls(0);
-        if ((cgm_evdev_state(0) & want) != 0) {
+        if ((pnp_state() & want) != 0) {
             fail_note("  %s %s(idx=%d,code=0x%x) 释放未清位（卡键 0x%04x）\n",
-                      tag, idx_nm(i), idx, code, cgm_evdev_state(0));
+                      tag, idx_nm(i), idx, code, pnp_state());
         }
     }
     if (g_fail == fails0) pass_note();
@@ -682,37 +728,41 @@ static int test_one(db_row_t *row, int round, int seq, int kbd_noise)
     /* 6) 方向 */
     if (row->hat_up || row->hat_dn || row->hat_lf || row->hat_rt) {
         uinput_emit(&pad, EV_ABS, ABS_HAT0Y, -1); uinput_emit(&pad, EV_SYN, SYN_REPORT, 0); drain_polls(0);
-        if (cgm_evdev_state(0) & RK_UP) pass_note(); else fail_note("  %s hat UP 未生效\n", tag);
+        if (pnp_state() & RK_UP) pass_note(); else fail_note("  %s hat UP 未生效\n", tag);
         uinput_emit(&pad, EV_ABS, ABS_HAT0Y, 0); uinput_emit(&pad, EV_SYN, SYN_REPORT, 0); drain_polls(0);
-        if (!(cgm_evdev_state(0) & RK_UP)) pass_note(); else fail_note("  %s hat UP 回中未清\n", tag);
+        if (!(pnp_state() & RK_UP)) pass_note(); else fail_note("  %s hat UP 回中未清\n", tag);
         uinput_emit(&pad, EV_ABS, ABS_HAT0X, 1); uinput_emit(&pad, EV_SYN, SYN_REPORT, 0); drain_polls(0);
-        if (cgm_evdev_state(0) & RK_RIGHT) pass_note(); else fail_note("  %s hat RIGHT 未生效\n", tag);
+        if (pnp_state() & RK_RIGHT) pass_note(); else fail_note("  %s hat RIGHT 未生效\n", tag);
         uinput_emit(&pad, EV_ABS, ABS_HAT0X, 0); uinput_emit(&pad, EV_SYN, SYN_REPORT, 0); drain_polls(0);
-        if (!(cgm_evdev_state(0) & RK_RIGHT)) pass_note(); else fail_note("  %s hat RIGHT 回中未清\n", tag);
+        if (!(pnp_state() & RK_RIGHT)) pass_note(); else fail_note("  %s hat RIGHT 回中未清\n", tag);
     } else if (row->ax_up || row->ax_dn || row->ax_lf || row->ax_rt) {
         if (row->ax_up) {
             uinput_emit(&pad, EV_ABS, ABS_Y, row->ax_up < 0 ? -20000 : 20000);
             uinput_emit(&pad, EV_SYN, SYN_REPORT, 0); drain_polls(0);
-            if (cgm_evdev_state(0) & RK_UP) pass_note(); else fail_note("  %s 轴 UP 未生效\n", tag);
+            if (pnp_state() & RK_UP) pass_note(); else fail_note("  %s 轴 UP 未生效\n", tag);
             uinput_emit(&pad, EV_ABS, ABS_Y, 0); uinput_emit(&pad, EV_SYN, SYN_REPORT, 0); drain_polls(0);
-            if (!(cgm_evdev_state(0) & RK_UP)) pass_note(); else fail_note("  %s 轴 UP 回中未清\n", tag);
+            if (!(pnp_state() & RK_UP)) pass_note(); else fail_note("  %s 轴 UP 回中未清\n", tag);
         }
         if (row->ax_rt) {
             uinput_emit(&pad, EV_ABS, ABS_X, row->ax_rt > 0 ? 20000 : -20000);
             uinput_emit(&pad, EV_SYN, SYN_REPORT, 0); drain_polls(0);
-            if (cgm_evdev_state(0) & RK_RIGHT) pass_note(); else fail_note("  %s 轴 RIGHT 未生效\n", tag);
+            if (pnp_state() & RK_RIGHT) pass_note(); else fail_note("  %s 轴 RIGHT 未生效\n", tag);
             uinput_emit(&pad, EV_ABS, ABS_X, 0); uinput_emit(&pad, EV_SYN, SYN_REPORT, 0); drain_polls(0);
-            if (!(cgm_evdev_state(0) & RK_RIGHT)) pass_note(); else fail_note("  %s 轴 RIGHT 回中未清\n", tag);
+            if (!(pnp_state() & RK_RIGHT)) pass_note(); else fail_note("  %s 轴 RIGHT 回中未清\n", tag);
         }
     }
 
     /* 7) 真实拔出 → poll 必须检测到 */
     uinput_kill_pad(&pad);
+#ifdef PNP_REBUILD_ENTRY
+    pnp_entry();
+#else
     cgm_evdev_poll(0);
+#endif
     if (!cgm_evdev_ready(0)) pass_note();
     else fail_note("  %s 拔出后 cgm_evdev_ready 仍为 1（设备未释放）\n", tag);
-    if (cgm_evdev_state(0) == 0) pass_note();
-    else fail_note("  %s 拔出后按键未清（0x%04x）\n", tag, cgm_evdev_state(0));
+    if (pnp_state() == 0) pass_note();
+    else fail_note("  %s 拔出后按键未清（0x%04x）\n", tag, pnp_state());
 
     return g_fail - fails0;
 }
@@ -763,7 +813,14 @@ int main(int argc, char **argv)
     printf("== controller_db: %d 条可用 profile (%s) ==\n", nall, db);
 
     setenv("CGM_CTRL_DB", db, 1);
+#ifndef PNP_REBUILD_ENTRY
     cgm_evdev_init(0);
+#else
+    /* ★ R538：rebuild 模式**故意不调 cgm_evdev_init** —— 真机主链（ReadUSBJoy →
+     *   cgm_evdev_poll → cgm_evdev_open）从不调它（见 evdev_gamepad.c 的 R257 注释）。
+     *   若测试靠 init 才能过，那测的是"测试帮了忙"而不是产物。 */
+    printf("== [PNP_REBUILD_ENTRY] 走复刻产物入口 ReadJoystickProc()；不调 cgm_evdev_init ==\n");
+#endif
 
     printf("== 真实 uinput 端到端：%d 轮 x 每轮 %d 台（种子固定可复现）==\n\n", rounds, per);
 
