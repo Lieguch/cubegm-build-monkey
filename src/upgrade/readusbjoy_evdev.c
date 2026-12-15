@@ -113,7 +113,11 @@ static gh_uint rkj_joydev_path(int param_1)
     }
     iVar1 = *(int *)(&joystick_fd + param_1 * 4);
     if (iVar1 < 0) {
-        iVar1 = open((&JOYSTICK_DEVNAME)[param_1], 0x800);
+        iVar1 = open((&JOYSTICK_DEVNAME)[param_1], 0x800 | 0x8000);   /* ★R543c O_RDONLY|O_NONBLOCK:
+        原厂 0xc150 无 O_NONBLOCK，真机 43 号铁证: 拔 1拖2 后 js2 存活但 77s 无事件
+        ⇒ joydev_read 阻塞整条 ReadJoystickThread(15ms) ⇒ XintiaoThread 心跳停
+        ⇒ 看门狗超时 ⇒ icube 杀重启(4 runs, 每次死于 GetJoystickConfig(js2) 查表之后)。
+        O_NONBLOCK ⇒ read 返回 EAGAIN ⇒ 永不阻塞(下方 != 8 分支正常续帧)。 */
         *(int *)(&joystick_fd + param_1 * 4) = iVar1;
         if (iVar1 < 0) {
             return *(gh_uint *)(&joy_key_tmp + param_1 * 4);
@@ -126,6 +130,14 @@ static gh_uint rkj_joydev_path(int param_1)
                       (InputDeviceInfo_blob)._8_4_, param_1);
             GetJoystickConfig(USB_Table + param_1 * 0x60, (InputDeviceInfo_blob)._0_4_,
                               (InputDeviceInfo_blob)._4_4_, (InputDeviceInfo_blob)._8_4_);
+        }
+        /* 上表失败(joystick.zip 无此设备表)会留全零表；清零+关 fd，拒绝用垃圾表解码，
+         * 避免幽灵 jsN 抢走按键且键位恒 0（是与阻塞重启并列的处理问题，一并根治）。 */
+        if (*(gh_u4 *)(USB_Table + param_1 * 0x60) == 0) {
+            close(iVar1);
+            *(int *)(&joystick_fd + param_1 * 4) = -1;
+            *(gh_u4 *)(&joy_key_tmp + param_1 * 4) = 0;
+            return 0;
         }
         if (USBJoy_debug != 0) {
             spi_printf("USB Joystick %d Opened\n", param_1 + 1);
