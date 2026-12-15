@@ -213,7 +213,7 @@ case "$1" in
     # ★ 关键：uinput 就绪后再跑端到端测试
     if [ -x /pnp_test ]; then
         log "=== PNP E2E START ==="
-        /pnp_test /sdcard/cubegm/controller_db.txt 3 10 0 2>&1
+        /pnp_test /sdcard/cubegm/controller_db.txt 3 10 0 @PNP_DUAL@ 2>&1
         log "=== PNP E2E RC=$? ==="
     else
         log "!!! /pnp_test 不存在"
