@@ -84,3 +84,16 @@ QEMU 验证证据（本轮，InstaBox，真实 uinput）
   诊断版已知说明：它的门禁报一条 GLIBC_2.17（来自诊断仪的 clock_gettime），
   而设备 rootfs 的 libc 是 2.29，可解析；此前 R463 诊断版同样带此标记并在真机正常运行。
   正式版无此项（GLIBC_2.7，门禁全过）。
+
+--------------------------------------------------------------------------------
+R548 更新（2026-12-15 晚）：产物替换为 O_NONBLOCK 版（重启链条根治）
+--------------------------------------------------------------------------------
+  正式版  rkgame        5,437,320 B   sha256 1a5c4065f092f5caf2c34e9aab2983a64154982c9d63975639a995e61e2b4469
+  诊断版  rkgame.diag   5,530,488 B   sha256 9e530a2bc894dcb9c69b72a227506feb9fef73c5856d051e0ab162ba437ffdd0
+
+  本轮修复（真机 43 号重启链条的根治）：
+  · 回退路径 open jsN 加 O_NONBLOCK（原厂用纯 O_RDONLY，拔出 1拖2 后 js2 无事件
+    ⇒ joydev read 阻塞整条输入线程 ⇒ 喂狗线程停 ⇒ 看门狗超时 ⇒ icube 重启 rkgame）。
+  · 上表失败时清 USB_Table + 关 fd，拒绝用全零表解码幽灵 jsN。
+  QEMU 铁证：exp1(原厂口径 O_RDONLY) 阻塞 >6s 被 kill；exp2(O_NONBLOCK) read 立即 EAGAIN。
+  dual 场景 ALL PASS；主矩阵 ALL PASS。
