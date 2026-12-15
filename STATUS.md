@@ -3000,3 +3000,67 @@ sh tools/pnp_qemu.sh 300          # 首次约 8 分钟（下载内核+modloop）
 PNP_MODE=rebuild RKGAME_ELF=build/rkgame.evdev.elf sh tools/pnp_qemu.sh 300
 # 日志 /tmp/cgm/pnp_boot.log → 「总计：断言 324 通过 / 0 失败 / *** ALL PASS ***」
 ```
+
+## 第五十三轮（2026-12-15）★★ 手柄即插即用根修（R543）+ evdev 诊断探针（R545）
+
+**用户真机实测纠偏**（R518 产物）：同时接 1拖1 + 1拖2，只有 1拖1 与 1拖2 的"1 号"有反应；
+1拖2 的"2 号"缺 L/R；拔插两个手柄后再接入均失效；原厂 RKGAME 下 1拖2 两个都有效。
+并指出：**在打补丁，没有从即插即用链条上解决**；且交付的是无 diag 版本，真机无日志可查。
+
+### 复现 → 根因 → 修法
+
+| 步骤 | 证据 |
+|---|---|
+| **QEMU 复现** | 新增 dual 场景（1拖2 ×2 同 VID:PID 0810:0001 + 1拖1 20bc:5500）：修前 S2 第2台 **0/10**、S3 拔插重插 **0/10** |
+| **根因** | R324 的失败退避是**按 slot** 的：slot1..3 在设备未插时扫描失败 ⇒ 各自进入 1s 冷期；新设备插入后须等冷期到期才被扫到（平均 0.5s），期间再拔插则冷期刷新 ⇒ 永远接不住。且"谁先到期谁抢 slot0" ⇒ 槽位顺序错乱 |
+| **第二根因** | owner 判据只查 `j < slot`：slot0 重枚举时会把 slot1 正在用的设备再开一遍（一柄控两角色） |
+| **修法 R543** | 退避改为**扫描级**（一个全局值）+ `/dev/input` 目录 `stat` 变化检测（设备增删改 mtime/ctime）⇒ 有变化下一帧立即重扫（≤15ms）；owner 判据改为"任一 slot 持有即跳过" |
+| **修后** | dual S1–S4 **全部 10/0**；主矩阵回归 **324 通过 / 0 失败**（无退化） |
+
+### 测试侧同轮修的两个自身缺陷（非产品缺陷）
+
+| # | 缺陷 | 修法 |
+|---|---|---|
+| 1 | 设备发现按 (name,vid,pid) ⇒ 同名同 ID 的第 2 台被认成第 1 台的 event0 | R542：按 `UI_GET_SYSNAME`(inputN) 精确匹配 |
+| 2 | S1 注册后立即注入 ⇒ 首个键事件在产品 open 之前发出而丢失 | R544：注册后先等 300ms + drain（与 S2–S4 一致） |
+
+### 诊断探针 R545（回应"没有 diag 怎么调试"）
+
+evdev 层新增 `cgm_probe_io('E', code, val)`，仅诊断版（`-DCGM_DIAG_TRACE_INPUT`）编译：
+
+| a | 含义 |
+|---|---|
+| 0x01 | 发起扫描 |
+| 0x02 | 因退避跳过（**根因所在**） |
+| 0x03 | 检测到设备变化 ⇒ 立即重扫 |
+| 0x05 | 设备已被别的 slot 持有而跳过 |
+| 0x06 | 已打开（b = slot<<16 \| event号<<8 \| 键数） |
+| 0x07 | 扫描完无设备 |
+| 0x08 | 设备被拔出 |
+
+### 交付
+
+| 文件 | 大小 | sha256 |
+|---|---|---|
+| `_sdcard_drop/latest_sram/cubegm/rkgame`（正式版） | 5,437,320 B | `76025b648ae2ea963a3773e42cb6ea3ac5d28f4b0fffe4502538672ca3009f85` |
+| `_sdcard_drop/latest_sram/cubegm/rkgame.diag`（诊断版） | 5,530,488 B | `44ba844a6a0dab749a75db8573676571c03fa0f7e63f41deedbbad585c216b4c` |
+
+说明：`controller_db.txt` 在 SD 卡上已有，本轮未改、不内嵌（用户要 DIY 它）。
+
+### 本轮踩的坑（不要重复）
+
+- ❌ `pkill -f qemu-system-arm` 会连启动它的那条 shell 命令一起杀（命令行含该字样）⇒ 后台任务静默不执行。用 `pgrep -x` 取 PID 再 kill。
+- ❌ 注释里写 `/dev/input 目录...` ⇒ `*/` 提前结束注释 ⇒ 编译失败。注释内路径后不要紧跟 `*`。
+- ❌ `build_diag.sh` 的 `CC` 必须是 `"$ZIG cc"`，不是 zig 可执行文件本身。
+- ❌ `link_full.sh` 的 wrap 归一化对 GCC 形式（`-Wl,--wrap=X`）产出 `---wrap=X`（R540 已修：先归一再展开）。
+- ❌ **diag 版必须用 zig cc 编**：GCC 编的诊断版触发体量门禁 FAIL（5 个函数 <0.5×）。
+- ❌ `ibx.sh get` 走 base64-over-exec，>~700KB 即截断；**大文件用 InstaBox HTTP 文件接口**：
+  `curl -H "Authorization: Bearer $KEY" "https://api.instabox.sh/v1/machines/$M/files/content?path=P" -o LOCAL`
+  （5.4MB 约 2 分钟，sha 与云端一致）。instabox CLI 可执行文件在本机 TLS 握手超时（curl 正常），故绕过 CLI。
+- ❌ 诊断版门禁报 `GLIBC_2.17`（诊断仪的 `clock_gettime`）：设备 libc 为 2.29，可解析；R463 诊断版同标记且真机正常运行。**正式版无此项**。
+
+### 未验
+
+- 真机未验（本轮全部为 QEMU + 真实 uinput）。dual 场景用 uinput 模拟"同 VID:PID 两台"，
+  真机 1拖2 是内核 `HID_QUIRK_MULTI_INPUT` 拆出的两个 input 设备，身份特征可能不同（见下方风险）。
+- 产物进程在 QEMU 里仍死在 DRM（`InitDisplay → driver.so`），未验"产物进程自己跑手柄初始化"。
