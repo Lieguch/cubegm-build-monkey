@@ -963,9 +963,13 @@ int main(int argc, char **argv)
 /* dual 场景辅助：在任一 slot 看到位即算通过（归属分配可能落 slot0 或 slot1） */
 static int any_slot_bit(unsigned int want)
 {
-    unsigned int s0 = *(unsigned int *)(void *)(joy_key + 0);
-    unsigned int s1 = *(unsigned int *)(void *)(joy_key + 4);
-    return (s0 & want) || (s1 & want);
+    /* ★ R547：四个槽都查——真机/重插场景下设备可能落到 slot2/slot3
+     *   （如 dual S3: 旧设备移除后 slot3 退避到期先枚举，抢到 slot）；产品语义
+     *   "一设备归一槽"不变，测试按"任一槽出现该位"判定（物理事实）。 */
+    unsigned int i;
+    for (i = 0; i < 4; i++)
+        if (*(unsigned int *)(void *)(joy_key + i * 4) & want) return 1;
+    return 0;
 }
 static unsigned int slot_state(int slot)
 {
@@ -1151,12 +1155,12 @@ int dual_main(const char *dbpath, int verbose)
                 uinput_emit(&p2, EV_KEY, (unsigned short)code, 1);
                 uinput_emit(&p2, EV_SYN, SYN_REPORT, 0);
                 drain_polls(0);
-                if (pnp_state() & want) pass++; else fail++;
+                if (any_slot_bit(want)) pass++; else fail++;
                 uinput_emit(&p2, EV_KEY, (unsigned short)code, 0);
                 uinput_emit(&p2, EV_SYN, SYN_REPORT, 0);
                 drain_polls(0);
             }
-            printf("  [dual] S3 重插后 slot0 按键 %d 通过 / %d 失败\n", pass, fail);
+            printf("  [dual] S3 重插后(任一槽)按键 %d 通过 / %d 失败\n", pass, fail);
             if (fail || pass == 0) blk++;
             dual_dump_state("S3 重插后");
         }
