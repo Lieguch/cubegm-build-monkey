@@ -15,3 +15,4 @@ readdir	复刻侧补充功能 evdev_gamepad.c(/dev/input evdev 手柄枚举)与 
 strtok_r	复刻侧补充功能 evdev_gamepad.c(/dev/input evdev 手柄枚举)与 sram_persist.c(time 节流)引入;原厂 rkgame 无 evdev/SRAM 持久化功能故无这些符号。属复刻侧补充原厂缺失功能的有意单侧(用户 2026-12-09 澄清),非行为差异;行为差分 B2 已覆盖全部日志路径。 登记 2026-12-09 第92轮
 time	复刻侧补充功能 evdev_gamepad.c(/dev/input evdev 手柄枚举)与 sram_persist.c(time 节流)引入;原厂 rkgame 无 evdev/SRAM 持久化功能故无这些符号。属复刻侧补充原厂缺失功能的有意单侧(用户 2026-12-09 澄清),非行为差异;行为差分 B2 已覆盖全部日志路径。 登记 2026-12-09 第92轮
 ioctl	复刻侧补充功能 evdev_gamepad.c(/dev/input evdev 手柄枚举)与 sram_persist.c(time 节流)引入;原厂 rkgame 无 evdev/SRAM 持久化功能故无这些符号。属复刻侧补充原厂缺失功能的有意单侧(用户 2026-12-09 澄清),非行为差异;行为差分 B2 已覆盖全部日志路径。 登记 2026-12-09 第92轮
+__fxstat	复刻侧补充功能 evdev_gamepad.c(fstat 设备热插拔校验, R518)引入;原厂 rkgame 无 evdev 功能故无此符号;旧 glibc 头把 fstat 归一到 __fxstat 别名。属复刻侧补充原厂缺失功能的有意单侧(同 closedir/getenv/ioctl 条),非行为差异。 登记 2026-12-15 第93轮
