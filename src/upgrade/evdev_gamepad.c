@@ -43,6 +43,26 @@
 #include <linux/input.h>
 #include <time.h>   /* time() —— cgm_evdev_open 失败退避的时间源（工厂侧已有此符号，不触「单侧未建模」门禁） */
 
+/* ★ R545：诊断版专用探针 —— 把 evdev **设备管理决策**写进 trace.log（IOEV tag=E）。
+ *   为什么需要：交付版只有 RARCH_LOG（仅 stdout，设备上不可见）；用户真机实测
+ *   "1拖2 的 2 号缺 LR / 拔插后失效"时，**没有任何日志**可查设备扫描过程。
+ *   本探针只在 -DCGM_DIAG_TRACE_INPUT（build_diag.sh）下编译，交付版零成本。
+ *   a = 事件码, b = 携带值（见 CGM_EV_ 定义）。 */
+#ifdef CGM_DIAG_TRACE_INPUT
+extern void cgm_probe_io(int tag, unsigned a, unsigned b);
+#define CGM_EV_TRACE(code, val) cgm_probe_io('E', (unsigned)(code), (unsigned)(val))
+#else
+#define CGM_EV_TRACE(code, val) ((void)0)
+#endif
+#define CGM_EV_SCAN       0x01u   /* 发起一次扫描；val = slot */
+#define CGM_EV_SKIP_BACKOFF 0x02u /* 因退避跳过；val = slot */
+#define CGM_EV_RESCAN     0x03u   /* 检测到 /dev/input 变化 ⇒ 立即重扫；val = slot */
+#define CGM_EV_NOT_PAD    0x04u   /* 节点不是手柄；val = event 序号 */
+#define CGM_EV_OWNED      0x05u   /* 设备已被别的 slot 持有而跳过；val = (owner<<8)|event序号 */
+#define CGM_EV_OPENED     0x06u   /* 已打开；val = (slot<<16)|(event序号<<8)|btn_n */
+#define CGM_EV_NOFREE     0x07u   /* 扫描完本 slot 无设备；val = slot */
+#define CGM_EV_REMOVED    0x08u   /* 设备被拔（fstat/ENODEV）；val = slot */
+
 /* ★ userspace 的 <linux/input.h> 不提供内核私有宏（R250 首次编译即 5 个 error） */
 #ifndef LONG_BITS
 #define LONG_BITS (sizeof(long) * 8u)
@@ -360,9 +380,12 @@ int cgm_evdev_open(int slot)
     {
         time_t now = time(NULL);
         int changed = input_dir_changed();
-        if (!changed && g_scan_backoff_until > now)
+        if (!changed && g_scan_backoff_until > now) {
+            CGM_EV_TRACE(CGM_EV_SKIP_BACKOFF, slot);
             return g_fd[slot];   /* 目录没变化 + 冷期内：不扫 */
-        if (changed) g_scan_backoff_until = 0;   /* 有变化 ⇒ 清冷期，立刻扫 */
+        }
+        if (changed) { g_scan_backoff_until = 0; CGM_EV_TRACE(CGM_EV_RESCAN, slot); }
+                       /* 有变化 ⇒ 清冷期，立刻扫 */
     }
     /* ★★★ R272（回退到第 6 轮形态）：这里曾有"失败退避 1 s"的早退。
      *   第 6 轮（无退避、无去重）实测：tag=K=549、用户证实"按键无迟滞"；
@@ -376,6 +399,7 @@ int cgm_evdev_open(int slot)
      *   ⇒ 426 条 profile 从未装载，match_prof 恒返回 NULL，只剩兜底映射（全量库形同虚设）。 */
     load_db(getenv("CGM_CTRL_DB") ? getenv("CGM_CTRL_DB") : CGM_DB_PATH);
     g_scan_gen++;
+    CGM_EV_TRACE(CGM_EV_SCAN, (unsigned)(slot | (g_scan_gen << 8)));
     d = opendir("/dev/input");
     if (d == NULL) {
         RARCH_LOG("[evdev] /dev/input 打不开（errno=%d）\n", errno);
@@ -444,6 +468,7 @@ int cgm_evdev_open(int slot)
                 }
             }
             if (owner != slot) {
+                CGM_EV_TRACE(CGM_EV_OWNED, (unsigned)((owner << 8) | (unsigned)atoi(e->d_name + 5)));
                 close(fd);
                 continue;    /* 这台设备归别人，继续枚举下一条 event* */
             }
@@ -476,11 +501,14 @@ int cgm_evdev_open(int slot)
         RARCH_LOG("[evdev] slot%d 打开 %s  name='%s' vid:pid=%04x:%04x btn_n=%d profile=%s\n",
                slot, path, name, id.vendor, id.product, g_btn_n[slot],
                pr ? pr->name : "(兜底映射)");
+        CGM_EV_TRACE(CGM_EV_OPENED, (unsigned)((slot << 16) | (unsigned)(atoi(e->d_name + 5) << 8)
+                                               | (unsigned)g_btn_n[slot]));
         closedir(d);
         return fd;
     }
     closedir(d);
     g_scan_backoff_until = time(NULL) + 1;   /* R543：扫描级退避 1s（目录有变化时会被立即打断） */
+    CGM_EV_TRACE(CGM_EV_NOFREE, slot);
     return -1;   /* ★ R272：不再设退避时间戳（随去重一并撤回）—— R324 恢复失败退避 */
 }
 
@@ -656,6 +684,7 @@ unsigned int cgm_evdev_poll(int slot)
         if (fstat(g_fd[slot], &st_now) < 0
             || (unsigned long long)st_now.st_rdev != g_owner_rdev[slot]) {
             RARCH_LOG("[evdev] slot%d 设备已移除（fstat 校验失败）⇒ 关闭并重枚举\n", slot);
+            CGM_EV_TRACE(CGM_EV_REMOVED, (unsigned)(slot | 0x100));
             close(g_fd[slot]);
             g_fd[slot] = -1;
             g_owner_rdev[slot] = 0;
@@ -670,6 +699,7 @@ unsigned int cgm_evdev_poll(int slot)
     if (n != (ssize_t)sizeof ev) {
         if (n <= 0 && (errno == ENODEV || errno == EIO)) {
             RARCH_LOG("[evdev] slot%d read 报 ENODEV/EIO ⇒ 关闭并重枚举\n", slot);
+            CGM_EV_TRACE(CGM_EV_REMOVED, (unsigned)(slot | 0x200));
             close(g_fd[slot]);
             g_fd[slot] = -1;
             g_owner_rdev[slot] = 0;
