@@ -2942,3 +2942,61 @@ sh tools/pnp_qemu.sh 300          # 首次约 8 分钟（下载内核+modloop）
 # 关键日志：/tmp/cgm/pnp_boot.log
 # 判定行：总计：断言 N 通过 / M 失败 / *** ALL PASS ***
 ```
+
+## 第五十二轮（2026-12-15）★★ 复刻侧入口链 evdev 即插即用测试 —— 双向自证（正向 324 绿 / 反向 30 红）
+
+**用户纠偏**：第五十一轮的 294 断言全绿只测了 `evdev_gamepad.o`（升级层 API）——
+那是"我自己调 cgm_evdev_*"，不是"复刻产物自己会不会用它"。**要求在复刻侧完整重做一次，
+并产出更新的复刻侧产物**。
+
+### 结论
+
+| 方向 | 结果 |
+|---|---|
+| **正向（复刻侧入口链）** | **324 断言通过 / 0 失败**（394 条 = 294 按键 + 30 回退计数）|
+| **反向（ReadUSBJoy 换回不带 evdev 的原厂实现）** | **0 通过 / 30 失败**（30 台全红，恰证明门禁咬合"产物里 evdev 是否真接上"）|
+| 产物 | `build/rkgame.evdev.elf` 5,437,032 B / sha256 `5d84b4b7…` / **evdev 符号 6 个** |
+| 链的对象 | 4 份**产物自身** .o：`FUN_0000c7d8_ReadJoystickProc.o` + `cgm_readusbjoy_evdev.o` + `cgm_evdev_gamepad.o` + `factory_local.o` |
+
+### 复刻侧入口链（这是与上一轮的本质区别）
+
+```
+产物入口 ReadJoystickProc()            ← FUN_0000c7d8_ReadJoystickProc.o（build/obj）
+  → ReadUSBJoy(0..3)                    ← cgm_readusbjoy_evdev.o（替换实现，evdev 主通道）
+    → cgm_evdev_ready/poll/open         ← cgm_evdev_gamepad.o
+  → 写 joy_key[0..3]（P1 位域）         ← 断言读它（= mui_ReadJoystick 读的那个）
+```
+**不许测试替产物开设备**：rebuild 模式下测试**不调** `cgm_evdev_open/init`；
+改为由 `ReadJoystickProc()` 自己去开（`cgm_evdev_ready` 内部 done 懒加载 db）。
+`rc_open` 由 `cgm_evdev_devnode(0)` 非空做**纯观测**，不参与"帮产物开好"。
+
+### 新增/修改
+
+| 文件 | 改动 |
+|---|---|
+| `tools/pnp_e2e_test.c` | 新增 `-DPNP_REBUILD_ENTRY` 模式：`pnp_entry()=ReadJoystickProc()`、`pnp_state()=*(u32*)joy_key`；`drain_polls` 改调入口；加 **回退计数断言**（`g_joydev_fallback_calls` 必须 0）|
+| `tools/pnp_qemu.sh` | `PNP_MODE=rebuild`（默认）链**产物 4 份 .o** + `pnp_rebuild_stubs.c` + `-Wl,--allow-multiple-definition` |
+| `tools/pnp_rebuild_stubs.c`（新） | 仅测试闭包：原厂回退分支引用的 `spi_printf/GetInputInfo/GetJoystickConfig` 带计数替身（主通道不调用 ⇒ 计数应为 0；>0 = evdev 没生效）|
+| `tools/model_asymmetry_ledger.txt` | 登记 `__fxstat`（evdev_gamepad.c 的 `fstat` 在旧 glibc 头下归一；同 closedir/getenv/ioctl 条，属复刻侧补充功能的有意单侧）|
+
+### 新修的根因
+
+| # | 症状 | 根因 | 修法 |
+|---|---|---|---|
+| 1 | 链"产物 .o"报 7 个 undefined | 原厂回退分支引用的 3 个函数（`spi_printf/GetInputInfo/GetJoystickConfig`）在产物中由别的 .o 提供 | 最小闭包 stubs（带计数），**不伪造行为**，断言计数==0 |
+| 2 | `link_full` rc=19 | `__fxstat` 未登记（单侧未建模门禁） | 台账登记（同 closedir 条） |
+| 3 | 反向验证首轮**假绿**（原厂 ReadUSBJoy 仍 324/0）| 原厂 `.c` 自带 `#ifdef CGM_ENABLE_EVDEV` 钩子（R322 遗留），编它时带 `-DCGM_ENABLE_EVDEV` ⇒ 仍走 evdev | 反向验证须**不带** `CGM_ENABLE_EVDEV` 编原厂 .c（evdev 引用数=0）⇒ 0/30 |
+
+### 不要重复
+
+- ❌ **不要拿"链了升级层 .o"当"复刻侧验证"**：真验证必须从复刻产物自己的入口走一遍（ReadJoystickProc → ReadUSBJoy → cgm_evdev_*）。
+- ❌ **测试不得替产物调 cgm_evdev_open/init**：那是"测试帮产物把设备开好"，会把 evdev 没接上的缺陷掩盖成绿。
+- ❌ **反向验证要确认注入的"缺陷版"真不含被验证机制**（原厂 .c 自带 #ifdef 钩子，带宏编进去仍是坏的钩子版）。
+- ❌ 台账不登记就过门禁：`__fxstat` 这类单侧符号要登记（否则 rc=19 卡住）。
+
+### 复跑
+
+```sh
+PNP_MODE=rebuild RKGAME_ELF=build/rkgame.evdev.elf sh tools/pnp_qemu.sh 300
+# 日志 /tmp/cgm/pnp_boot.log → 「总计：断言 324 通过 / 0 失败 / *** ALL PASS ***」
+```
