@@ -294,7 +294,13 @@ if [ "${LINK_DRIVER:-lld}" = "lld" ]; then
     #   ★ 不传 DIAG_LDFLAGS（交付版/主链）⇒ 本变量为空 ⇒ 链接行逐字不变（fail-safe）。
     DIAG_LD_LLD=""
     if [ -n "${DIAG_LDFLAGS:-}" ]; then
-        DIAG_LD_LLD=$(printf '%s' "$DIAG_LDFLAGS" | sed 's/-Wl,//g; s/-wrap=/--wrap=/g')
+        # ★ R540：两段 sed 必须**先归一成 `-wrap=` 再展开成 `--wrap=`**。
+        #   事故（2026-12-15 实测）：GCC 链（diag_wraps.sh 给 `-Wl,--wrap=X`）经过
+        #   `s/-Wl,//g` 变成 `--wrap=X`，再被 `s/-wrap=/--wrap=/g` 替换成 `---wrap=X`
+        #   ⇒ ld.lld 报 `unknown argument '---wrap=__libc_start_main'`。
+        #   原式只对 zig 的 `-Wl,-wrap=X` 成立（zig 链从未暴露该分支）。
+        #   修法：先 `s/--wrap=/-wrap=/g` 归一，再 `s/-wrap=/--wrap=/g` 展开 —— 与输入形态无关。
+        DIAG_LD_LLD=$(printf '%s' "$DIAG_LDFLAGS" | sed 's/-Wl,//g; s/--wrap=/-wrap=/g; s/-wrap=/--wrap=/g')
         echo "  诊断版 wrap（lld 形式）: $(printf '%s' "$DIAG_LD_LLD" | wc -w) 个"
     fi
     LLIBS="$(winpath "$LIBZ_W")
