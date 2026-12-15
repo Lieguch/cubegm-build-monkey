@@ -79,6 +79,7 @@ static int drain_init(int fd, int nonblock, int *drained)
 int main(int argc, char **argv)
 {
     const char *path = (argc > 1) ? argv[1] : "/dev/input/js0";
+    const char *which = (argc > 2) ? argv[2] : "both";
     int ufd, t;
 
     setbuf(stdout, NULL);
@@ -95,6 +96,7 @@ int main(int argc, char **argv)
     printf("%s present\n", path);
 
     /* 实验1：原厂口径 open(O_RDONLY) —— 排干 INIT 后 read 应阻塞 */
+    if (strcmp(which, "exp2") != 0)
     {
         int f1 = open(path, O_RDONLY);
         int drained = 0;
@@ -111,11 +113,13 @@ int main(int argc, char **argv)
             printf("exp1 open=O_RDONLY  2s-alarm=%d read=%zd errno=%d → %s\n",
                    (int)g_alarm, n, errno,
                    (g_alarm && n <= 0) ? "BLOCKED（复现真机阻塞链，根修必要）" : "not-blocked（意外，需查）");
+            fflush(stdout);
             close(f1);
         }
     }
 
     /* 实验2：根修口径 open(O_RDONLY|O_NONBLOCK) —— read 应 EAGAIN 立即返回 */
+    if (strcmp(which, "exp1") != 0)
     {
         int f2 = open(path, O_RDONLY | O_NONBLOCK);
         int drained = 0;
