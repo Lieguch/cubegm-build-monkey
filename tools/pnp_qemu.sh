@@ -220,9 +220,11 @@ case "$1" in
     # ★ 关键：uinput 就绪后再跑端到端测试
     if [ -x /js_block_test ]; then
         log "=== JSBLOCK START ==="
-        timeout 8 /js_block_test /dev/input/js0 exp1 2>&1
-        log "=== JSBLOCK exp1 RC=$? (124=BLOCKED 复现阻塞; 0=未阻塞) ==="
-        timeout 8 /js_block_test /dev/input/js0 exp2 2>&1
+        /js_block_test /dev/input/js0 exp1 & JPID=$!
+        ( sleep 8; kill $JPID 2>/dev/null ) &
+        wait $JPID; RC=$?
+        log "=== JSBLOCK exp1 RC=$RC (143=被 sleep-kill⇒阻塞时长>8s=BLOCKED 复现) ==="
+        /js_block_test /dev/input/js0 exp2 2>&1
         log "=== JSBLOCK exp2 RC=$? (0 且有 EAGAIN 行=根修生效) ==="
     fi
     if [ -x /pnp_test ]; then
