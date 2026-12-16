@@ -234,8 +234,10 @@ case "$1" in
     fi
     if [ -x /jsn_test ]; then
         log "=== JSN START ==="
-        timeout 20 /jsn_test 2>&1
-        log "=== JSN RC=$? (0=存活; 非0=崩在此段后) ==="
+        /jsn_test 2>&1 & JPID=$!
+        ( sleep 25; kill $JPID 2>/dev/null ) &
+        wait $JPID; RC=$?
+        log "=== JSN RC=$RC (0=存活; 143=25s未退被kill) ==="
     fi
     if [ -x /pnp_test ]; then
         log "=== PNP E2E START ==="
