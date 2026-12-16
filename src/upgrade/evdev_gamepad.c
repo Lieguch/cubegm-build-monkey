@@ -143,9 +143,13 @@ static int g_ax_cal[4][2][2];
  *     · 设备增删都会改 /dev/input 的 st_mtime/st_ctime（devtmpfs 创建/删除节点）；
  *     · 变了 ⇒ 立即重扫（不等退避）；没变 ⇒ 退避期内不扫（保留 R324 的防空转）。
  *   ⇒ 设备一插入就在下一帧被接住（≤15ms，即 ReadJoystickThread 的轮询周期）。 */
-static unsigned long long g_dir_fp;              /* /dev/input 节点集合指纹（见 input_dir_changed） */
-static int       g_dir_fp_count;                 /* 指纹对应的节点数 */
-static int       g_dir_seen;                     /* 是否已采过样 */
+/* ★ R550c：指纹基线必须 per-slot。45 号铁证：slot0 同帧先扫描并把全局基线刷成
+ *   当前集合，slot1 紧接调用时指纹"无变化"⇒ SKIP_BACKOFF ⇒ 第二台设备永不枚举，
+ *   slot1 落 jsN 兜底并在 GetJoystickConfig 附近崩。改为每槽一份基线：
+ *   任一空闲槽发现节点集合相对**自己上次扫描**有增减 ⇒ 重扫。 */
+static unsigned long long g_dir_fp[4];           /* 每槽上次扫描的节点集合指纹 */
+static int       g_dir_fp_count[4];              /* 指纹对应的节点数 */
+static int       g_dir_seen[4];                  /* 每槽是否已采过样 */
 static unsigned  g_scan_gen;                     /* 每次真实扫描 +1（诊断用） */
 
 /* ---------------- 数据库 ---------------- */
@@ -375,21 +379,21 @@ static unsigned long long input_dir_fp(int *out_count)
     return fp;
 }
 
-static int input_dir_changed(void)
+static int input_dir_changed(int slot)
 {
     int n = 0;
     unsigned long long fp = input_dir_fp(&n);
     if (n < 0) return 1;                       /* 拿不到信息 ⇒ 保守重扫 */
-    if (!g_dir_seen) return 1;
-    return (fp != g_dir_fp || n != g_dir_fp_count);
+    if (!g_dir_seen[slot]) return 1;
+    return (fp != g_dir_fp[slot] || n != g_dir_fp_count[slot]);
 }
 
-/* 扫描完成后刷新指纹基线（在 opendir 枚举之后调用，覆盖扫描期间的增删） */
-static void input_dir_capture(void)
+/* 扫描完成后刷新该槽基线（覆盖扫描期间的增删）；指纹计算本身只做 readdir 取名 */
+static void input_dir_capture(int slot)
 {
     int n = 0;
     unsigned long long fp = input_dir_fp(&n);
-    if (n >= 0) { g_dir_fp = fp; g_dir_fp_count = n; g_dir_seen = 1; }
+    if (n >= 0) { g_dir_fp[slot] = fp; g_dir_fp_count[slot] = n; g_dir_seen[slot] = 1; }
 }
 
 int cgm_evdev_open(int slot)
@@ -408,7 +412,7 @@ int cgm_evdev_open(int slot)
         /* ★ R550：删除时间退避（44 号真机铁证：slot3 空闲时每秒全量重扫 3 台已占用设备，
          *   单轮 148–216 jiffies，扫描窗内事件消费停滞 ⇒ 按键迟滞数百毫秒）。
          *   /dev/input 的 mtime/ctime 只在设备节点增删时变：未变时**根本不进扫描循环**。 */
-        int changed = input_dir_changed();
+        int changed = input_dir_changed(slot);
         if (!changed) {
             CGM_EV_TRACE(CGM_EV_SKIP_BACKOFF, slot);
             return g_fd[slot];   /* 无变化 ⇒ 不扫（无空转、无迟滞窗） */
@@ -434,7 +438,7 @@ int cgm_evdev_open(int slot)
         return -1;
     }
     /* 采样节点集合指纹：本次扫描后的基线（扫描期间的增删下次调用即被检测） */
-    input_dir_capture();
+    input_dir_capture(slot);
     while ((e = readdir(d)) != NULL) {
         char path[128], name[256];
         unsigned long keyb[BITS_TO_LONGS(KEY_MAX + 1)];

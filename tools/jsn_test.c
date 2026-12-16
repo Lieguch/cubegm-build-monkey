@@ -73,6 +73,7 @@ static int make_pad(unsigned short vid, unsigned short pid, const char *name, in
 int main(int argc, char **argv)
 {
     int ufd, t;
+    int ufd2 = -1;
     setbuf(stdout, NULL);
     (void)argc; (void)argv;
 
@@ -80,6 +81,11 @@ int main(int argc, char **argv)
 
     /* 造一台 0810:0001 version=0x110 的手柄（45 号命中 0110 表的同型设备） */
     ufd = make_pad(0x0810, 0x0001, "Twin USB Joystick", 1);
+    /* ★ R550c：同帧内紧接着造第二台（45 号场景：两台同精度窗内出现，
+     *   slot0 先扫并刷基线、slot1 同帧漏检）。只 poll 一次后断言 slot1 已打开第2台。 */
+    ufd2 = make_pad(0x0810, 0x0001, "Twin USB Joystick", 1);
+    if (ufd2 >= 0) printf("pad2 created same-instant (uinput fd=%d)\n", ufd2);
+    else printf("pad2 create failed rc=%d（同帧双台条件未成立）\n", ufd2);
     if (ufd < 0) { printf("!! make_pad rc=%d\n", ufd); return 2; }
     printf("pad created (uinput fd=%d)\n", ufd);
 
@@ -104,6 +110,17 @@ int main(int argc, char **argv)
                *(unsigned int *)(joy_key + 0), *(unsigned int *)(joy_key + 4),
                *(unsigned int *)(joy_key + 8), *(unsigned int *)(joy_key + 12));
         printf("survived 200 polls — 进程存活\n");
+        /* ★ R550c 断言：同帧双台 ⇒ slot0 与 slot1 应分别打开两台（devnode 非空且互异）。
+         *   全局指纹基线旧实现下 slot1 漏检 ⇒ slot1_open=0 且 fallback>0（落 jsN）。 */
+        {
+            const char *d0 = cgm_evdev_devnode(0);
+            const char *d1 = cgm_evdev_devnode(1);
+            int ok = (d0[0] != 0 && d1[0] != 0 && strcmp(d0, d1) != 0);
+            printf("R550c same-instant dual: slot0=%s slot1=%s -> %s\n",
+                   d0[0] ? d0 : "(empty)", d1[0] ? d1 : "(empty)",
+                   ok ? "PASS（两台同帧双开）" : "FAIL（slot1 漏检，45号同型）");
+            if (!ok) printf("R550C_FAIL\n");
+        }
     }
 
     /* 注入一次按键，看 jsN 路径解码是否置位 */
@@ -141,6 +158,7 @@ int main(int argc, char **argv)
     }
 
     printf("=== JSN TEST SURVIVED ===\n");
+    if (ufd2 >= 0) { ioctl(ufd2, UI_DEV_DESTROY); close(ufd2); }
     ioctl(ufd, UI_DEV_DESTROY);
     close(ufd);
     return 0;
