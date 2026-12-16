@@ -169,6 +169,13 @@ fi
 if [ -f "$ROOT/tools/js_block_test.c" ]; then
     arm-linux-gnueabihf-gcc -O2 -static -march=armv7-a -mfpu=vfpv3-d16 -mfloat-abi=hard         -o "$V/js_block_test" "$ROOT/tools/js_block_test.c" 2> "$V/jsblock_cc.log" || echo "  js_block_test 编译失败"
     [ -f "$V/js_block_test" ] && { cp -f "$V/js_block_test" "$V/rootfs/js_block_test"; chmod +x "$V/rootfs/js_block_test"; }
+# ★ jsn_test：复现真机 43/45 号 jsN 兜底死点（GetJoystickConfig 返回附近进程消失）。
+#   与上面同款对象链接（ReadJoystickProc.o + cgm_readusbjoy_evdev.o + cgm_evdev_gamepad.o + factory_local.o），
+#   直接调 ReadJoystickProc() 走产品入口，用 fallback 计数证明是否走到 jsN。
+if [ -f "$ROOT/tools/jsn_test.c" ]; then
+    arm-linux-gnueabihf-gcc -O1 -static -march=armv7-a -mfpu=vfpv3-d16 -mfloat-abi=hard         -DPNP_REBUILD_ENTRY -DCGM_ENABLE_EVDEV         -I "$ROOT/src/upgrade" -I "$ROOT/src/compat"         -Wl,--allow-multiple-definition         -o "$V/jsn_test" "$ROOT/tools/jsn_test.c" "$ROOT/tools/pnp_rebuild_stubs.c"         "$RJP_OBJ" "$RJB_OBJ" "$EVDEV_OBJ" "$FAC_OBJ"         2> "$V/jsn_cc.log" || echo "  jsn_test 编译失败(看 $V/jsn_cc.log)"
+    [ -f "$V/jsn_test" ] && { cp -f "$V/jsn_test" "$V/rootfs/jsn_test"; chmod +x "$V/rootfs/jsn_test"; }
+fi
 fi
 
 cat > "$V/rootfs/etc/init.d/S00cgmmod" <<'EOS'
@@ -224,6 +231,11 @@ case "$1" in
         log "=== JSBLOCK exp1 RC=$? (fork-child 自带 6s 判 BLOCKED 并自行回收) ==="
         /js_block_test /dev/input/js0 exp2 2>&1
         log "=== JSBLOCK exp2 RC=$? (0 且有 EAGAIN 行=根修生效) ==="
+    fi
+    if [ -x /jsn_test ]; then
+        log "=== JSN START ==="
+        timeout 20 /jsn_test 2>&1
+        log "=== JSN RC=$? (0=存活; 非0=崩在此段后) ==="
     fi
     if [ -x /pnp_test ]; then
         log "=== PNP E2E START ==="
