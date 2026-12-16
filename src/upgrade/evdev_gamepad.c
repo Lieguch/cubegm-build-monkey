@@ -62,6 +62,7 @@ extern void cgm_probe_io(int tag, unsigned a, unsigned b);
 #define CGM_EV_OPENED     0x06u   /* 已打开；val = (slot<<16)|(event序号<<8)|btn_n */
 #define CGM_EV_NOFREE     0x07u   /* 扫描完本 slot 无设备；val = slot */
 #define CGM_EV_REMOVED    0x08u   /* 设备被拔（fstat/ENODEV）；val = slot */
+#define CGM_EV_VER        0x09u   /* 打开时的 id.version（1拖2 两口 0x100/0x110 判别证据）；val = word 版本 */
 
 /* ★ userspace 的 <linux/input.h> 不提供内核私有宏（R250 首次编译即 5 个 error） */
 #ifndef LONG_BITS
@@ -498,11 +499,13 @@ int cgm_evdev_open(int slot)
                 }
             }
         }
-        RARCH_LOG("[evdev] slot%d 打开 %s  name='%s' vid:pid=%04x:%04x btn_n=%d profile=%s\n",
-               slot, path, name, id.vendor, id.product, g_btn_n[slot],
+        RARCH_LOG("[evdev] slot%d 打开 %s  name='%s' vid:pid=%04x:%04x ver=%04x btn_n=%d first_key=0x%03x profile=%s\n",
+               slot, path, name, id.vendor, id.product, (unsigned)id.version,
+               g_btn_n[slot], g_btn_n[slot] > 0 ? (unsigned)g_btn_code[slot][0] : 0,
                pr ? pr->name : "(兜底映射)");
         CGM_EV_TRACE(CGM_EV_OPENED, (unsigned)((slot << 16) | (unsigned)(atoi(e->d_name + 5) << 8)
                                                | (unsigned)g_btn_n[slot]));
+        CGM_EV_TRACE(CGM_EV_VER, (unsigned)id.version);
         closedir(d);
         return fd;
     }
