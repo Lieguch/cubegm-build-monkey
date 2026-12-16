@@ -23,6 +23,17 @@
 
 /* 产品全局（由 factory_local.o 提供） */
 extern unsigned char joy_key[16];
+
+/* 产品 .o 引用 RARCH_LOG（evdev/readusbjoy 日志出口）。
+ *   与 pnp_e2e_test.c 同口径：真实实现（写 stderr），不是桩——语义就是"把日志打出来"。 */
+#include <stdarg.h>
+void RARCH_LOG(char *fmt, ...)
+{
+    va_list ap;
+    va_start(ap, fmt);
+    vfprintf(stderr, fmt, ap);
+    va_end(ap);
+}
 unsigned int g_joydev_fallback_calls;   /* rkj 计数（stubs 定义） */
 
 #include "cgm_upgrade.h"
