@@ -214,6 +214,12 @@ static void cgm_lvl_load(void);
 static void cgm_dump_env(void);
 static void cgm_dump_maps(const char *dst);
 static void cgm_install_signals(void);
+#ifndef CGM_BUILD_SHA
+#define CGM_BUILD_SHA unknown
+#endif
+#define CGM_STR2(x) #x
+#define CGM_STR(x) CGM_STR2(x)
+
 static void cgm_write_banner(const char *how);
 static void cgm_varchk(void);
 static void cgm_watch_start(void);
@@ -344,9 +350,12 @@ static void cgm_write_banner(const char *how)
               "### CGM-DIAG BEGIN  pid=%ld  jiffies=%u  level=%d  how=%s",
               (long)sc3(SYS_getpid, 0, 0, 0), g_ms, g_lvl, how);
     buf[n++] = '\n';
+    /* ★ R550d：build 横幅加 git SHA —— __DATE__/__TIME__ 只反映本编译单元的编译时刻，
+     *   曾出现 43/45 两轮横幅完全相同、无法判定真机跑的究竟是哪一版（仪器缺陷）。 */
     n += vfmt(buf + n, (int)sizeof(buf) - n,
-              "### build=%s %s  ring=%u frames  snap=%ums",
-              __DATE__, __TIME__, (unsigned)CGM_RING_FRAMES, (unsigned)CGM_SNAP_MS);
+              "### build=%s %s  sha=%s  ring=%u frames  snap=%ums",
+              __DATE__, __TIME__, CGM_STR(CGM_BUILD_SHA),
+              (unsigned)CGM_RING_FRAMES, (unsigned)CGM_SNAP_MS);
     buf[n++] = '\n';
     n += vfmt(buf + n, (int)sizeof(buf) - n,
               "### positive-control (must appear in trace.log): BOOT / MAIN / EXIT or CRASH");
