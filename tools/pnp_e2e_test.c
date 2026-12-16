@@ -1090,7 +1090,9 @@ int dual_main(const char *dbpath, int verbose)
             int fd;
             usleep(300000);
             drain_polls(0);
-            fprintf(stderr, "      [dual] S2 第2台 devnode=%s\n", p1.devnode);
+            dual_wait_state(1, 3000);   /* 等 slot1 真打开第2台再注入（删退避后靠目录变化触发，需等它枚举完） */
+            fprintf(stderr, "      [dual] S2 第2台 devnode=%s slot1_open=%d\n", p1.devnode,
+                    (int)(cgm_evdev_devnode(1)[0] != 0));
             fd = open(p1.devnode, O_RDONLY | O_NONBLOCK);
             memset(kb, 0, sizeof kb);
             if (fd >= 0) { ioctl(fd, EVIOCGBIT(EV_KEY, sizeof kb), kb); close(fd); }
