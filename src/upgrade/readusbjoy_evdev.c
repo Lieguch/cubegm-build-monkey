@@ -83,6 +83,15 @@
 /* ---------------- 原厂 joydev 路径（逐行照抄工厂 0xc150，仅供回退） ---------------- */
 /* 说明：函数体与 `FUN_0000c150_ReadUSBJoy.c` 完全一致，唯一差别是去掉了其中的
  * evdev 试验钩子（R322 那段）——因为那正是本文件要取代的东西。 */
+/* ★ R549（即插即用链条结构修复·断点②③）：
+ *   原厂 ReadUSBJoy(0xc150) 是 jsN-only：本槽 jsN 存在就用，不存在则静默。
+ *   R322 集成层语义 = "原厂 jsN 路径永远优先，evdev 仅在 jsN 不存在时兜底"。
+ *   R543 曾把优先序倒置成 evdev 优先 ⇒ 1拖2 被套上 controller_db 错误的 Twin profile
+ *   （原厂 joystick.zip 有 0100/0110 两张键序不同的表，官方 db 只有一条）⇒ 键位错。
+ *   现在恢复原厂优先序，且补一条原厂没有的**让位**：joystick.zip 无本设备表（如
+ *   045e X360 手柄，43 号真机 js2 实为 045e）⇒ 原厂路径让位给 evdev 兜底。 */
+static int g_js_gave_up[4];   /* 1 = jsN 原厂路径已让位（无表/打开失败），本槽此后走 evdev */
+
 static gh_uint rkj_joydev_path(int param_1)
 {
     int iVar1;
@@ -117,7 +126,9 @@ static gh_uint rkj_joydev_path(int param_1)
         原厂 0xc150 无 O_NONBLOCK，真机 43 号铁证: 拔 1拖2 后 js2 存活但 77s 无事件
         ⇒ joydev_read 阻塞整条 ReadJoystickThread(15ms) ⇒ XintiaoThread 心跳停
         ⇒ 看门狗超时 ⇒ icube 杀重启(4 runs, 每次死于 GetJoystickConfig(js2) 查表之后)。
-        O_NONBLOCK ⇒ read 返回 EAGAIN ⇒ 永不阻塞(下方 != 8 分支正常续帧)。 */
+        O_NONBLOCK ⇒ read 返回 EAGAIN ⇒ 永不阻塞(下方 != 8 分支正常续帧)。
+        ★ 注: joystick_fd 全局初值 0 与"0 号设备节点"巧合 ⇒ 见 R549a; 此 open
+        仅发生在 fstat 校验失败的槽, 与 R543 让位路径互补不重叠。 */
         *(int *)(&joystick_fd + param_1 * 4) = iVar1;
         if (iVar1 < 0) {
             return *(gh_uint *)(&joy_key_tmp + param_1 * 4);
@@ -131,12 +142,14 @@ static gh_uint rkj_joydev_path(int param_1)
             GetJoystickConfig(USB_Table + param_1 * 0x60, (InputDeviceInfo_blob)._0_4_,
                               (InputDeviceInfo_blob)._4_4_, (InputDeviceInfo_blob)._8_4_);
         }
-        /* 上表失败(joystick.zip 无此设备表)会留全零表；清零+关 fd，拒绝用垃圾表解码，
-         * 避免幽灵 jsN 抢走按键且键位恒 0（是与阻塞重启并列的处理问题，一并根治）。 */
+        /* ★ R543c/R549：joystick.zip 无本设备表 ⇒ 全零表解码 = 垃圾键位。
+         *   关闭 fd 并**让位给 evdev**（原厂没有这条——原厂对无表设备就是全零表摆烂，
+         *   但我们的 evdev 兜底有 controller_db 官方全量表能接住这类新手柄）。 */
         if (*(gh_u4 *)(USB_Table + param_1 * 0x60) == 0) {
             close(iVar1);
             *(int *)(&joystick_fd + param_1 * 4) = -1;
             *(gh_u4 *)(&joy_key_tmp + param_1 * 4) = 0;
+            g_js_gave_up[param_1] = 1;
             return 0;
         }
         if (USBJoy_debug != 0) {
@@ -246,14 +259,30 @@ gh_uint ReadUSBJoy(int param_1)
     if (param_1 < 0 || param_1 > 3) {
         return 0;
     }
-    /* 主通道：evdev（原始 keycode + controller_db 全量库）。
-     * cgm_evdev_ready() 内部幂等：已开则直接返回，未开则尝试枚举 /dev/input/event*。
-     * 设备归属在 cgm_evdev 层已按 slot 独立打开，这里只做"低号 slot 优先"的二次确认。 */
+    /* ★ R549a：jd 初始化（循 .text L42 主线程不回的纪律）。
+     *   joystick_fd 原厂 .bss 值本来就是 0（并非 -1）——这是 rkgame 的**结构事实**：
+     *   原厂一个 js 节点用一次、老节点从不复用，谁也防不住"fd==节点号"的巧合，
+     *   唯一无害做法是：**始终以 ready 态（有序键流/深缓冲）使用现有 fd，
+     *   永不重复 open**——与内核同步模型完全一致。 */
+    struct stat st;
+    if (fstat(*(int *)(&joystick_fd + param_1 * 4), &st) < 0) {
+        *(int *)(&joystick_fd + param_1 * 4) = -1;
+    }
+    /* ★★★ R549（即插即用链条结构修复·恢复 R322 原厂优先序）：
+     *   ① jsN 存在且原厂路径未让位 ⇒ 走原厂 joydev 路径（joystick.zip 表，
+     *      1拖2 的 0100/0110 两表键序在此被正确区分——这是 R543 倒置后丢失的语义）；
+     *   ② jsN 不存在，或原厂路径因无表而让位（g_js_gave_up）⇒ evdev + controller_db 兜底。
+     *   R548 的 O_NONBLOCK 与 R543c 拒零表均在 rkj_joydev_path 内，链式生效。 */
+    if (!g_js_gave_up[param_1] && access((&JOYSTICK_DEVNAME)[param_1], 4) == 0) {
+        gh_uint r = rkj_joydev_path(param_1);
+        if (!g_js_gave_up[param_1])
+            return r;          /* 原厂路径正常服务（含无事件返回保持键位） */
+        /* 让位：本槽转 evdev 兜底（joystick.zip 无表的新设备） */
+    }
     if (cgm_evdev_ready(param_1)) {
         return cgm_evdev_poll(param_1);
     }
-    /* 兜底：evdev 无可用设备（无 /dev/input/event*，或枚举失败）⇒ 走原厂 joydev 路径。
-     * 这条路径与原厂逐行一致，保留其对 jsN 热插拔 / joystick.zip 表的全部既有行为。 */
+    /* evdev 也没有设备 ⇒ 维持原厂最终行为（access 失败分支的静默返回） */
     return rkj_joydev_path(param_1);
 }
 
