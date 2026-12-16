@@ -687,7 +687,7 @@ static void ev_resync(int slot)
             int i;
             memset(&e, 0, sizeof e);
             e.type = EV_KEY;
-            for (i = KEY_MIN; i <= KEY_MAX; i++) {
+            for (i = 0; i <= KEY_MAX; i++) {
                 if (has_bit(keyb, i)) {
                     e.code = (unsigned short)i;
                     e.value = 1;
