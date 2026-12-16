@@ -143,8 +143,8 @@ static int g_ax_cal[4][2][2];
  *     · 设备增删都会改 /dev/input 的 st_mtime/st_ctime（devtmpfs 创建/删除节点）；
  *     · 变了 ⇒ 立即重扫（不等退避）；没变 ⇒ 退避期内不扫（保留 R324 的防空转）。
  *   ⇒ 设备一插入就在下一帧被接住（≤15ms，即 ReadJoystickThread 的轮询周期）。 */
-static ino_t     g_dir_id;                       /* 上次扫描时 /dev/input 的 st_ino */
-static time_t    g_dir_mtime, g_dir_ctime;       /* 上次扫描时 /dev/input 的 mtime/ctime */
+static unsigned long long g_dir_fp;              /* /dev/input 节点集合指纹（见 input_dir_changed） */
+static int       g_dir_fp_count;                 /* 指纹对应的节点数 */
 static int       g_dir_seen;                     /* 是否已采过样 */
 static unsigned  g_scan_gen;                     /* 每次真实扫描 +1（诊断用） */
 
@@ -350,21 +350,46 @@ static const cgm_prof *match_prof(unsigned short vid, unsigned short pid, const 
     return NULL;
 }
 
-/* ★ R543：/dev/input 是否自上次扫描后发生过变化（设备增删）。
- *   只用 stat（一次系统调用），不打开任何设备节点。
+/* ★ R550b：/dev/input 是否自上次扫描后发生过变化（设备增删）。
+ *   旧判据用目录 st_mtime/st_ctime（秒级精度）：真机/QEMU 在同秒内新建第二个设备
+ *   时 mtime/ctime 不变 ⇒ changed=0 ⇒ slot 永不重扫（h3 dual S2/S4 0/10 实测）。
+ *   新判据：用节点名集合做廉价指纹——只做 readdir 取名（无 open/ioctl），
+ *   节点增删必改变集合。代价远小于全量枚举（无逐设备 ioctl），且不受秒级精度限制。
  *   返回：1 = 有变化（或首次）⇒ 应立即重扫；0 = 无变化。 */
+static unsigned long long input_dir_fp(int *out_count)
+{
+    DIR *d = opendir("/dev/input");
+    struct dirent *e;
+    unsigned long long fp = 1469598103934665603ULL; /* FNV-1a 64 初值 */
+    int n = 0;
+    if (d == NULL) { if (out_count) *out_count = -1; return 0; }
+    while ((e = readdir(d)) != NULL) {
+        const char *s = e->d_name;
+        if (s[0] != 'e' || strncmp(s, "event", 5) != 0) continue;
+        n++;
+        while (*s) { fp ^= (unsigned char)*s++; fp *= 1099511628211ULL; }
+        fp ^= 0xffULL; fp *= 1099511628211ULL;
+    }
+    closedir(d);
+    if (out_count) *out_count = n;
+    return fp;
+}
+
 static int input_dir_changed(void)
 {
-    struct stat st;
-    if (stat("/dev/input", &st) < 0) return 1;   /* 拿不到信息 ⇒ 保守地按"有变化"处理 */
-    if (!g_dir_seen) {
-        g_dir_seen = 1;
-        g_dir_id = st.st_ino; g_dir_mtime = st.st_mtime; g_dir_ctime = st.st_ctime;
-        return 1;
-    }
-    if (st.st_ino != g_dir_id || st.st_mtime != g_dir_mtime || st.st_ctime != g_dir_ctime)
-        return 1;
-    return 0;
+    int n = 0;
+    unsigned long long fp = input_dir_fp(&n);
+    if (n < 0) return 1;                       /* 拿不到信息 ⇒ 保守重扫 */
+    if (!g_dir_seen) return 1;
+    return (fp != g_dir_fp || n != g_dir_fp_count);
+}
+
+/* 扫描完成后刷新指纹基线（在 opendir 枚举之后调用，覆盖扫描期间的增删） */
+static void input_dir_capture(void)
+{
+    int n = 0;
+    unsigned long long fp = input_dir_fp(&n);
+    if (n >= 0) { g_dir_fp = fp; g_dir_fp_count = n; g_dir_seen = 1; }
 }
 
 int cgm_evdev_open(int slot)
@@ -408,14 +433,8 @@ int cgm_evdev_open(int slot)
         RARCH_LOG("[evdev] /dev/input 打不开（errno=%d）\n", errno);
         return -1;
     }
-    /* 采样目录身份：本次扫描看到的 /dev/input 状态（扫描后若再变化，下次调用会被检测到） */
-    {
-        struct stat st;
-        if (stat("/dev/input", &st) == 0) {
-            g_dir_seen = 1;
-            g_dir_id = st.st_ino; g_dir_mtime = st.st_mtime; g_dir_ctime = st.st_ctime;
-        }
-    }
+    /* 采样节点集合指纹：本次扫描后的基线（扫描期间的增删下次调用即被检测） */
+    input_dir_capture();
     while ((e = readdir(d)) != NULL) {
         char path[128], name[256];
         unsigned long keyb[BITS_TO_LONGS(KEY_MAX + 1)];

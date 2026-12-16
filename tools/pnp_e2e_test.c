@@ -989,6 +989,21 @@ static unsigned int dual_wait_state(int slot, int ms)
     return *(unsigned int *)(void *)(joy_key + slot * 4);
 }
 
+/* ★ R550b：等待某 slot 的 evdev fd 真正就绪（devnode 非空），再注入事件。
+ *   旧 dual_wait_state 等的是 **g_key 非空**（要按键才非零）——在"注入前等待打开"
+ *   的语义下永远等不到，空转 3s 后注入时产品可能还没枚举完新设备 ⇒ 误判产品缺陷。 */
+static int dual_wait_open(int slot, int ms)
+{
+    int i;
+    for (i = 0; i < ms / 10; i++) {
+        pnp_entry();
+        if (cgm_evdev_devnode(slot)[0] != 0) return 1;
+        usleep(10000);
+    }
+    pnp_entry();
+    return cgm_evdev_devnode(slot)[0] != 0;
+}
+
 static void dual_dump_state(const char *tag)
 {
     fprintf(stderr, "      [dual] %-28s joy_key[0..3] = %08x %08x %08x %08x\n",
@@ -1090,7 +1105,7 @@ int dual_main(const char *dbpath, int verbose)
             int fd;
             usleep(300000);
             drain_polls(0);
-            dual_wait_state(1, 3000);   /* 等 slot1 真打开第2台再注入（删退避后靠目录变化触发，需等它枚举完） */
+            dual_wait_open(1, 3000);   /* 等 slot1 真打开第2台再注入（删退避后靠目录变化触发，需等它枚举完） */
             fprintf(stderr, "      [dual] S2 第2台 devnode=%s slot1_open=%d\n", p1.devnode,
                     (int)(cgm_evdev_devnode(1)[0] != 0));
             fd = open(p1.devnode, O_RDONLY | O_NONBLOCK);
