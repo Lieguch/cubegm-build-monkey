@@ -63,6 +63,8 @@ extern void cgm_probe_io(int tag, unsigned a, unsigned b);
 #define CGM_EV_NOFREE     0x07u   /* 扫描完本 slot 无设备；val = slot */
 #define CGM_EV_REMOVED    0x08u   /* 设备被拔（fstat/ENODEV）；val = slot */
 #define CGM_EV_VER        0x09u   /* 打开时的 id.version（1拖2 两口 0x100/0x110 判别证据）；val = word 版本 */
+#define CGM_EV_DROPPED    0x0au   /* 收到 EV_SYN/SYN_DROPPED 并以 EVIOCGKEY/EVIOCGABS 重同步；val = slot */
+#define CGM_EV_DRAINED    0x0bu   /* 本次 poll 排空事件数（诊断计数）；val = (slot<<8)|count */
 
 /* ★ userspace 的 <linux/input.h> 不提供内核私有宏（R250 首次编译即 5 个 error） */
 #ifndef LONG_BITS
@@ -118,7 +120,7 @@ static unsigned long long g_owner_rdev[4];
 static char g_devpath[4][32];
 
 static unsigned int g_key[4];
-static int g_btn_code[4][32];     /* 序号 → keycode */
+static int g_btn_code[4][64];     /* 序号 → keycode（官方 UDEV_NUM_BUTTONS=64） */
 static int g_btn_n[4];
 static const cgm_prof *g_match[4];
 /* ★ R322：摇杆绝对轴校准（open 时 EVIOCGABS）。
@@ -141,7 +143,6 @@ static int g_ax_cal[4][2][2];
  *     · 设备增删都会改 /dev/input 的 st_mtime/st_ctime（devtmpfs 创建/删除节点）；
  *     · 变了 ⇒ 立即重扫（不等退避）；没变 ⇒ 退避期内不扫（保留 R324 的防空转）。
  *   ⇒ 设备一插入就在下一帧被接住（≤15ms，即 ReadJoystickThread 的轮询周期）。 */
-static time_t   g_scan_backoff_until;            /* 下次允许"无变化重扫"的时刻 */
 static ino_t     g_dir_id;                       /* 上次扫描时 /dev/input 的 st_ino */
 static time_t    g_dir_mtime, g_dir_ctime;       /* 上次扫描时 /dev/input 的 mtime/ctime */
 static int       g_dir_seen;                     /* 是否已采过样 */
@@ -277,23 +278,23 @@ static int has_bit(const unsigned long *bits, int b)
  *   ⇒ 只要设备在 KEY_* 区间（键盘式按键、部分国产手柄/摇杆会报 KEY_* ）有任何置位，
  *     后续所有序号整体偏移 ⇒ `l`/`r` 指向错误 keycode ⇒ L/R 无反应、其它键错位。
  *
- *   附：RetroArch 侧 `UDEV_NUM_BUTTONS = 32`，与本文件 g_btn_code[4][32] 一致。
+ *   附：RetroArch 官方 `UDEV_NUM_BUTTONS = 64`，与本文件 g_btn_code[4][64] 一致。
  * 【回退】删掉 ①③④ 三段，只留 BTN_MISC 段。 */
 static void build_btn_order(int slot, const unsigned long *keyb)
 {
     int i, k = 0;
     g_btn_n[slot] = 0;
     /* ① KEY_UP..KEY_DOWN（官方第一段） */
-    for (i = KEY_UP; i <= KEY_DOWN && k < 32; i++)
+    for (i = KEY_UP; i <= KEY_DOWN && k < 64; i++)
         if (has_bit(keyb, i)) g_btn_code[slot][k++] = i;
     /* ② BTN_MISC..KEY_MAX（官方第二段） */
-    for (i = BTN_MISC; i < KEY_MAX && k < 32; i++)
+    for (i = BTN_MISC; i < KEY_MAX && k < 64; i++)
         if (has_bit(keyb, i)) g_btn_code[slot][k++] = i;
     /* ③ 0..KEY_UP-1（官方第三段） */
-    for (i = 0; i < KEY_UP && k < 32; i++)
+    for (i = 0; i < KEY_UP && k < 64; i++)
         if (has_bit(keyb, i)) g_btn_code[slot][k++] = i;
     /* ④ KEY_DOWN+1..BTN_MISC-1（官方第四段） */
-    for (i = KEY_DOWN + 1; i < BTN_MISC && k < 32; i++)
+    for (i = KEY_DOWN + 1; i < BTN_MISC && k < 64; i++)
         if (has_bit(keyb, i)) g_btn_code[slot][k++] = i;
     g_btn_n[slot] = k;
 }
@@ -379,14 +380,15 @@ int cgm_evdev_open(int slot)
     /* ★★★ R543：退避改为**扫描级**（一个全局值），且 /dev/input 有变化时**立即**重扫。
      *   R324 的按-slot 退避会把"新插入的设备"堵在冷期外（见上方状态区注释）。 */
     {
-        time_t now = time(NULL);
+        /* ★ R550：删除时间退避（44 号真机铁证：slot3 空闲时每秒全量重扫 3 台已占用设备，
+         *   单轮 148–216 jiffies，扫描窗内事件消费停滞 ⇒ 按键迟滞数百毫秒）。
+         *   /dev/input 的 mtime/ctime 只在设备节点增删时变：未变时**根本不进扫描循环**。 */
         int changed = input_dir_changed();
-        if (!changed && g_scan_backoff_until > now) {
+        if (!changed) {
             CGM_EV_TRACE(CGM_EV_SKIP_BACKOFF, slot);
-            return g_fd[slot];   /* 目录没变化 + 冷期内：不扫 */
+            return g_fd[slot];   /* 无变化 ⇒ 不扫（无空转、无迟滞窗） */
         }
-        if (changed) { g_scan_backoff_until = 0; CGM_EV_TRACE(CGM_EV_RESCAN, slot); }
-                       /* 有变化 ⇒ 清冷期，立刻扫 */
+        CGM_EV_TRACE(CGM_EV_RESCAN, slot);
     }
     /* ★★★ R272（回退到第 6 轮形态）：这里曾有"失败退避 1 s"的早退。
      *   第 6 轮（无退避、无去重）实测：tag=K=549、用户证实"按键无迟滞"；
@@ -404,7 +406,6 @@ int cgm_evdev_open(int slot)
     d = opendir("/dev/input");
     if (d == NULL) {
         RARCH_LOG("[evdev] /dev/input 打不开（errno=%d）\n", errno);
-        g_scan_backoff_until = time(NULL) + 1;   /* R324/R543：失败退避 1s（扫描级） */
         return -1;
     }
     /* 采样目录身份：本次扫描看到的 /dev/input 状态（扫描后若再变化，下次调用会被检测到） */
@@ -510,7 +511,6 @@ int cgm_evdev_open(int slot)
         return fd;
     }
     closedir(d);
-    g_scan_backoff_until = time(NULL) + 1;   /* R543：扫描级退避 1s（目录有变化时会被立即打断） */
     CGM_EV_TRACE(CGM_EV_NOFREE, slot);
     return -1;   /* ★ R272：不再设退避时间戳（随去重一并撤回）—— R324 恢复失败退避 */
 }
@@ -667,6 +667,52 @@ static void ev_apply(int slot, const struct input_event *ev)
     }
 }
 
+/* ★ R550：SYN_DROPPED 重同步 —— 内核在事件队列溢出（或 EVIOCGKEY 失败（极少））时
+ *   插入 EV_SYN/SYN_DROPPED，意味着"自上一个 SYN_REPORT 以来的丢弃区段不可信"。
+ *   官方 evdev 语义要求用户态：丢弃当前未完成包 ⇒ EVIOCGKEY/EVIOCGABS 取当前真实状态
+ *   重建 g_key。44 号真机症状（按几下后无反应）很可能与本路径缺失 + 单事件消费叠加：
+ *   队列溢出后 g_key 状态与真实按键脱同步，而设备 fd 仍健康 ⇒ 之后按键事件被错误叠加。
+ *   这里在收到 DROPPED 时：g_key 清零 → EVIOCGKEY(BITS) 逐码重建按键位 → 关键绝对轴
+ *   (X/Y/HAT0X/HAT0Y) 取 EVIOCGABS 当前值重新喂 ev_apply。 */
+static void ev_resync(int slot)
+{
+    if (g_fd[slot] < 0) return;
+    CGM_EV_TRACE(CGM_EV_DROPPED, (unsigned)slot);
+    g_key[slot] = 0;
+    {
+        unsigned long keyb[BITS_TO_LONGS(KEY_MAX + 1)];
+        memset(keyb, 0, sizeof keyb);
+        if (ioctl(g_fd[slot], EVIOCGKEY(sizeof keyb), keyb) == 0) {
+            struct input_event e;
+            int i;
+            memset(&e, 0, sizeof e);
+            e.type = EV_KEY;
+            for (i = KEY_MIN; i <= KEY_MAX; i++) {
+                if (has_bit(keyb, i)) {
+                    e.code = (unsigned short)i;
+                    e.value = 1;
+                    ev_apply(slot, &e);
+                }
+            }
+        }
+    }
+    {
+        static const int axes[4] = { ABS_X, ABS_Y, ABS_HAT0X, ABS_HAT0Y };
+        int a;
+        for (a = 0; a < 4; a++) {
+            struct input_absinfo ai;
+            if (ioctl(g_fd[slot], EVIOCGABS(axes[a]), &ai) == 0) {
+                struct input_event e;
+                memset(&e, 0, sizeof e);
+                e.type = EV_ABS;
+                e.code = (unsigned short)axes[a];
+                e.value = ai.value;
+                ev_apply(slot, &e);
+            }
+        }
+    }
+}
+
 unsigned int cgm_evdev_poll(int slot)
 {
     struct input_event ev;
@@ -698,20 +744,55 @@ unsigned int cgm_evdev_poll(int slot)
             return (int)g_key[slot];
         }
     }
-    n = read(g_fd[slot], &ev, sizeof ev);
-    if (n != (ssize_t)sizeof ev) {
-        if (n <= 0 && (errno == ENODEV || errno == EIO)) {
-            RARCH_LOG("[evdev] slot%d read 报 ENODEV/EIO ⇒ 关闭并重枚举\n", slot);
-            CGM_EV_TRACE(CGM_EV_REMOVED, (unsigned)(slot | 0x200));
-            close(g_fd[slot]);
-            g_fd[slot] = -1;
-            g_owner_rdev[slot] = 0;
-            g_match[slot] = NULL;
-            g_key[slot] = 0;
-            g_devpath[slot][0] = 0;
+    /* ★ R550：批次排空（官方 evdev 语义）。
+     *   内核每 SYN_REPORT 封一个包；本函数一次 poll 把**全部已完整到达的包**消费完：
+     *     read 最大 32 事件/批；循环直至 EAGAIN（非阻塞）。
+     *   旧实现一次只读 1 个事件 ⇒ 按下+释放（2 事件+1 SYN）在 15ms 轮询下要 3 帧，
+     *   且队列在真机 3 台并发下溢出 → SYN_DROPPED → 之后状态错乱（44 号"按几下后无反应"）。
+     *   SYN_DROPPED 时：丢弃直至下一 SYN_REPORT 的残片，并 ev_resync() 重建状态。 */
+    {
+        struct input_event batch[32];
+        int dropped = 0;
+        int total = 0;
+        for (;;) {
+            ssize_t n = read(g_fd[slot], batch, sizeof batch);
+            if (n < 0) {
+                if (errno == ENODEV || errno == EIO) {
+                    RARCH_LOG("[evdev] slot%d read 报 ENODEV/EIO ⇒ 关闭并重枚举\n", slot);
+                    CGM_EV_TRACE(CGM_EV_REMOVED, (unsigned)(slot | 0x200));
+                    close(g_fd[slot]);
+                    g_fd[slot] = -1;
+                    g_owner_rdev[slot] = 0;
+                    g_match[slot] = NULL;
+                    g_key[slot] = 0;
+                    g_devpath[slot][0] = 0;
+                }
+                break;
+            }
+            if (n == 0) break;
+            if (n % (ssize_t)sizeof(struct input_event) != 0) break; /* 理论不可达，防御 */
+            {
+                int i, cnt = (int)(n / (ssize_t)sizeof(struct input_event));
+                for (i = 0; i < cnt; i++) {
+                    const struct input_event *e = &batch[i];
+                    if (e->type == EV_SYN && e->code == SYN_DROPPED) {
+                        dropped = 1;
+                        total++;
+                        continue;
+                    }
+                    if (dropped) {
+                        total++;
+                        if (e->type == EV_SYN && e->code == SYN_REPORT) dropped = 0;
+                        continue;   /* 丢弃不可信区段直到下一完整包 */
+                    }
+                    total++;
+                    ev_apply(slot, e);
+                }
+            }
         }
-        return (int)g_key[slot];
+        if (dropped) ev_resync(slot);
+        if (total > 0)
+            CGM_EV_TRACE(CGM_EV_DRAINED, (unsigned)((slot << 8) | (unsigned)(total & 0xff)));
     }
-    ev_apply(slot, &ev);
     return (int)g_key[slot];
 }

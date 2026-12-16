@@ -688,17 +688,13 @@ static int test_one(db_row_t *row, int round, int seq, int kbd_noise)
      *   但若 profile 索引超出，就会露馅），键数或第 N 个键必然对不上。
      *   期望值 = 我在 mine_keyb 上跑官方四段得到的键数（外部规格）。 */
     {
-        /* ★ R533：外部规格里**包含容量上限**——libretro udev_joypad.c 的
-         *   `UDEV_NUM_BUTTONS = 32`，枚举到 32 个就停（再多的键在 RetroArch 里
-         *   也没有编号可指）。产品的 `g_btn_code[4][32]` 与之一致。
-         *   所以期望值 = min(设备键数, 32)，而不是裸的设备键数。
-         *   实测触发：0378:0003 的 profile maxidx=31，设备有 32+1=33 个键
-         *   （BTN_MISC..+31 与 BTN_SOUTH），产品枚举 32 —— 与规格一致，非缺陷。 */
+        /* ★ R550 更正：官方 UDEV_NUM_BUTTONS = 64（此前误记 32）。
+         *   期望值 = min(设备键数, 64)。官方 db 最大序号 31，多数设备 <64。 */
         int raw_n = count_bits(mine_keyb);
-        int want_n = raw_n > 32 ? 32 : raw_n;
+        int want_n = raw_n > 64 ? 64 : raw_n;
         int got_n = cgm_evdev_btn_count(0);
         if (got_n != want_n) {
-            fail_note("  %s 枚举键数不符：外部规格=min(%d,32)=%d，产品=%d（段顺序可能写错）\n",
+            fail_note("  %s 枚举键数不符：外部规格=min(%d,64)=%d，产品=%d（段顺序可能写错）\n",
                       tag, raw_n, want_n, got_n);
         } else {
             pass_note();
@@ -1204,6 +1200,60 @@ int dual_main(const char *dbpath, int verbose)
             printf("  [dual] S4 1拖1(20bc:5500, slot1) 按键 %d 通过 / %d 失败\n", pass, fail);
             if (fail || pass == 0) blk++;
             dual_dump_state("S4 1拖1");
+        }
+    }
+
+    /*==== S5（R550 新增）：突发排空 —— 一次注入 40 包事件（20 按+20 放）只 poll 一次，
+     *   断言：① 放下后 g_key 归零（批排空不丢释放）；② 松开后不卡键。修前单事件 poll
+     *   需 40+ 帧，此场景必红；修后一次排空必绿。====*/
+    {
+        int k, pass = 0, fail = 0;
+        unsigned long kb[BITS_TO_LONGS(KEY_MAX + 1)];
+        int fd;
+        /* 用 p0 的第二口（twin profile）: 先重建一台 */
+        uidev_t px; memset(&px, 0, sizeof px); px.fd = -1;
+        int maxidx = 0;
+        for (i = 0; i < 12; i++) if (twin.btn[i] > maxidx) maxidx = twin.btn[i];
+        if (maxidx > 31) maxidx = 31;
+        if (uinput_make_pad(&px, 0x0810, 0x0001, twin.name, maxidx,
+                            (twin.hat_up||twin.hat_dn||twin.hat_lf||twin.hat_rt),
+                            (twin.ax_up||twin.ax_dn||twin.ax_lf||twin.ax_rt), 0) == 0) {
+            usleep(300000);
+            drain_polls(0);
+            fd = open(px.devnode, O_RDONLY | O_NONBLOCK);
+            memset(kb, 0, sizeof kb);
+            if (fd >= 0) { ioctl(fd, EVIOCGBIT(EV_KEY, sizeof kb), kb); close(fd); }
+            /* 连续注入 20 次按/放（最后一放），中途不 poll —— 模拟真机突发按键 */
+            for (k = 0; k < 20; k++) {
+                int idx = twin.btn[4]; /* l */
+                int code = nth_keycode_of_device(kb, idx);
+                if (code < 0) break;
+                uinput_emit(&px, EV_KEY, (unsigned short)code, 1);
+                uinput_emit(&px, EV_SYN, SYN_REPORT, 0);
+                uinput_emit(&px, EV_KEY, (unsigned short)code, 0);
+                uinput_emit(&px, EV_SYN, SYN_REPORT, 0);
+            }
+            /* 只 poll 一次 —— 批排空应一次消费完 */
+            pnp_entry();
+            if (any_slot_bit(RK_TL1)) { fail++; printf("  [dual] S5 突发后卡键（释放未排空）\n"); }
+            else pass++;
+            /* 再按一次只 poll 一次应置位 */
+            {
+                int idx = twin.btn[4];
+                int code = nth_keycode_of_device(kb, idx);
+                uinput_emit(&px, EV_KEY, (unsigned short)code, 1);
+                uinput_emit(&px, EV_SYN, SYN_REPORT, 0);
+                pnp_entry();
+                if (any_slot_bit(RK_TL1)) pass++; else { fail++; printf("  [dual] S5 单次poll未置位\n"); }
+                uinput_emit(&px, EV_KEY, (unsigned short)code, 0);
+                uinput_emit(&px, EV_SYN, SYN_REPORT, 0);
+                pnp_entry();
+            }
+            printf("  [dual] S5 突发排空 %d 通过 / %d 失败\n", pass, fail);
+            if (fail || pass == 0) blk++;
+            uinput_kill_pad(&px);
+        } else {
+            printf("  [dual] S5 造设备失败\n"); blk++;
         }
     }
 
