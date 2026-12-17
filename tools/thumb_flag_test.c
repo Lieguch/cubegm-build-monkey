@@ -79,5 +79,19 @@ int main(void)
         }
     }
     printf("THUMBFLAG_RESULT it=%d hangs=%d thumb_calls=%lu\n", it, hangs, g_thumb_calls);
+
+    /* ---- 场景 B（确定性）：线程已退出后，菜单把 flag 置 3 但「没创建新线程」 ---- */
+    {
+        int ms2 = 0;
+        DisplayThumbnailflag = 3;              /* mui_menu.c:89/300/335 置 3 */
+        DisplayThumbnailflag = DisplayThumbnailflag & 0xfe;   /* mui_menu.c:174 */
+        while (DisplayThumbnailflag != 0) {    /* 无人清 → 永久 */
+            usleep(1000);
+            if (++ms2 > 100) break;
+        }
+        printf("SCENARIO_B dead-thread flag=0x%x ms=%d -> %s\n",
+               DisplayThumbnailflag, ms2, ms2 > 100 ? "DEADLOCK(确定复现)" : "no-hang");
+        DisplayThumbnailflag = 0;
+    }
     return 0;
 }
