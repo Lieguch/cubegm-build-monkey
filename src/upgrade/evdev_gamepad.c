@@ -99,7 +99,12 @@ typedef struct {
     char  name[CGM_NAME_MAX];
     int   btn[16];                /* 索引：0=b 1=a 2=y 3=x 4=l 5=r 6=l2 7=r2 8=l3 9=r3 10=sel 11=st；-1 无 */
     int   hat_up, hat_dn, hat_lf, hat_rt;   /* 0=无；1=hat0 */
-    int   ax_up, ax_dn, ax_lf, ax_rt;       /* 带符号：+N/-N；0=无 */
+    int   ax_up, ax_dn, ax_lf, ax_rt;       /* 带符号 dense 轴：+N/-N；0=无 */
+    /* ★ R557（审计 E1/E2）：controller_db 426 条里 65 条 dpad 是**按键序号**（up=11 等）、
+     *   95 条 L2/R2 只有**模拟扳机轴**（l2_ax=+2 等）。旧解析器两者全丢 ⇒ 这 143 条
+     *   profile 不能完整生效。此处补字段，ev_apply 里补映射。 */
+    int   btn_up, btn_dn, btn_lf, btn_rt;   /* dpad 以按键序号给出（-1=无） */
+    int   ax_l2, ax_r2;                     /* 模拟扳机轴（dense 轴号，带极性；0=无） */
 } cgm_prof;
 
 /* ★ R323：g_prof 改运行时分配（里程碑内存预算纪律）。
@@ -123,11 +128,23 @@ static unsigned int g_key[4];
 static int g_btn_code[4][64];     /* 序号 → keycode（官方 UDEV_NUM_BUTTONS=64） */
 static int g_btn_n[4];
 static const cgm_prof *g_match[4];
-/* ★ R322：摇杆绝对轴校准（open 时 EVIOCGABS）。
- *   [slot][0=X,1=Y] → {center, flat}；center<0 = 未校准（该轴不参与映射）。
- *   为什么要校准：真机 16 号 trace 证实摇杆绝对轴的静止值≠0（Xbox360 center=128），
- *   旧代码用裸 value 的符号判方向 ⇒ "128>0"把 DOWN 永久钉死。 */
-static int g_ax_cal[4][2][2];
+
+/* ★ R557（审计 E3）：**dense 轴序** —— 对齐 RetroArch udev_joypad.c 官方语义。
+ *   官方在 udev_open_joystick 里按 `for (i = 0; i < ABS_MISC; i++)`（跳过 hat）把
+ *   设备报出的绝对轴压成**稠密序号**（pad->axes_bind[i] = axes++），而
+ *   `controller_db.txt` 里 `up_ax=-7` / `l2_ax=+2` 的 N 指的正是这个 dense 序号，
+ *   **不是**裸 ABS code（两者仅在更低号轴全部存在时恰好相等）。
+ *   旧代码把 0/1 硬编码成 ABS_X/ABS_Y ⇒ 9 条 `up_ax=-7` 类 profile 全丢（8BitDo 系）。
+ *   这里照样维护 dense↔raw 双向映射，供 ev_apply 使用。
+ *   g_ax_code[slot][d] = dense d 对应的 ABS code；g_ax_dense[slot][raw] = dense 序号。
+ *   每 slot 最多 32 轴（与官方 NUM_AXES 一致）。 */
+#define CGM_AX_N 32
+static int g_ax_code[4][CGM_AX_N];      /* dense → ABS code；-1 = 无 */
+static int g_ax_n[4];                   /* 本 slot dense 轴数 */
+static unsigned char g_ax_dense[4][64]; /* raw ABS code(<64) → dense；255 = 无 */
+/* 轴校准：[slot][dense] → {center, flat}；center<0 = 未校准。
+ *   复用 R322 的中心/死区语义（静止值≠0 的根因防护），只是从"只认 X/Y"泛化到全部 dense 轴。 */
+static int g_axis_cal[4][CGM_AX_N][2];
 
 /* ★★★ R543（2026-12-15 真机实测根因）：**扫描级**变化检测，取代"按 slot 盲目退避"。
  *
@@ -227,6 +244,7 @@ static int load_db(const char *path)
         p->btn[0] = p->btn[1] = p->btn[2] = p->btn[3] = -1;
         p->btn[4] = p->btn[5] = p->btn[6] = p->btn[7] = -1;
         p->btn[8] = p->btn[9] = p->btn[10] = p->btn[11] = -1;
+        p->btn_up = p->btn_dn = p->btn_lf = p->btn_rt = -1;   /* R557 E1 */
         tok = strtok_r(line, " \r\n", &save);
         if (tok == NULL) continue;
         p->vid = hex4(tok);
@@ -241,10 +259,29 @@ static int load_db(const char *path)
             int s;
             if (eq == NULL) continue;
             *eq = 0;
-            if (!strcmp(tok, "up")) { if (!strcmp(eq + 1, "h0up")) p->hat_up = 1; }
-            else if (!strcmp(tok, "dn")) { if (!strcmp(eq + 1, "h0down")) p->hat_dn = 1; }
-            else if (!strcmp(tok, "lf")) { if (!strcmp(eq + 1, "h0left")) p->hat_lf = 1; }
-            else if (!strcmp(tok, "rt")) { if (!strcmp(eq + 1, "h0right")) p->hat_rt = 1; }
+            /* ★ R557 E1：dpad 可以是 hat（h0up）、轴（up_ax=）或**按键序号**（up=11）。
+             *   426 条里 65 条是按键序号（Bliss-Box / Xbox 360 Wireless Receiver 等），
+             *   旧解析器只认 h0up ⇒ 这些 profile 的方向键被整体丢弃。 */
+            if (!strcmp(tok, "up")) {
+                if (!strcmp(eq + 1, "h0up")) p->hat_up = 1;
+                else if (atoi(eq + 1) > 0) p->btn_up = atoi(eq + 1);
+            }
+            else if (!strcmp(tok, "dn")) {
+                if (!strcmp(eq + 1, "h0down")) p->hat_dn = 1;
+                else if (atoi(eq + 1) > 0) p->btn_dn = atoi(eq + 1);
+            }
+            else if (!strcmp(tok, "lf")) {
+                if (!strcmp(eq + 1, "h0left")) p->hat_lf = 1;
+                else if (atoi(eq + 1) > 0) p->btn_lf = atoi(eq + 1);
+            }
+            else if (!strcmp(tok, "rt")) {
+                if (!strcmp(eq + 1, "h0right")) p->hat_rt = 1;
+                else if (atoi(eq + 1) > 0) p->btn_rt = atoi(eq + 1);
+            }
+            /* ★ R557 E2：模拟扳机轴（l2_ax=+2 / r2_ax=-5）。426 条里 95 条 L2/R2 只有
+             *   模拟轴（无 l2/r2 按键序号）⇒ 旧解析器直接丢 L2/R2。dense 轴号见上注释。 */
+            else if (!strcmp(tok, "l2_ax")) p->ax_l2 = atoi(eq + 1);
+            else if (!strcmp(tok, "r2_ax")) p->ax_r2 = atoi(eq + 1);
             else if (!strcmp(tok, "up_ax")) p->ax_up = atoi(eq + 1);
             else if (!strcmp(tok, "dn_ax")) p->ax_dn = atoi(eq + 1);
             else if (!strcmp(tok, "lf_ax")) p->ax_lf = atoi(eq + 1);
@@ -301,6 +338,53 @@ static void build_btn_order(int slot, const unsigned long *keyb)
     for (i = KEY_DOWN + 1; i < BTN_MISC && k < 64; i++)
         if (has_bit(keyb, i)) g_btn_code[slot][k++] = i;
     g_btn_n[slot] = k;
+}
+
+/* ★ R557（审计 E3）：dense 轴枚举 —— 逐字对齐 RetroArch udev_joypad.c 的 axes_bind：
+ *     for (i = 0; i < ABS_MISC && axes < NUM_AXES; i++) {
+ *         if (i == ABS_HAT0X) { i = ABS_HAT3Y; continue; }   // 跳过 hat
+ *         if (test_bit(i, absbit)) { EVIOCGABS(i); if (max>min) axes_bind[i] = axes++; }
+ *     }
+ *   语义：只把设备**真实报出且量程合法**的轴（hat 除外）压成稠密序号 0..31；
+ *   `controller_db.txt` 里所有 `_ax` 字段的 N 都是这个 dense 序号。
+ *   校准（center/flat）在此一并取回 —— R322 的"静止值≠0"防护从 X/Y 泛化到全部 dense 轴。 */
+static void build_axis_order(int slot, int fd, const unsigned long *absb)
+{
+    int i, k = 0;
+    g_ax_n[slot] = 0;
+    for (i = 0; i < 4; i++) g_ax_code[slot][i] = -1;   /* 先清前 4 个（dpad 常用区） */
+    for (i = 0; i < (int)sizeof g_ax_dense[slot]; i++) g_ax_dense[slot][i] = 255u;
+    for (i = 0; i < ABS_MISC && k < CGM_AX_N; i++) {
+        struct input_absinfo ai;
+        if (i == ABS_HAT0X) { i = ABS_HAT3Y; continue; }   /* 官方同款跳过 */
+        if (!has_bit(absb, i)) continue;
+        if (ioctl(fd, EVIOCGABS(i), &ai) < 0) continue;
+        if (ai.maximum <= ai.minimum) continue;
+        g_ax_code[slot][k] = i;
+        if (i < (int)sizeof g_ax_dense[slot]) g_ax_dense[slot][i] = (unsigned char)k;
+        /* 校准：center=(min+max)/2；flat=max(内核 flat, 量程/32)——同 R322 */
+        g_axis_cal[slot][k][0] = (ai.minimum + ai.maximum) / 2;
+        {
+            int rng_flat = (ai.maximum - ai.minimum) / 32;
+            g_axis_cal[slot][k][1] = ai.flat > rng_flat ? ai.flat : rng_flat;
+        }
+        k++;
+    }
+    g_ax_n[slot] = k;
+}
+
+/* raw ABS code → dense 序号；-1 = 不是本 slot 报出的轴（或 ≥64 的轴） */
+static int axis_dense(int slot, unsigned short code)
+{
+    if (code >= sizeof g_ax_dense[slot]) return -1;
+    return (g_ax_dense[slot][code] == 255u) ? -1 : (int)g_ax_dense[slot][code];
+}
+
+/* dense 序号 → ABS code（供端到端装置反查）；-1 = 无 */
+int cgm_evdev_axis_code(int slot, int dense)
+{
+    if (slot < 0 || slot > 3 || dense < 0 || dense >= CGM_AX_N) return -1;
+    return g_ax_code[slot][dense];
 }
 
 static int is_gamepad(const unsigned long *keyb, const unsigned long *absb)
@@ -539,27 +623,13 @@ int cgm_evdev_open(int slot)
         pr = match_prof(id.vendor, id.product, name);
         g_match[slot] = pr;
         build_btn_order(slot, keyb);
+        /* ★ R557：dense 轴枚举 + 校准（取代旧"只认 ABS_X/ABS_Y"的硬编码）*/
+        build_axis_order(slot, fd, absb);
         g_fd[slot] = fd;
         g_key[slot] = 0;
         /* R527：记录真实路径（观测用） */
         { size_t L = strlen(path); if (L >= sizeof g_devpath[slot]) L = sizeof g_devpath[slot] - 1;
           memcpy(g_devpath[slot], path, L); g_devpath[slot][L] = 0; }
-        /* ★ R322：摇杆绝对轴校准——center=(min+max)/2；flat=max(内核 flat, 量程/32)，
-         *   防"静止值≠center"与"flat=0 噪声"把方向钉死（16 号 trace DOWN 恒按根因）。 */
-        {
-            int ax_i;
-            for (ax_i = 0; ax_i < 2; ax_i++) {
-                struct input_absinfo ai;
-                g_ax_cal[slot][ax_i][0] = -1;
-                g_ax_cal[slot][ax_i][1] = 0;
-                if (ioctl(fd, EVIOCGABS(ax_i == 0 ? ABS_X : ABS_Y), &ai) == 0
-                    && ai.maximum > ai.minimum) {
-                    int rng_flat = (ai.maximum - ai.minimum) / 32;
-                    g_ax_cal[slot][ax_i][0] = (ai.minimum + ai.maximum) / 2;
-                    g_ax_cal[slot][ax_i][1] = ai.flat > rng_flat ? ai.flat : rng_flat;
-                }
-            }
-        }
         RARCH_LOG("[evdev] slot%d 打开 %s  name='%s' vid:pid=%04x:%04x ver=%04x btn_n=%d first_key=0x%03x profile=%s\n",
                slot, path, name, id.vendor, id.product, (unsigned)id.version,
                g_btn_n[slot], g_btn_n[slot] > 0 ? (unsigned)g_btn_code[slot][0] : 0,
@@ -639,6 +709,10 @@ static unsigned int map_fallback(const struct input_event *ev)
         case BTN_WEST:  bit = RK_X; break;
         case BTN_TL:    bit = RK_TL1; break;
         case BTN_TR:    bit = RK_TR1; break;
+        /* ★ R557 E6：兜底补 BTN_TL2/TR2（兜底映射里 TL1/TR1 已有，TL2/TR2 缺失 ⇒
+         *   无 profile 命中时 L2/R2 永远不通）。 */
+        case BTN_TL2:   bit = RK_TL2; break;
+        case BTN_TR2:   bit = RK_TR2; break;
         case BTN_SELECT:bit = RK_SELECT; break;
         case BTN_START: bit = RK_START; break;
         default: break;
@@ -659,7 +733,17 @@ static int code_of_index(int slot, int idx)
 }
 
 /* 单事件应用：含 profile 按键/ hat / 摇杆绝对轴与兜底映射，唯一维护 g_key[slot]。
- * 独立成函数以便离线单元门禁（tools/test_evdev_state.c）直接注入事件序列。 */
+ * 独立成函数以便离线单元门禁（tools/test_evdev_state.c）直接注入事件序列。
+ * ★ R557：dpad 按键序号（E1）与模拟扳机轴（E2）在此并入；轴判定一律走 dense 序号（E3）。 */
+/* dense 轴方向求值：事件落在 axis_spec 指定的轴上时，
+ *   返回 1 = 命中（超出死区）、-1 = 该轴事件但未命中（应清位）、0 = 不是这根轴。 */
+static int ax_eval(int axis_spec, int dense, long dv, int flat)
+{
+    int want = axis_spec < 0 ? -axis_spec : axis_spec;
+    int pol = axis_spec < 0 ? -1 : 1;
+    if (axis_spec == 0 || dense != want) return 0;
+    return (dv * pol > flat) ? 1 : -1;
+}
 static void ev_apply(int slot, const struct input_event *ev)
 {
     const cgm_prof *p = g_match[slot];
@@ -682,6 +766,16 @@ static void ev_apply(int slot, const struct input_event *ev)
                 }
             }
         }
+        /* ★ R557 E1：dpad 作为按键序号（up=11 等）——走与 b/a/l/r 完全相同的
+         *   code_of_index 通道，按键松开经统一出口清位。 */
+        if (hit == 0 && ev->type == EV_KEY) {
+            int dirs[4][2] = { {p->btn_up, (int)RK_UP}, {p->btn_dn, (int)RK_DOWN},
+                               {p->btn_lf, (int)RK_LEFT}, {p->btn_rt, (int)RK_RIGHT} };
+            for (i = 0; i < 4 && hit == 0; i++) {
+                int code = code_of_index(slot, dirs[i][0]);
+                if (code >= 0 && ev->code == (unsigned short)code) hit = (unsigned int)dirs[i][1];
+            }
+        }
         if (hit == 0 && ev->type == EV_ABS) {
             if (p->hat_up || p->hat_dn || p->hat_lf || p->hat_rt) {
                 if (ev->code == ABS_HAT0Y)
@@ -690,29 +784,33 @@ static void ev_apply(int slot, const struct input_event *ev)
                 else if (ev->code == ABS_HAT0X)
                     hit = (ev->value < 0) ? RK_LEFT
                         : ((ev->value > 0) ? RK_RIGHT : (RK_LEFT | RK_RIGHT));
-            } else if (p->ax_up || p->ax_dn || p->ax_lf || p->ax_rt) {
-                /* 摇杆绝对轴：以 open 时 EVIOCGABS 的 center/flat 归一；
-                 * 命中区按 profile 极性（d*ax_dir > flat）置位，离开命中区/回中清两端。
-                 * center≠0 ⇒ 不能走"value!=0 判按压"的统一出口，这里直接维护。 */
-                int axis = (ev->code == ABS_Y) ? 1 : ((ev->code == ABS_X) ? 0 : -1);
-                if (axis >= 0 && g_ax_cal[slot][axis][0] >= 0) {
-                    int c = g_ax_cal[slot][axis][0];
-                    int f = g_ax_cal[slot][axis][1];
-                    long d = (long)ev->value - c;
+            } else {
+                /* ★ R557 E2/E3：方向轴 + 模拟扳机轴，统一走 dense 序号 + 校准。
+                 *   扳机轴（l2_ax/r2_ax）与方向轴（up_ax 等）用同一套 center/flat
+                 *   判据：按压 = (value-center) * 极性 > flat。量程 0..255 的扳机
+                 *   center=128、静止在 0 或 255 端即 (0-128)=-128 不命中 ⇒ 天然正确。 */
+                int d = axis_dense(slot, ev->code);
+                if (d >= 0 && g_axis_cal[slot][d][0] >= 0) {
+                    int c = g_axis_cal[slot][d][0];
+                    int f = g_axis_cal[slot][d][1];
+                    long dv = (long)ev->value - c;
                     unsigned int set = 0, clr = 0;
-                    if (axis == 1) {   /* Y 轴 */
-                        if (p->ax_up && d * p->ax_up > f) set |= RK_UP;
-                        else clr |= RK_UP;
-                        if (p->ax_dn && d * p->ax_dn > f) set |= RK_DOWN;
-                        else clr |= RK_DOWN;
-                    } else {           /* X 轴 */
-                        if (p->ax_lf && d * p->ax_lf > f) set |= RK_LEFT;
-                        else clr |= RK_LEFT;
-                        if (p->ax_rt && d * p->ax_rt > f) set |= RK_RIGHT;
-                        else clr |= RK_RIGHT;
+                    struct { int spec; unsigned int bit; } axes[6] = {
+                        { p->ax_up, RK_UP }, { p->ax_dn, RK_DOWN },
+                        { p->ax_lf, RK_LEFT }, { p->ax_rt, RK_RIGHT },
+                        { p->ax_l2, RK_TL2 }, { p->ax_r2, RK_TR2 },
+                    };
+                    int has_any = 0, r;
+                    for (i = 0; i < 6; i++) if (axes[i].spec) has_any = 1;
+                    if (has_any) {
+                        for (i = 0; i < 6; i++) {
+                            r = ax_eval(axes[i].spec, d, dv, f);
+                            if (r > 0) set |= axes[i].bit;
+                            else if (r < 0) clr |= axes[i].bit;
+                        }
+                        g_key[slot] = (g_key[slot] | set) & ~clr;
+                        ax_direct = 1;
                     }
-                    g_key[slot] = (g_key[slot] | set) & ~clr;
-                    ax_direct = 1;
                 }
             }
         }

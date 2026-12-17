@@ -123,9 +123,17 @@ gh_uint ReadUSBJoy(int param_1)
     if (cgm_evdev_ready(param_1)) {
         return cgm_evdev_poll(param_1);
     }
-    /* ---- ② 已让位 ⇒ 静默 ---- */
+    /* ---- ② 已让位 ⇒ jsN 节点仍在则静默（evdev 主通道接管） ----
+     * ★ R557（审计 E7）：旧版 g_js_gave_up 只置 1 永不复位 ⇒ 该槽的 jsN 路径永久
+     *   静默，即使后来 evdev 无设备（用户换了个 joystick.zip 有表的手柄）也不走 jsN。
+     *   根治：让位期间 jsN 节点消失（access 失败 = 旧设备已拔）⇒ 清让位位，之后
+     *   新设备接入可正常走 jsN 表路径（走 ③/④ 重新查表）。节点仍在 ⇒ 继续静默。 */
     if (g_js_gave_up[param_1]) {
-        return *(gh_uint *)(&joy_key_tmp + param_1 * 4);
+        if (access((&JOYSTICK_DEVNAME)[param_1], 4) == 0) {
+            return *(gh_uint *)(&joy_key_tmp + param_1 * 4);
+        }
+        g_js_gave_up[param_1] = 0;
+        *(gh_u4 *)(&joy_key_tmp + param_1 * 4) = 0;
     }
     /* ---- ③ joystick_fd 校验：原厂 .bss 值 0 == "0 号节点" 巧合防护 ---- */
     {

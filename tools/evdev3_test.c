@@ -35,6 +35,11 @@ typedef struct {
     int btn[12];
     int hat_up, hat_dn, hat_lf, hat_rt;
     int ax_up, ax_dn, ax_lf, ax_rt;
+    /* ★ R557：与产品解析器（src/upgrade/evdev_gamepad.c）逐字同构 ——
+     *   审计 E8 要求装置不再"恒注册 BTN_SOUTH + 只注册 31 键"，而是按 profile
+     *   的**按键序号语义**注册，使 profile 索引与产品四段枚举一一对应。 */
+    int btn_up, btn_dn, btn_lf, btn_rt;   /* dpad 按键序号（-1=无） */
+    int ax_l2, ax_r2;                     /* 模拟扳机轴（dense，带极性；0=无） */
 } db_row_t;
 
 static int hex4v(const char *s)
@@ -60,6 +65,13 @@ static int key_slot_t(const char *k)
     return -1;
 }
 
+/* R557：btn 索引 → EV3 PRESS 日志用的标签 */
+static const char *keyname(int idx)
+{
+    static const char *names[12] = { "b","a","y","x","l","r","l2","r2","l3","r3","sel","st" };
+    return (idx >= 0 && idx < 12) ? names[idx] : "?";
+}
+
 static int db_parse(const char *ln, db_row_t *r)
 {
     char buf[1024], *save = NULL, *tok;
@@ -69,6 +81,7 @@ static int db_parse(const char *ln, db_row_t *r)
     buf[sizeof(buf) - 1] = 0;
     memset(r, 0, sizeof *r);
     for (i = 0; i < 12; i++) r->btn[i] = -1;
+    r->btn_up = r->btn_dn = r->btn_lf = r->btn_rt = -1;
     tok = strtok_r(buf, " \r\n", &save);
     if (!tok) return -1;
     strncpy(r->vid, tok, sizeof(r->vid) - 1);
@@ -91,10 +104,25 @@ static int db_parse(const char *ln, db_row_t *r)
         int s;
         if (!eq) continue;
         *eq = 0;
-        if (!strcmp(tok, "up")) { if (!strcmp(eq + 1, "h0up")) r->hat_up = 1; }
-        else if (!strcmp(tok, "dn")) { if (!strcmp(eq + 1, "h0down")) r->hat_dn = 1; }
-        else if (!strcmp(tok, "lf")) { if (!strcmp(eq + 1, "h0left")) r->hat_lf = 1; }
-        else if (!strcmp(tok, "rt")) { if (!strcmp(eq + 1, "h0right")) r->hat_rt = 1; }
+        /* R557：与产品 load_db 同构（dpad 按键序号 / 模拟扳机轴 / dense 轴号） */
+        if (!strcmp(tok, "up")) {
+            if (!strcmp(eq + 1, "h0up")) r->hat_up = 1;
+            else if (atoi(eq + 1) > 0) r->btn_up = atoi(eq + 1);
+        }
+        else if (!strcmp(tok, "dn")) {
+            if (!strcmp(eq + 1, "h0down")) r->hat_dn = 1;
+            else if (atoi(eq + 1) > 0) r->btn_dn = atoi(eq + 1);
+        }
+        else if (!strcmp(tok, "lf")) {
+            if (!strcmp(eq + 1, "h0left")) r->hat_lf = 1;
+            else if (atoi(eq + 1) > 0) r->btn_lf = atoi(eq + 1);
+        }
+        else if (!strcmp(tok, "rt")) {
+            if (!strcmp(eq + 1, "h0right")) r->hat_rt = 1;
+            else if (atoi(eq + 1) > 0) r->btn_rt = atoi(eq + 1);
+        }
+        else if (!strcmp(tok, "l2_ax")) r->ax_l2 = atoi(eq + 1);
+        else if (!strcmp(tok, "r2_ax")) r->ax_r2 = atoi(eq + 1);
         else if (!strcmp(tok, "up_ax")) r->ax_up = atoi(eq + 1);
         else if (!strcmp(tok, "dn_ax")) r->ax_dn = atoi(eq + 1);
         else if (!strcmp(tok, "lf_ax")) r->ax_lf = atoi(eq + 1);
@@ -120,6 +148,7 @@ typedef struct {
     int has_hat, has_axis;
     unsigned short vid, pid;
     char name[160];
+    int maxidx;          /* R557：注册的按键序号上限（索引纯净） */
 } pad_t;
 
 static int make_pad(pad_t *p, const db_row_t *r, int idx, int db_idx)
@@ -135,9 +164,20 @@ static int make_pad(pad_t *p, const db_row_t *r, int idx, int db_idx)
     p->pid = (unsigned short)hex4v(r->pid);
     snprintf(p->name, sizeof p->name, "%s", r->name);
 
+    /* ★ R557（审计 E8/E9）：按键注册改为"索引纯净"——
+     *   旧版恒注册 BTN_SOUTH 且只注册到 index 31，与 profile 的按键序号语义脱节。
+     *   新版按 profile 引用到的最大序号注册连续按键 BTN_MISC..BTN_MISC+maxidx
+     *   （产品 build_btn_order 的四段枚举里它们落在第②段且升序 ⇒ dense 序号 = 序号本身），
+     *   再确保 BTN_GAMEPAD(0x13c) 在场（供产品 is_gamepad 判定；若 maxidx < 0x3c
+     *   则追加在 maxidx+1 位，不动 0..maxidx 的索引纯净）。 */
     for (i = 0; i < 12; i++) if (r->btn[i] > maxidx) maxidx = r->btn[i];
+    if (r->btn_up > maxidx) maxidx = r->btn_up;
+    if (r->btn_dn > maxidx) maxidx = r->btn_dn;
+    if (r->btn_lf > maxidx) maxidx = r->btn_lf;
+    if (r->btn_rt > maxidx) maxidx = r->btn_rt;
     if (maxidx < 0) maxidx = 0;
-    if (maxidx > 31) maxidx = 31;
+    if (maxidx > 63) maxidx = 63;
+    p->maxidx = maxidx;
 
     fd = open("/dev/uinput", O_WRONLY | O_NONBLOCK);
     if (fd < 0) fd = open("/dev/input/uinput", O_WRONLY | O_NONBLOCK);
@@ -151,7 +191,8 @@ static int make_pad(pad_t *p, const db_row_t *r, int idx, int db_idx)
     }
     for (i = 0; i <= maxidx; i++)
         ioctl(fd, UI_SET_KEYBIT, BTN_MISC + i);
-    ioctl(fd, UI_SET_KEYBIT, BTN_SOUTH);
+    if (maxidx < 0x3c)
+        ioctl(fd, UI_SET_KEYBIT, BTN_GAMEPAD);          /* is_gamepad 判定用，索引 maxidx+1 */
     if (r->hat_up || r->hat_dn || r->hat_lf || r->hat_rt) {
         struct uinput_abs_setup as;
         ioctl(fd, UI_SET_ABSBIT, ABS_HAT0X);
@@ -162,16 +203,26 @@ static int make_pad(pad_t *p, const db_row_t *r, int idx, int db_idx)
         as.code = ABS_HAT0Y; ioctl(fd, UI_ABS_SETUP, &as);
         p->has_hat = 1;
     }
-    if (r->ax_up || r->ax_dn || r->ax_lf || r->ax_rt) {
-        struct uinput_abs_setup as;
-        ioctl(fd, UI_SET_ABSBIT, ABS_X);
-        ioctl(fd, UI_SET_ABSBIT, ABS_Y);
-        memset(&as, 0, sizeof as);
-        as.absinfo.minimum = -32768; as.absinfo.maximum = 32767;
-        as.absinfo.flat = 1024; as.absinfo.fuzz = 16;
-        as.code = ABS_X; ioctl(fd, UI_ABS_SETUP, &as);
-        as.code = ABS_Y; ioctl(fd, UI_ABS_SETUP, &as);
-        p->has_axis = 1;
+    /* ★ R557（审计 E3）：dense 轴注册——产品 build_axis_order 与 RetroArch udev
+     *   一致：dense 序号 = 报出的（非 hat）绝对轴按 ABS code 升序的位次。
+     *   因此注册 ABS_0..ABS_maxd 连续轴，使 profile 的 up_ax/l2_ax 的 dense N
+     *   与 raw ABS code 恰好相等（与真实手柄报满低号轴的情形同构）。 */
+    {
+        int maxd = 0, ai;
+        int axv[6] = { r->ax_up, r->ax_dn, r->ax_lf, r->ax_rt, r->ax_l2, r->ax_r2 };
+        for (i = 0; i < 6; i++) {
+            int v = axv[i] < 0 ? -axv[i] : axv[i];
+            if (v > maxd) maxd = v;
+        }
+        for (ai = 0; ai <= maxd; ai++) {
+            struct uinput_abs_setup as;
+            ioctl(fd, UI_SET_ABSBIT, ai);
+            memset(&as, 0, sizeof as);
+            as.absinfo.minimum = -32768; as.absinfo.maximum = 32767;
+            as.absinfo.flat = 1024; as.absinfo.fuzz = 16;
+            as.code = ai; ioctl(fd, UI_ABS_SETUP, &as);
+        }
+        p->has_axis = (maxd > 0);
     }
 
     memset(&usetup, 0, sizeof usetup);
@@ -230,8 +281,8 @@ static int make_pad(pad_t *p, const db_row_t *r, int idx, int db_idx)
         ioctl(fd, UI_DEV_DESTROY); close(fd); return -1;
     }
     p->fd = fd;
-    printf("EV3 CREATE pad%d db_idx=%d profile='%s' vid:pid=%04x:%04x event=%s sysname=%s\n",
-           idx, db_idx, p->name, p->vid, p->pid, p->devnode, want_sys);
+    printf("EV3 CREATE pad%d db_idx=%d profile='%s' vid:pid=%04x:%04x event=%s sysname=%s maxidx=%d\n",
+           idx, db_idx, p->name, p->vid, p->pid, p->devnode, want_sys, p->maxidx);
     fflush(stdout);
     return 0;
 }
@@ -328,20 +379,75 @@ int main(int argc, char **argv)
 
     printf("EV3 READY 3 pads created; injecting events\n");
     fflush(stdout);
-    /* 常驻：周期性注入 → 保证 rkgame 主循环持续读到事件（TRACE/CGM_EV_DRAINED 可见） */
+
+    /* ★ R557（审计 P0-4）：位域级注入 —— 按 profile 的映射逐键注入，并打印
+     *   `EV3 PRESS pad<i> name=<标签> code=0x.. kind=key|axis expect=0x<RK位>`
+     *   供 evdev3_assert.py 与产品 IOEV tag=K/k（ReadJoystickProc 探针）逐键对账。
+     *   这取代旧版"恒按 BTN_SOUTH/BTN_EAST + hat/ABS_Y 周期抖动"——旧注入与
+     *   profile 映射无关，映射全错也能让 A/B 动（假绿）。
+     *   keep-alive 改用 index maxidx+2 的**未映射**键（profile 不引用 ⇒ 无 RK 位），
+     *   只为证明事件队列在流动（DRAINED），不污染位域断言。 */
     {
-        int tick = 0;
-        for (;;) {
+        int round;
+        for (round = 0;; round++) {
             for (i = 0; i < 3; i++) {
-                if (pads[i].fd < 0) continue;
-                emit_key(&pads[i], BTN_SOUTH, (tick & 1) ? 0 : 1);
-                emit_key(&pads[i], BTN_EAST, (tick & 2) ? 0 : 1);
-                if (pads[i].has_hat) emit_abs(&pads[i], ABS_HAT0X, (tick & 1) ? 1 : -1);
-                if (pads[i].has_axis) emit_abs(&pads[i], ABS_Y, (tick & 1) ? -20000 : 20000);
-                emit_syn(&pads[i]);
+                db_row_t *r = &cand[pick[i]];
+                pad_t *p = &pads[i];
+                /* 结构体里的 profile 没存——直接用 cand[pick[i]] */
+                struct probe { int kind; unsigned short code; int val; unsigned int expect; const char *name; };
+                struct probe pb[16];
+                int np = 0, pi;
+                /* 按键类：b/a/l/r/l2/r2/sel/st（产品 btn[] 索引 → RK 位） */
+                static const int keymap[12][2] = {
+                    {0, 0x2000}, {1, 0x4000}, {2, 0x1000}, {3, 0x8000},
+                    {4, 0x0400}, {5, 0x0800}, {6, 0x0100}, {7, 0x0200},
+                    {-1, 0}, {9, 0}, {10, 0x0001}, {11, 0x0008},
+                };
+                for (pi = 0; pi < 12; pi++) {
+                    int ki = keymap[pi][0];
+                    if (ki < 0 || r->btn[ki] < 0 || np >= 16) continue;
+                    pb[np].kind = 0; pb[np].code = (unsigned short)(BTN_MISC + r->btn[ki]);
+                    pb[np].val = 1; pb[np].expect = (unsigned)keymap[pi][1];
+                    pb[np].name = keyname(ki);
+                    np++;
+                }
+                /* dpad：按键序号 / hat / dense 轴 → RK_UP/DOWN/LEFT/RIGHT */
+                if (r->btn_up >= 0) { pb[np].kind = 0; pb[np].code = (unsigned short)(BTN_MISC + r->btn_up); pb[np].val = 1; pb[np].expect = 0x10; pb[np].name = "up"; np++; }
+                if (r->btn_dn >= 0) { pb[np].kind = 0; pb[np].code = (unsigned short)(BTN_MISC + r->btn_dn); pb[np].val = 1; pb[np].expect = 0x40; pb[np].name = "dn"; np++; }
+                if (r->btn_lf >= 0) { pb[np].kind = 0; pb[np].code = (unsigned short)(BTN_MISC + r->btn_lf); pb[np].val = 1; pb[np].expect = 0x80; pb[np].name = "lf"; np++; }
+                if (r->btn_rt >= 0) { pb[np].kind = 0; pb[np].code = (unsigned short)(BTN_MISC + r->btn_rt); pb[np].val = 1; pb[np].expect = 0x20; pb[np].name = "rt"; np++; }
+                if (r->hat_up) { pb[np].kind = 1; pb[np].code = ABS_HAT0Y; pb[np].val = -1; pb[np].expect = 0x10; pb[np].name = "hat-up"; np++; }
+                if (r->ax_up) { pb[np].kind = 1; pb[np].code = (unsigned short)(r->ax_up < 0 ? -r->ax_up : r->ax_up); pb[np].val = r->ax_up < 0 ? -20000 : 20000; pb[np].expect = 0x10; pb[np].name = "ax-up"; np++; }
+                if (r->ax_dn) { pb[np].kind = 1; pb[np].code = (unsigned short)(r->ax_dn < 0 ? -r->ax_dn : r->ax_dn); pb[np].val = r->ax_dn < 0 ? -20000 : 20000; pb[np].expect = 0x40; pb[np].name = "ax-dn"; np++; }
+                if (r->ax_lf) { pb[np].kind = 1; pb[np].code = (unsigned short)(r->ax_lf < 0 ? -r->ax_lf : r->ax_lf); pb[np].val = r->ax_lf < 0 ? -20000 : 20000; pb[np].expect = 0x80; pb[np].name = "ax-lf"; np++; }
+                if (r->ax_rt) { pb[np].kind = 1; pb[np].code = (unsigned short)(r->ax_rt < 0 ? -r->ax_rt : r->ax_rt); pb[np].val = r->ax_rt < 0 ? -20000 : 20000; pb[np].expect = 0x20; pb[np].name = "ax-rt"; np++; }
+                if (r->ax_l2) { pb[np].kind = 1; pb[np].code = (unsigned short)(r->ax_l2 < 0 ? -r->ax_l2 : r->ax_l2); pb[np].val = r->ax_l2 < 0 ? -20000 : 20000; pb[np].expect = 0x100; pb[np].name = "ax-l2"; np++; }
+                if (r->ax_r2) { pb[np].kind = 1; pb[np].code = (unsigned short)(r->ax_r2 < 0 ? -r->ax_r2 : r->ax_r2); pb[np].val = r->ax_r2 < 0 ? -20000 : 20000; pb[np].expect = 0x200; pb[np].name = "ax-r2"; np++; }
+                if (np > 6) np = 6;   /* 每轮每台最多 6 个探针，控制日志与时间 */
+                for (pi = 0; pi < np; pi++) {
+                    if (p->fd < 0) break;
+                    if (pb[pi].kind == 0) emit_key(p, pb[pi].code, pb[pi].val);
+                    else emit_abs(p, pb[pi].code, pb[pi].val);
+                    emit_syn(p);
+                    printf("EV3 PRESS pad%d name=%s code=0x%03x kind=%s expect=0x%04x\n",
+                           i, pb[pi].name, (unsigned)pb[pi].code,
+                           pb[pi].kind == 0 ? "key" : "axis", pb[pi].expect);
+                    fflush(stdout);
+                    usleep(300000);   /* 保持 300ms > 产品 15ms 轮询周期 */
+                    if (pb[pi].kind == 0) emit_key(p, pb[pi].code, 0);
+                    else emit_abs(p, pb[pi].code, 0);
+                    emit_syn(p);
+                    usleep(150000);
+                }
+                /* keep-alive：未映射键（无 RK 位）保活事件队列 */
+                if (p->fd >= 0) {
+                    emit_key(p, (unsigned short)(BTN_MISC + p->maxidx + 2), 1);
+                    emit_syn(p);
+                    emit_key(p, (unsigned short)(BTN_MISC + p->maxidx + 2), 0);
+                    emit_syn(p);
+                }
             }
-            tick++;
-            sleep(1);
+            sleep(5);
         }
     }
     return 0;

@@ -56,21 +56,22 @@ static get_mem_data_t g_gd;
 static get_mem_size_t g_gs;
 static time_t      g_last_poll;
 static char        g_base[512];   /* 当前存档 base（不含扩展名）*/
-static int         g_pending_load;  /* SRAM 延迟建立：load 请求时 size==0 ⇒ 待 poll 每帧补读，直到 size>0 */
+/* ★ R557（审计 A2）：SRAM 延迟建立状态机。旧版 g_pending_load **从未被置 1**
+ *   （cgm_sram_load_base 不写它）⇒ R256"每帧补读"路径是死桩。
+ *   现在它由 cgm_sram_load() 在「ptr 已映射但 core 自报 size==0」时真实置位，
+ *   cgm_sram_poll() 每次 refresh 查 size，size>0 后补读一次（幂等）。
+ *   这覆盖 MD core 全零检测期：LoadDefaultState 当场已用 .srm 文件长度兜底读回
+ *   （R331，真机 35 轮验证），size>0 后再按真实 size 重读一遍 —— 双保险。 */
+static int         g_pending_load;
 
-/* 256 字节采样的廉价指纹：避免每 5s 全量哈希 128KiB 的成本，同时能发现真实改动 */
+/* 全量 FNV-1a 指纹（R557 审计 A6：旧版只采样 256 点，n>256 时步长=n/256，
+ *  两采样点之间单字节改动有概率漏检 ⇒ 改全量。128KiB×每 5s 的成本可忽略）。 */
 static unsigned long cgm_sum(const unsigned char *p, size_t n)
 {
     unsigned long s = 2166136261UL;
     size_t i;
     if (p == NULL || n == 0) return 0;
-    if (n <= 256) {
-        for (i = 0; i < n; i++) s = (s ^ p[i]) * 16777619UL;
-    } else {
-        size_t step = n / 256;
-        for (i = 0; i < n; i += step) s = (s ^ p[i]) * 16777619UL;
-        s = (s ^ p[n - 1]) * 16777619UL;
-    }
+    for (i = 0; i < n; i++) s = (s ^ p[i]) * 16777619UL;
     return s;
 }
 
@@ -193,6 +194,9 @@ int cgm_sram_load(const char *base)
         fclose(f);
         if (n == use) {
             got++;
+            /* ★ R557 A2：先判 core 自报 size（下面立即会被 use 覆盖）。
+             *   core 报 0（MD 全零检测期）⇒ 登记延迟补读，poll 线 size>0 后重读。 */
+            if (g_chan[c].size == 0) g_pending_load = 1;
             g_chan[c].size = use;   /* 记录实际视图大小，供后续 flush 使用 */
             g_chan[c].last_sum = cgm_sum(g_chan[c].ptr, use);  /* 读回后记指纹，避免 poll 立即回写 */
             g_chan[c].has_sum = 1;
@@ -249,10 +253,12 @@ int cgm_sram_poll(const char *base)
     int c, dirty = 0;
     time_t now;
     if (base == NULL) return 0;
-    /* ★ R256：SRAM 延迟建立——只要还有 pending load 就每帧 refresh 查 size，size>0 立即补读 .srm。
+    /* ★ R256/R557：SRAM 延迟建立——只要还有 pending load 就每帧 refresh 查 size，size>0 立即补读 .srm。
      *   · cgm_refresh 只是 4 次缓存函数指针间接调用（非 dlsym），每帧成本可忽略；
      *   · 不设壁钟超时：qemu 下 guest 时间远慢于 wall clock，3s 壁钟窗口会在 SRAM 建立前就过期
-     *     （正是 R256 首次验证 .srm 读回 O_RDONLY 一直没出现的原因）。 */
+     *     （正是 R256 首次验证 .srm 读回 O_RDONLY 一直没出现的原因）。
+     *   · pending 由 cgm_sram_load() 在「core 自报 size==0 但 .srm 已读回」时置位（R557 A2
+     *     把这个曾经的死桩接上）；cgm_sram_unbind() 清零。 */
     if (g_pending_load) {
         cgm_refresh();
         if (g_chan[0].size > 0 || g_chan[1].size > 0) {

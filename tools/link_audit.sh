@@ -313,4 +313,14 @@ $PY "$(winpath "$ROOT/tools/link_audit.py")" \
     "$(winpath "$REP")"
 rc=$?
 echo "报告: $REP"
+# ★ R557（审计 P0-1）：构建收据——把 CGM_UPGRADE 取值与（后续 link_full 的）产物 sha
+#   落盘，与诊断横幅 upg= 同源，杜绝"目录叫 sram、产物是 evdev"的名实不符。
+{
+    echo "CGM_UPGRADE=${CGM_UPGRADE:-none}"
+    echo "git_sha=$(git -C "$ROOT" rev-parse --short HEAD 2>/dev/null || echo unknown)"
+    echo "built=$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+    [ -f "$ROOT/build/rkgame.rebuilt.elf" ] \
+        && echo "rkgame_rebuilt_sha256=$(sha256sum "$ROOT/build/rkgame.rebuilt.elf" | cut -d' ' -f1)"
+} > "$ROOT/report/build_upgrade.txt"
+echo "收据: $ROOT/report/build_upgrade.txt"
 exit $rc

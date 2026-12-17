@@ -4,12 +4,13 @@
  * ============================================================ */
 
 /* ---- 重建注入：Ghidra 函数文件本身无 include ---- */
+/* ★ R557（审计 E10）：本 TU 在 CGM_UP_ANY=1 时由 tools/cgm_exclude_list.sh 整体排除
+ *   （ReadUSBJoy 由 src/upgrade/readusbjoy_evdev.c 整体替换）。历史上在此插入的
+ *   #ifdef CGM_ENABLE_EVDEV 钩子因此**永不参与编译**——属死桩，已删除，保持
+ *   本文件与 Ghidra 反编译输出一致（1:1 纯净）。 */
 #include "ghidra_compat.h"
 #include "globals.h"
 #include "proto.h"
-#ifdef CGM_ENABLE_EVDEV
-#include "cgm_upgrade.h"
-#endif
 
 gh_uint ReadUSBJoy(int param_1)
 
@@ -32,19 +33,6 @@ gh_uint ReadUSBJoy(int param_1)
 
   iVar1 = access((&JOYSTICK_DEVNAME)[param_1],4);
   if (iVar1 < 0) {
-#ifdef CGM_ENABLE_EVDEV
-    /* ★★★ R322 非破坏式集成（总根因修复）：
-     *   旧钩子放在原厂路径**之前**短路：`if (cgm_evdev_ready) return cgm_evdev_poll;`
-     *   ——只要 /dev/input 有被收留的 event* 设备，下方**原厂 jsN 全路径**（joydev
-     *   内核归一轴值 + 成对按下/释放 + access() 热插拔 + joystick.zip 表）就被整体
-     *   跳过，换成当时语义残缺的用户态 evdev（释放/回中事件被丢弃 ⇒ 方向键永久
-     *   卡死 ⇒ 菜单"等释放"冻结）。真机 16 轮 tag=K 358/358 恒 0x40 实锤。
-     *   新序：**原厂 jsN 路径永远优先**；evdev 仅在"原厂设备不存在"（access<0）
-     *   时作为补充通道——升级层只能增加覆盖，不得替换已验证行为。 */
-    if (cgm_evdev_ready(param_1)) {
-      return cgm_evdev_poll(param_1);
-    }
-#endif
     if (*(int *)(&joystick_fd + param_1 * 4) < 0) {
       return *(gh_uint *)(&joy_key_tmp + param_1 * 4);
     }

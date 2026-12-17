@@ -9,7 +9,12 @@
 #   3. 产品侧：每个 eventN 恰有一条 `[evdev] slotN 打开 <eventN>  name='<name>'
 #      vid:pid=<vid:pid> ... profile=<profile>`，name/vid:pid/profile 与装置宣告**逐字相等**
 #      ⇒ 3 台不同手柄被复刻 rkgame 的 evdev 主通道自动识别（不是兜底映射）
+#   3b.（--require-bits，R557）**位域级断言**：装置按 profile 逐键注入（EV3 PRESS ...
+#      expect=0x<RK位>），产品 ReadJoystickProc 的 IOEV tag=K/k（joy_key[0..3]）
+#      必须在注入后出现对应位 ⇒ profile→RK 位映射正确，而不仅是"profile 名匹配"。
+#      slot0→tag=K a; slot1→tag=K b; slot2→tag=k a; slot3→tag=k b。
 #   4. 3 个 slot 号互不相同；event 节点互不相同
+#   4b. btn_n ≥ 装置注册键数（EV3 CREATE maxidx+1）⇒ 四段枚举序号对齐
 #   5. 崩溃标记（double free / corruption / 真崩溃 / Segmentation / Assertion / abort）计数 = 0
 #   6. 可选 --require-alive：EV3W ALIVE_BEGIN..END 之间必须有一行 rkgame 进程（ps 输出）
 #      且日志以 qemu timeout signal 15 结束（= 超时被杀，非崩溃退出）
@@ -22,10 +27,11 @@ import sys
 
 def main():
     if len(sys.argv) < 2:
-        print("usage: evdev3_assert.py <boot.log> [--require-alive]")
+        print("usage: evdev3_assert.py <boot.log> [--require-alive] [--require-bits]")
         return 2
     path = sys.argv[1]
     require_alive = "--require-alive" in sys.argv[2:]
+    require_bits = "--require-bits" in sys.argv[2:]
     raw = open(path, "rb").read().decode("utf-8", "replace")
     lines = [ln.rstrip("\r") for ln in raw.split("\n")]
 
@@ -51,10 +57,11 @@ def main():
         m = re.search(r"EV3 PICK pad(\d) idx=(\d+) profile='([^']*)' vid:pid=([0-9a-fA-F]{4}):([0-9a-fA-F]{4})", ln)
         if m:
             picks.append((int(m.group(1)), int(m.group(2)), m.group(3), m.group(4).lower(), m.group(5).lower()))
-        m = re.search(r"EV3 CREATE pad(\d) db_idx=(\d+) profile='([^']*)' vid:pid=([0-9a-fA-F]{4}):([0-9a-fA-F]{4}) event=(/dev/input/event\d+) sysname=(\S+)", ln)
+        m = re.search(r"EV3 CREATE pad(\d) db_idx=(\d+) profile='([^']*)' vid:pid=([0-9a-fA-F]{4}):([0-9a-fA-F]{4}) event=(/dev/input/event\d+) sysname=(\S+)(?: maxidx=(\d+))?", ln)
         if m:
             creates[int(m.group(1))] = dict(profile=m.group(3), vid=m.group(4).lower(), pid=m.group(5).lower(),
-                                            event=m.group(6), sysname=m.group(7))
+                                            event=m.group(6), sysname=m.group(7),
+                                            maxidx=int(m.group(8)) if m.group(8) is not None else None)
     picks.sort()
     chk(len(picks) == 3 and [p[0] for p in picks] == [0, 1, 2], "device: 3 EV3 PICK (pad0..2)",
         "picks=%d" % len(picks))
@@ -67,6 +74,29 @@ def main():
     chk(len(set(c["event"] for c in creates.values())) == 3 and len(creates) == 3,
         "device: 3 distinct event nodes",
         ",".join(sorted(c["event"] for c in creates.values())))
+
+    # ---- 3b. bit-field level assertion (R557: requires diag artifact trace) ----
+    # IOEV tag=K/k lines: a=joy_key[slot0|2], b=joy_key[slot1|3]
+    klines = []          # (line_index, slot, value)
+    for i, ln in enumerate(lines):
+        m = re.search(r"IOEV tag=([Kk]) a=0x([0-9a-fA-F]+) b=0x([0-9a-fA-F]+)", ln)
+        if m:
+            a = int(m.group(2), 16)
+            b = int(m.group(3), 16)
+            if m.group(1) == "K":
+                klines.append((i, 0, a))
+                klines.append((i, 1, b))
+            else:
+                klines.append((i, 2, a))
+                klines.append((i, 3, b))
+    presses = []         # (line_index, pad, name, expect)
+    for i, ln in enumerate(lines):
+        m = re.search(r"EV3 PRESS pad(\d+) name=(\S+) code=0x[0-9a-f]+ kind=(\S+) expect=0x([0-9a-f]+)", ln)
+        if m:
+            presses.append((i, int(m.group(1)), m.group(2), int(m.group(4), 16)))
+    if require_bits:
+        chk(len(klines) > 0, "diag trace: IOEV tag=K/k lines present", "count=%d" % (len(klines) // 2))
+        chk(len(presses) > 0, "device: EV3 PRESS probe lines present", "count=%d" % len(presses))
 
     # ---- 3. product side slot open lines
     slot_re = re.compile(
@@ -98,10 +128,46 @@ def main():
             "%s %s:%s profile='%s' -> slot%s" % (c["event"], c["vid"], c["pid"], c["profile"],
                                                  hit[0]["slot"] if hit else "NONE"))
     chk(ok_match == 3, "all 3 random pads recognized (profile matched, not fallback)")
+
+    # map pad -> slot via product open lines (event of CREATE -> slot of open)
+    pad_slot = {}
+    for pi, c in creates.items():
+        for o in opens:
+            if o["event"] == c["event"]:
+                pad_slot[pi] = o["slot"]
+    if require_bits and klines and presses:
+        ok_bits = 0
+        bad = []
+        for li, pad, name, expect in presses:
+            slot = pad_slot.get(pad)
+            if slot is None:
+                bad.append("pad%d(%s):no-slot" % (pad, name))
+                continue
+            hit = any(kli > li and kslot == slot and (kval & expect) == expect
+                      for kli, kslot, kval in klines)
+            if hit:
+                ok_bits += 1
+            else:
+                bad.append("pad%d slot%d %s expect=0x%04x" % (pad, slot, name, expect))
+        chk(not bad, "bit-field: every injected key appears in joy_key (IOEV K/k)",
+            "ok=%d bad=%d" % (ok_bits, len(bad)))
+        if bad:
+            for b in bad[:12]:
+                print("        MISS " + b)
     if opens:
         chk(len(set(o["slot"] for o in opens)) == len(opens), "slot numbers all distinct",
             str(sorted(o["slot"] for o in opens)))
         chk(all(o["btn_n"] > 0 for o in opens), "every opened slot has btn_n > 0")
+        # R557 4b：产品四段枚举出的键数必须 >= 装置按 profile 注册的键数（maxidx+1）
+        for pi, c in creates.items():
+            sl = pad_slot.get(pi)
+            if sl is None:
+                continue
+            o = [x for x in opens if x["slot"] == sl]
+            if o and c.get("maxidx") is not None:
+                chk(o[0]["btn_n"] >= c["maxidx"] + 1,
+                    "pad%d slot%d btn_n >= maxidx+1 (four-segment order aligned)" % (pi, sl),
+                    "btn_n=%d maxidx=%d" % (o[0]["btn_n"], c["maxidx"]))
 
     # ---- 4. crash markers
     crash_pats = [r"double free", r"corruption", r"真崩溃", r"Segmentation fault",

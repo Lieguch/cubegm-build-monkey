@@ -217,6 +217,12 @@ static void cgm_install_signals(void);
 #ifndef CGM_BUILD_SHA
 #define CGM_BUILD_SHA unknown
 #endif
+/* ★ R557（审计 P0-1）：把构建开关 CGM_UPGRADE 的取值写进横幅 ——
+ *   曾出现"投放目录叫 latest_sram、里面却是 CGM_UPGRADE=evdev 的产物"且无从判定。
+ *   由 tools/build_diag.sh 注入；交付横幅里 upg= 与 sha= 并列，杜绝再次名实不符。 */
+#ifndef CGM_BUILD_UPG
+#define CGM_BUILD_UPG unknown
+#endif
 #define CGM_STR2(x) #x
 #define CGM_STR(x) CGM_STR2(x)
 
@@ -353,8 +359,8 @@ static void cgm_write_banner(const char *how)
     /* ★ R550d：build 横幅加 git SHA —— __DATE__/__TIME__ 只反映本编译单元的编译时刻，
      *   曾出现 43/45 两轮横幅完全相同、无法判定真机跑的究竟是哪一版（仪器缺陷）。 */
     n += vfmt(buf + n, (int)sizeof(buf) - n,
-              "### build=%s %s  sha=%s  ring=%u frames  snap=%ums",
-              __DATE__, __TIME__, CGM_STR(CGM_BUILD_SHA),
+              "### build=%s %s  sha=%s  upg=%s  ring=%u frames  snap=%ums",
+              __DATE__, __TIME__, CGM_STR(CGM_BUILD_SHA), CGM_STR(CGM_BUILD_UPG),
               (unsigned)CGM_RING_FRAMES, (unsigned)CGM_SNAP_MS);
     buf[n++] = '\n';
     n += vfmt(buf + n, (int)sizeof(buf) - n,

@@ -102,6 +102,11 @@ const char *cgm_evdev_devnode(int slot);
  *   `build_btn_order()` 的四段顺序是否与 libretro 官方一致。 */
 int cgm_evdev_btn_count(int slot);
 
+/* ★ R557：该 slot 的 dense 轴序 → ABS code（对齐 RetroArch udev_joypad 的 axes_bind 语义）。
+ *   纯观测接口：端到端装置按 profile 的 up_ax/l2_ax 反查产品枚举出的真实轴号，
+ *   断言 dense↔raw 映射与官方一致（审计 E3 的反向自证）。 */
+int cgm_evdev_axis_code(int slot, int dense);
+
 #ifdef __cplusplus
 }
 #endif

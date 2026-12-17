@@ -23,6 +23,7 @@ on:
       # ★ R259：link_full.sh 也必须在触发路径里 —— 诊断版链接由它完成
       #   （wrap 透传修复就在该文件；漏了它 = 改了不重编 = 假绿）。
       - 'tools/link_full.sh'
+      - 'tools/upgrade_xref_gate.py'
       - 'tools/fetch_bootlin63.sh'
       - '.github/workflows/diag-build.yml'
 
@@ -93,6 +94,11 @@ jobs:
               raise SystemExit(1)
           print('诊断仪 6 关键符号 + evdev/sram 观测点全部在场')
           PY
+
+      - name: 升级层 xref 门禁（诊断版，双向自证：期望模式必须绿）
+        run: |
+          UPGR="${{ github.event.inputs.upgrade || 'both' }}"
+          python3 tools/upgrade_xref_gate.py build/rkgame.diag --expect-upg="$UPGR"
 
       - name: 上传诊断版产物
         if: always()
@@ -169,6 +175,12 @@ jobs:
               raise SystemExit(1)
           print('SRAM+evdev 符号在场 ＆ 无诊断仪污染 —— 升级版交付终检 PASS')
           PY
+
+      - name: 升级层 xref 门禁（交付版，expect both）
+        # ★ R557：防"符号在场但零调用者"（R556 审计 A1：latest_sram 曾是 evdev 构建、
+        #   cgm_sram_* 全部死代码）。本门禁在 evdev 产物上必红、both 产物上必绿。
+        run: |
+          python3 tools/upgrade_xref_gate.py build/rkgame.rebuilt.elf --expect-upg=both
 
       - name: 上传升级版交付产物
         if: always()
