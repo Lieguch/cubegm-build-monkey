@@ -360,21 +360,56 @@ static const cgm_prof *match_prof(unsigned short vid, unsigned short pid, const 
  *   新判据：用节点名集合做廉价指纹——只做 readdir 取名（无 open/ioctl），
  *   节点增删必改变集合。代价远小于全量枚举（无逐设备 ioctl），且不受秒级精度限制。
  *   返回：1 = 有变化（或首次）⇒ 应立即重扫；0 = 无变化。 */
-static unsigned long long input_dir_fp(int *out_count)
+/* ★ R551：把 /dev/input 里的 eventN 名字收集起来并按**数字升序**排序。
+ *   为什么要排序：
+ *     · readdir 顺序 = devtmpfs 哈希序（46 号实测 event3,event2,event1,event0），
+ *       不稳定也不等于内核注册序；原厂 jsN 是内核按注册序分配 minor（js0=第一个注册）。
+ *     · 若按 readdir 序分配 slot，slot0 可能不是"第一个注册的设备" ⇒ 菜单只读 P1(slot0)
+ *       时出现"1拖1 有反应、1拖2 没反应"（46 号 slot0 0 事件 / slot1,2 有事件）。
+ *     · 指纹也必须顺序无关（排序后再算），否则 readdir 顺序抖动会被误判为"设备变化"
+ *       ⇒ 触发重扫 ⇒ 槽位重排（"按几下就没反应"的来源之一）。
+ *   返回：节点数（<0 = 打不开目录），names 写入 out（每项 16 字节，最多 maxn 项）。 */
+static int input_list_events(char names[][16], int maxn)
 {
     DIR *d = opendir("/dev/input");
     struct dirent *e;
-    unsigned long long fp = 1469598103934665603ULL; /* FNV-1a 64 初值 */
-    int n = 0;
-    if (d == NULL) { if (out_count) *out_count = -1; return 0; }
-    while ((e = readdir(d)) != NULL) {
+    int n = 0, i, j;
+    if (d == NULL) return -1;
+    while ((e = readdir(d)) != NULL && n < maxn) {
         const char *s = e->d_name;
-        if (s[0] != 'e' || strncmp(s, "event", 5) != 0) continue;
+        if (strncmp(s, "event", 5) != 0) continue;
+        if (s[5] < '0' || s[5] > '9') continue;
+        snprintf(names[n], 16, "%s", s);
         n++;
+    }
+    closedir(d);
+    /* 插入排序：按 event 后的数字升序（原厂 jsN 注册序的近似：minor 递增分配） */
+    for (i = 1; i < n; i++) {
+        char tmp[16];
+        int key = atoi(names[i] + 5);
+        snprintf(tmp, sizeof tmp, "%s", names[i]);
+        j = i - 1;
+        while (j >= 0 && atoi(names[j] + 5) > key) {
+            snprintf(names[j + 1], 16, "%s", names[j]);
+            j--;
+        }
+        snprintf(names[j + 1], 16, "%s", tmp);
+    }
+    return n;
+}
+
+static unsigned long long input_dir_fp(int *out_count)
+{
+    char names[16][16];
+    unsigned long long fp = 1469598103934665603ULL; /* FNV-1a 64 初值 */
+    int n = input_list_events(names, 16);
+    int i;
+    if (n < 0) { if (out_count) *out_count = -1; return 0; }
+    for (i = 0; i < n; i++) {
+        const char *s = names[i];
         while (*s) { fp ^= (unsigned char)*s++; fp *= 1099511628211ULL; }
         fp ^= 0xffULL; fp *= 1099511628211ULL;
     }
-    closedir(d);
     if (out_count) *out_count = n;
     return fp;
 }
@@ -398,8 +433,6 @@ static void input_dir_capture(int slot)
 
 int cgm_evdev_open(int slot)
 {
-    DIR *d;
-    struct dirent *e;
     if (slot < 0 || slot > 3) return -1;
     if (g_fd[slot] >= 0) return g_fd[slot];
     /* ★ R324：失败退避——「上次枚举未找到手柄」后 1s 内不再重枚举。
@@ -432,22 +465,26 @@ int cgm_evdev_open(int slot)
     load_db(getenv("CGM_CTRL_DB") ? getenv("CGM_CTRL_DB") : CGM_DB_PATH);
     g_scan_gen++;
     CGM_EV_TRACE(CGM_EV_SCAN, (unsigned)(slot | (g_scan_gen << 8)));
-    d = opendir("/dev/input");
-    if (d == NULL) {
+    /* 采样节点集合指纹：本次扫描后的基线（扫描期间的增删下次调用即被检测） */
+    input_dir_capture(slot);
+    /* ★ R551：按 eventN 数字升序枚举（对齐原厂 jsN 注册序），不再依赖 readdir 哈希序 */
+    {
+    char evnames[16][16];
+    int nev = input_list_events(evnames, 16);
+    int evi;
+    if (nev < 0) {
         RARCH_LOG("[evdev] /dev/input 打不开（errno=%d）\n", errno);
         return -1;
     }
-    /* 采样节点集合指纹：本次扫描后的基线（扫描期间的增删下次调用即被检测） */
-    input_dir_capture(slot);
-    while ((e = readdir(d)) != NULL) {
+    for (evi = 0; evi < nev; evi++) {
+        const char *evname = evnames[evi];
         char path[128], name[256];
         unsigned long keyb[BITS_TO_LONGS(KEY_MAX + 1)];
         unsigned long absb[BITS_TO_LONGS(ABS_MAX + 1)];
         struct input_id id;
         int fd, got = 0;
         const cgm_prof *pr;
-        if (strncmp(e->d_name, "event", 5) != 0) continue;
-        snprintf(path, sizeof path, "/dev/input/%s", e->d_name);
+        snprintf(path, sizeof path, "/dev/input/%s", evname);
         fd = open(path, O_RDONLY | O_NONBLOCK);
         if (fd < 0) continue;
         memset(keyb, 0, sizeof keyb);
@@ -493,7 +530,7 @@ int cgm_evdev_open(int slot)
                 }
             }
             if (owner != slot) {
-                CGM_EV_TRACE(CGM_EV_OWNED, (unsigned)((owner << 8) | (unsigned)atoi(e->d_name + 5)));
+                CGM_EV_TRACE(CGM_EV_OWNED, (unsigned)((owner << 8) | (unsigned)atoi(evname + 5)));
                 close(fd);
                 continue;    /* 这台设备归别人，继续枚举下一条 event* */
             }
@@ -527,13 +564,12 @@ int cgm_evdev_open(int slot)
                slot, path, name, id.vendor, id.product, (unsigned)id.version,
                g_btn_n[slot], g_btn_n[slot] > 0 ? (unsigned)g_btn_code[slot][0] : 0,
                pr ? pr->name : "(兜底映射)");
-        CGM_EV_TRACE(CGM_EV_OPENED, (unsigned)((slot << 16) | (unsigned)(atoi(e->d_name + 5) << 8)
+        CGM_EV_TRACE(CGM_EV_OPENED, (unsigned)((slot << 16) | (unsigned)(atoi(evname + 5) << 8)
                                                | (unsigned)g_btn_n[slot]));
         CGM_EV_TRACE(CGM_EV_VER, (unsigned)id.version);
-        closedir(d);
         return fd;
     }
-    closedir(d);
+    }
     CGM_EV_TRACE(CGM_EV_NOFREE, slot);
     return -1;   /* ★ R272：不再设退避时间戳（随去重一并撤回）—— R324 恢复失败退避 */
 }
