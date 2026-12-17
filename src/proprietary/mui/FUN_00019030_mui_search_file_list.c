@@ -35,6 +35,14 @@ int mui_search_file_list(int param_1,int param_2)
   gh_u4 local_8c [26];
   
   pbVar10 = DAT_003af2ac;
+  /* ★★★ R557b：与 mui_do_file_list 同厂商缺陷的 NULL 守护（同一崩溃族）。
+   *   本函数由 mui_search 在 DAT_003af2ac（root.dat 内容）为 NULL 时仍被调用
+   *   （下方 bVar7 = *pbVar10 为首个解引用）⇒ 空列表语义返回 0。
+   *   【回退】删除本 if 块。 */
+  if (pbVar10 == (gh_byte *)0x0) {
+    RARCH_LOG("mui_search_file_list: list buf NULL (root.dat not ready) -> empty list\n");
+    return 0;
+  }
   iVar11 = *(int *)((&m_ui)[m_ui + 0x16] + 0x40);
   uVar3 = libiconv_open("utf-8","GB2312");
   if (0 < DAT_003af394) {

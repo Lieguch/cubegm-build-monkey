@@ -25,7 +25,15 @@ int mui_type_file_list(int param_1,gh_byte *param_2)
   gh_u1 *local_f4;
   gh_byte local_f0 [100];
   gh_u4 local_8c [26];
-  
+
+  /* ★★★ R557b：与 mui_do_file_list 同厂商缺陷的 NULL 守护（同一崩溃族）。
+   *   崩溃铁证：R557 QEMU 验收 log，pc=mui_type_file_list+0x50 `ldrb r0,[r5]`，
+   *   r5=param_2=DAT_003af2a8=NULL（mui_type 打开 003.dat 失败仅打日志不 return）。
+   *   空列表语义返回 0；非空路径与厂商逐字一致。【回退】删除本 if 块。 */
+  if (param_2 == (gh_byte *)0x0) {
+    RARCH_LOG("mui_type_file_list: list buf NULL (type .dat not ready) -> empty list\n");
+    return 0;
+  }
   uVar2 = libiconv_open("utf-8","GB2312");
   if (0 < DAT_003af394) {
     puVar4 = &file_info_list;

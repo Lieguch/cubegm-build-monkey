@@ -29,7 +29,10 @@ case "$1" in
     /evdev3_test /sdcard/cubegm/controller_db.txt > /dev/console 2>&1 &
   fi
   ( while [ ! -f /sdcard/cubegm/_diag/trace.log ]; do sleep 1; done; tail -c +0 -f /sdcard/cubegm/_diag/trace.log > /dev/console 2>&1 ) &
-  ( for t in 22 38 54; do sleep $t; echo "EV3W TICK $t"; ps | grep -E "rkgame|icube" | grep -v grep; done; echo "EV3W ALIVE_BEGIN"; ps | grep -E "rkgame|icube" | grep -v grep; echo "EV3W ALIVE_END" ) > /dev/console 2>&1 &
+  ( sleep 20; echo "EV3W TICK 20"; ps | grep -E "rkgame|icube" | grep -v grep;
+    sleep 12; echo "EV3W TICK 32"; ps | grep -E "rkgame|icube" | grep -v grep;
+    sleep 12; echo "EV3W TICK 44"; ps | grep -E "rkgame|icube" | grep -v grep;
+    sleep 8; echo "EV3W ALIVE_BEGIN"; ps | grep -E "rkgame|icube" | grep -v grep; echo "EV3W ALIVE_END" ) > /dev/console 2>&1 &
   ;;
 esac
 exit 0
