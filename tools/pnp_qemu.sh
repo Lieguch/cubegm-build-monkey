@@ -176,6 +176,12 @@ if [ -f "$ROOT/tools/jsn_test.c" ]; then
     arm-linux-gnueabihf-gcc -O1 -static -march=armv7-a -mfpu=vfpv3-d16 -mfloat-abi=hard         -DPNP_REBUILD_ENTRY -DCGM_ENABLE_EVDEV         -I "$ROOT/src/upgrade" -I "$ROOT/src/compat"         -Wl,--allow-multiple-definition         -o "$V/jsn_test" "$ROOT/tools/jsn_test.c" "$ROOT/tools/pnp_rebuild_stubs.c"         "$RJP_OBJ" "$RJB_OBJ" "$EVDEV_OBJ" "$FAC_OBJ"         2> "$V/jsn_cc.log" || echo "  jsn_test 编译失败(看 $V/jsn_cc.log)"
     [ -f "$V/jsn_test" ] && { cp -f "$V/jsn_test" "$V/rootfs/jsn_test"; chmod +x "$V/rootfs/jsn_test"; }
 fi
+# ★ R553：thumb_flag_test —— QEMU 复现 47 号（DisplayThumbnailflag 跨线程 RMW 竞态：
+#   主线程按 mui_menu.c:174-177 清 bit0 后等 0 永久卡住；线程用产品同一份 .o）。
+if [ -f "$ROOT/tools/thumb_flag_test.c" ] && [ -f "$ROOT/build/obj/FUN_0001972c_mui_DisplayThumbnailThread.o" ]; then
+    arm-linux-gnueabihf-gcc -O1 -static -pthread -march=armv7-a -mfpu=vfpv3-d16 -mfloat-abi=hard         -o "$V/thumb_flag_test" "$ROOT/tools/thumb_flag_test.c"         "$ROOT/build/obj/FUN_0001972c_mui_DisplayThumbnailThread.o"         2> "$V/thumbflag_cc.log" || echo "  thumb_flag_test 编译失败(看 $V/thumbflag_cc.log)"
+    [ -f "$V/thumb_flag_test" ] && { cp -f "$V/thumb_flag_test" "$V/rootfs/thumb_flag_test"; chmod +x "$V/rootfs/thumb_flag_test"; }
+fi
 fi
 
 cat > "$V/rootfs/etc/init.d/S00cgmmod" <<'EOS'
@@ -232,6 +238,11 @@ case "$1" in
         /js_block_test /dev/input/js0 exp2 2>&1
         log "=== JSBLOCK exp2 RC=$? (0 且有 EAGAIN 行=根修生效) ==="
     fi
+    if [ -x /thumb_flag_test ]; then
+        log "=== THUMBFLAG START ==="
+        /thumb_flag_test 2>&1 | tail -14
+        log "=== THUMBFLAG END (HANG 行数即复现次数) ==="
+    fi
     if [ -x /jsn_test ]; then
         log "=== JSN START ==="
         /jsn_test 2>&1 & JPID=$!
@@ -260,7 +271,7 @@ echo "  initramfs.gz = $(stat -c%s "$V/initramfs.cpio.gz") B"
 
 echo "########## 7) 启动（${SECS}s）##########"
 set +e
-timeout "$SECS" qemu-system-arm -M virt -cpu cortex-a7 -m 2048 \
+timeout "$SECS" qemu-system-arm -M virt -cpu cortex-a7 -smp 2 -m 2048 \
   -display none -serial stdio -monitor none -no-reboot -net none \
   -global virtio-mmio.force-legacy=false \
   -device virtio-gpu-device \
