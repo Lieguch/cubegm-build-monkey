@@ -27,7 +27,22 @@ int mui_do_file_list(int param_1,gh_byte *param_2)
   gh_u1 *local_f4;
   gh_byte abStack_f0 [100];
   char local_8c [104];
-  
+
+  /* ★★★ R557（QEMU 验收实测崩溃的根因修复，2026-12-17）：
+   *   崩溃铁证（diag 横幅后串口日志 + objdump 双向核对）：
+   *     pc = 本函数 +0xe8 = `ldrb r0,[r5]`（下方 `bVar5 = *param_2;`）
+   *     r5 = param_2 = DAT_003af2ac = NULL
+   *   厂商二进制同样盲解引用：factory 0x1872c `ldrb r3,[r4]`（r4=param_2），
+   *     无任何空指针检查 ⇒ 属**厂商缺陷**，不是重建错误。
+   *   触发链：mui_menu 在 DAT_003af2ac==NULL 时打开 root.dat 失败（QEMU 环境缺
+   *     该资产 / 真机 root.dat 损坏）只打日志不 return，随后无条件调用本函数。
+   *   修法：入参为 NULL 时按"空文件列表"语义返回 0（DAT_003af288=0），
+   *     菜单画空列表而不崩溃；param_2 非空时行为与厂商逐字一致。
+   *   【回退】删除本 if 块即回到厂商原始行为（崩溃可复现）。 */
+  if (param_2 == (gh_byte *)0x0) {
+    RARCH_LOG("mui_do_file_list: list buf NULL (root.dat not ready) -> empty list\n");
+    return 0;
+  }
   uVar1 = libiconv_open("utf-8","GB2312");
   if (0 < DAT_003af394) {
     puVar6 = &file_info_list;

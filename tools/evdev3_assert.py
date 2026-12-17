@@ -11,8 +11,11 @@
 #      ⇒ 3 台不同手柄被复刻 rkgame 的 evdev 主通道自动识别（不是兜底映射）
 #   3b.（--require-bits，R557）**位域级断言**：装置按 profile 逐键注入（EV3 PRESS ...
 #      expect=0x<RK位>），产品 ReadJoystickProc 的 IOEV tag=K/k（joy_key[0..3]）
-#      必须在注入后出现对应位 ⇒ profile→RK 位映射正确，而不仅是"profile 名匹配"。
+#      必须出现"置位→回位"证据 ⇒ profile→RK 位映射正确，而不仅是"profile 名匹配"。
 #      slot0→tag=K a; slot1→tag=K b; slot2→tag=k a; slot3→tag=k b。
+#      注意时序：IOEV 经 64KB 用户态缓冲批量落盘，K/k 行与 EV3 PRESS 行**不保证
+#      逐条对齐**，故按"位出现 0→1 且其后出现 1→0"的跳变断言（每键恰含一次
+#      300ms 按住 + 释放，跳变即该次注入的直接证据；位恒定为假绿判红）。
 #   4. 3 个 slot 号互不相同；event 节点互不相同
 #   4b. btn_n ≥ 装置注册键数（EV3 CREATE maxidx+1）⇒ 四段枚举序号对齐
 #   5. 崩溃标记（double free / corruption / 真崩溃 / Segmentation / Assertion / abort）计数 = 0
@@ -136,27 +139,42 @@ def main():
             if o["event"] == c["event"]:
                 pad_slot[pi] = o["slot"]
     if require_bits and klines and presses:
+        # per (slot, bit): collect the chronological value sequence
+        seq = {}
+        for kli, kslot, kval in klines:
+            seq.setdefault(kslot, []).append(kval)
         ok_bits = 0
         bad = []
+        seen = set()
         for li, pad, name, expect in presses:
             slot = pad_slot.get(pad)
             if slot is None:
                 bad.append("pad%d(%s):no-slot" % (pad, name))
                 continue
-            hit = any(kli > li and kslot == slot and (kval & expect) == expect
-                      for kli, kslot, kval in klines)
-            if hit:
+            key = (slot, expect)
+            if key in seen:
+                continue      # same bit probed repeatedly: one transition proof suffices
+            seen.add(key)
+            vals = seq.get(slot, [])
+            risen = any((vals[i] & expect) == 0 and (vals[i + 1] & expect) == expect
+                        for i in range(len(vals) - 1))
+            fallen = any((vals[i] & expect) == expect and (vals[i + 1] & expect) == 0
+                         for i in range(len(vals) - 1))
+            if risen and fallen:
                 ok_bits += 1
             else:
-                bad.append("pad%d slot%d %s expect=0x%04x" % (pad, slot, name, expect))
-        chk(not bad, "bit-field: every injected key appears in joy_key (IOEV K/k)",
+                bad.append("pad%d slot%d %s expect=0x%04x (rise=%s fall=%s kline_n=%d)"
+                           % (pad, slot, name, expect, risen, fallen, len(vals)))
+        chk(not bad, "bit-field: every injected key shows 0->1->0 in joy_key (IOEV K/k)",
             "ok=%d bad=%d" % (ok_bits, len(bad)))
         if bad:
             for b in bad[:12]:
                 print("        MISS " + b)
     if opens:
-        chk(len(set(o["slot"] for o in opens)) == len(opens), "slot numbers all distinct",
-            str(sorted(o["slot"] for o in opens)))
+        # slot numbers distinct per pad (opens may repeat across re-draws/restarts)
+        chk(len(set(pad_slot.values())) == len(pad_slot) and len(pad_slot) == 3,
+            "slot numbers distinct per pad (pad->slot injective)",
+            str(sorted((k, v) for k, v in pad_slot.items())))
         chk(all(o["btn_n"] > 0 for o in opens), "every opened slot has btn_n > 0")
         # R557 4b：产品四段枚举出的键数必须 >= 装置按 profile 注册的键数（maxidx+1）
         for pi, c in creates.items():
