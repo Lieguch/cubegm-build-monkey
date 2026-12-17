@@ -7,6 +7,9 @@
 #include "ghidra_compat.h"
 #include "globals.h"
 #include "proto.h"
+#ifdef CGM_DIAG_TRACE_INPUT
+extern void cgm_probe_io(int tag, unsigned a, unsigned b);
+#endif
 
 void mui_menu(void)
 
@@ -165,9 +168,23 @@ LAB_00023700:
         if (uVar12 == 0x2000) goto LAB_00023a80;
         if (uVar12 != 0x2100) goto LAB_00023528;
       }
+#ifdef CGM_DIAG_TRACE_INPUT
+      cgm_probe_io('h', 0x10000u | ((unsigned)uVar12 & 0xffffu), (unsigned)DisplayThumbnailflag);
+#endif
       DisplayThumbnailflag = DisplayThumbnailflag & 0xfe;
-      while (DisplayThumbnailflag != 0) {
-        usleep(1000);
+      {
+        unsigned long hwait = 0;
+        while (DisplayThumbnailflag != 0) {
+          usleep(1000);
+          hwait++;
+#ifdef CGM_DIAG_TRACE_INPUT
+          if ((hwait % 1000) == 0)
+            cgm_probe_io('h', 0x20000u | (unsigned)(hwait & 0xffffu), (unsigned)DisplayThumbnailflag);
+#endif
+        }
+#ifdef CGM_DIAG_TRACE_INPUT
+        cgm_probe_io('h', 0x30000u | (unsigned)(hwait & 0xffffu), (unsigned)DisplayThumbnailflag);
+#endif
       }
       pcVar4 = stpcpy(acStack_42c,root_path);
       iVar5 = DAT_003af27c;
