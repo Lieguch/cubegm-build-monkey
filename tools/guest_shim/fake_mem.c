@@ -119,6 +119,15 @@ static const char *redirect_dev(const char *path)
     if (strncmp(path, "/dev/", 5) != 0) {
         return NULL;
     }
+    /* ★★★ R555：`/dev/input/event*` 是**真实 evdev 节点**，必须原样放行。
+     *   系统 QEMU 里内核 uinput 真实创建 eventN；产品 evdev 主通道
+     *   （open(eventN)+EVIOCGBIT/EVIOCGABS+read）要读它。
+     *   旧行为把所有 /dev/input* 都重定向 /dev/zero ⇒ evdev open 成了 /dev/zero，
+     *   ioctl 全 ENOTTY ⇒ 自动识别恒失败（这是"shim 只为 jsN 注入设计"的历史遗留）。
+     *   jsN 的重定向语义保持不变（沙箱用 CGM_INPUT_HEX 注入 js_event）。 */
+    if (strncmp(path, "/dev/input/event", 16) == 0) {
+        return NULL;
+    }
     for (i = 0; DEV_PREFIX[i] != NULL; i++) {
         if (strncmp(path, DEV_PREFIX[i], strlen(DEV_PREFIX[i])) == 0) {
             return "/dev/zero";
