@@ -198,18 +198,29 @@ def main():
 
     # ---- 5. liveness (optional)
     if require_alive:
-        i0 = i1 = -1
-        for i, ln in enumerate(lines):
-            if "EV3W ALIVE_BEGIN" in ln:
-                i0 = i
-            if "EV3W ALIVE_END" in ln:
-                i1 = i
+        # 任一 EV3W 区块（TICK 或 ALIVE）内含 rkgame 进程行即证存活；
+        # TICK 有多个检查点，比单一 ALIVE 区块证据更强（R557）。
         alive = False
-        if i0 >= 0 and i1 > i0:
-            for ln in lines[i0:i1]:
+        blocks = []
+        bi = None
+        for i, ln in enumerate(lines):
+            if "EV3W TICK" in ln or "EV3W ALIVE_BEGIN" in ln:
+                bi = i
+            elif "EV3W ALIVE_END" in ln and bi is not None:
+                blocks.append((bi, i))
+                bi = None
+            elif "EV3W TICK" in ln and bi is not None:
+                blocks.append((bi, i - 1))
+        if bi is not None:
+            blocks.append((bi, len(lines) - 1))
+        if not blocks:
+            # 没有 EV3W 结构时回退：整条日志找 rkgame 进程行
+            blocks = [(0, len(lines) - 1)]
+        for b0, b1 in blocks:
+            for ln in lines[b0:b1 + 1]:
                 if re.search(r"\{rkgame\.real\} rkgame|\brkgame\b.*\b[SR]\b", ln) and "grep" not in ln:
                     alive = True
-        chk(alive, "rkgame process alive at check point (ps line present)")
+        chk(alive, "rkgame process alive at check point (ps line in any EV3W block)")
         tail_ok = any("terminating on signal 15" in ln for ln in lines[-4:])
         chk(tail_ok, "qemu ended by timeout signal 15 (alive until end)")
 
