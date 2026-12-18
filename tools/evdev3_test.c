@@ -407,12 +407,32 @@ int main(int argc, char **argv)
             printf("EV3 BURST_ARM pad0 at=%ds n=%d key=0x%04x\n", at, n, kc);
             fflush(stdout);
             sleep((unsigned)at);
-            for (k = 0; k < n; k++) {
-                emit_key(&pads[0], kc, k & 1);
-                emit_syn(&pads[0]);
+            /* ★ R560：单 write 批量注入 —— uinput_write 在内核循环里整段注入，
+             *   一次 write(4096 事件) 对客户端缓冲(roundup_pow_of_two(max(hint*8,64))，
+             *   手柄典型 64~256)必然写满 ⇒ SYN_DROPPED，与读者排空速率无关。
+             *   （逐条 write 会被产品 drain 循环实时消化，_r560c 实测 40000 事件
+             *   DROPPED=0 —— reader 每 syscall 收 32 事件，速率胜过逐条写。） */
+            {
+                static struct input_event big[4096];
+                size_t bw = 0;
+                int j, round2;
+                for (j = 0; j < 4096; j += 2) {
+                    big[j].type = EV_KEY; big[j].code = kc;
+                    big[j].value = (j >> 1) & 1;
+                    big[j + 1].type = EV_SYN; big[j + 1].code = SYN_REPORT;
+                    big[j + 1].value = 0;
+                }
+                for (round2 = 0; round2 < 3; round2++) {
+                    ssize_t w = write(pads[0].fd, big, sizeof big);
+                    printf("EV3 BURSTW pad0 round%d wrote=%zd\n", round2, w);
+                    fflush(stdout);
+                    usleep(20000);
+                    if (w > 0) bw += (size_t)w;
+                }
+                printf("EV3 BURST pad0 wrote_events=%zu\n", bw / sizeof(struct input_event));
+                fflush(stdout);
             }
-            printf("EV3 BURST pad0 events=%d done\n", n * 2);
-            fflush(stdout);
+            (void)n; (void)k;
         }
     }
 
