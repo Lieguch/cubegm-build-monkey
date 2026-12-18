@@ -39,7 +39,7 @@ int main(void)
     /* ---------- 兜底路径（无 profile）---------- */
     memset(g_match, 0, sizeof g_match);
     memset(g_key, 0, sizeof g_key);
-    memset(g_ax_cal, -1, sizeof g_ax_cal);   /* 未校准：绝对轴不参与 */
+    memset(g_axis_cal, -1, sizeof g_axis_cal);   /* 未校准：绝对轴不参与 */
 
     { struct input_event e = mk(EV_KEY, BTN_SOUTH, 1); ev_apply(0, &e);
       CK(g_key[0] == RK_A, "KEY 按下置位 A"); }
@@ -77,12 +77,16 @@ int main(void)
         static cgm_prof prof;
         memset(&prof, 0, sizeof prof);
         prof.btn[0] = prof.btn[1] = prof.btn[2] = prof.btn[3] = -1;
-        prof.ax_up = -1; prof.ax_dn = 1;    /* Y 轴：负向上 / 正向下 */
-        prof.ax_lf = -1; prof.ax_rt = 1;    /* X 轴：负向左 / 正向右 */
+        prof.ax_up = -2; prof.ax_dn = 2;    /* 编码 sign*(N+1)：dense 1(=ABS_Y) 负向上/正向下 */
+        prof.ax_lf = -1; prof.ax_rt = 1;    /* dense 0(=ABS_X)：-0->-1（左半轴），+0->+1（右半轴） */
+                                          /* ±0 陷阱根治：0 保留"无轴"，方向不丢 */
+
         g_match[1] = &prof;
         g_key[1] = 0;
-        g_ax_cal[1][1][0] = 128; g_ax_cal[1][1][1] = 8;   /* Y: center/flat */
-        g_ax_cal[1][0][0] = 128; g_ax_cal[1][0][1] = 8;   /* X: center/flat */
+        /* R557 dense 轴：单测直接手工布 dense↔raw（等价 build_axis_order 对 ABS_0/ABS_1） */
+        g_ax_dense[1][ABS_X] = 0; g_ax_dense[1][ABS_Y] = 1;
+        g_axis_cal[1][1][0] = 128; g_axis_cal[1][1][1] = 8;   /* Y: center/flat */
+        g_axis_cal[1][0][0] = 128; g_axis_cal[1][0][1] = 8;   /* X: center/flat */
 
         { struct input_event e = mk(EV_ABS, ABS_Y, 128); ev_apply(1, &e);
           CK(g_key[1] == 0, "摇杆静止(=center 128)不产生任何方向（16 号钉死场景）"); }
@@ -111,7 +115,8 @@ int main(void)
         g_match[2] = &prof2;
         g_btn_code[2][6] = 30; g_btn_n[2] = 7;   /* profile: b 键用序号 6，序号 6 的 keycode = 30 */
         g_key[2] = 0;
-        g_ax_cal[2][0][0] = -1; g_ax_cal[2][1][0] = -1;
+        g_ax_dense[2][ABS_X] = 255; g_ax_dense[2][ABS_Y] = 255;  /* 无轴：不参与 */
+        g_axis_cal[2][0][0] = -1; g_axis_cal[2][1][0] = -1;
 
         { struct input_event e = mk(EV_KEY, 30, 1); ev_apply(2, &e);
           CK(g_key[2] == RK_A, "profile 按键码 30 → A 置位"); }
@@ -245,6 +250,54 @@ int main(void)
         g_fd[3] = -1; g_owner_rdev[3] = 0; g_key[3] = 0;
         CK(g_fd[3] == -1 && g_owner_rdev[3] == 0 && g_key[3] == 0,
            "热插拔清理：fd/owner/key 三件套必须同时归零（否则新手柄分不到槽）");
+    }
+
+    /* ══════════════════════════════════════════════════════════════════
+     * R559：match_prof 对齐官方 input_autoconfigure_tuple_affinity（P2-1）
+     *
+     * 官方（task_autodetect.c:236-262，原文存 build/_ra/ta.c）：
+     *   vid+pid 精确 → +30；设备名 string_is_equal（!strcmp，大小写敏感，
+     *   libretro-common stdstring.h 原文）→ +20；阈值 20。
+     * 对比旧实现：名字匹配是 strstr 子串（偏离），本用例强制精确相等语义。
+     * ══════════════════════════════════════════════════════════════════ */
+    {
+        static cgm_prof profs[4];
+        memset(profs, 0, sizeof profs);
+        g_prof = profs; g_prof_n = 4;
+        /* 20bc:5500 双候选（R517 实测案例）：名字精确才消歧 */
+        profs[0].vid = 0x20bc; profs[0].pid = 0x5500;
+        strcpy(profs[0].name, "BETOP AX1 BFM");
+        profs[1].vid = 0x20bc; profs[1].pid = 0x5500;
+        strcpy(profs[1].name, "ShanWan PS3/PC Wired GamePad");
+        /* name-only */
+        profs[2].vid = 0; profs[2].pid = 0;
+        strcpy(profs[2].name, "USB Gamepad");
+        /* 无关 vid:pid */
+        profs[3].vid = 0x045e; profs[3].pid = 0x02d1;
+        strcpy(profs[3].name, "GamePad Pro");
+
+        /* ① vid:pid + 名字精确 → 双命中选名（官方 50 分） */
+        CK(match_prof(0x20bc, 0x5500, "ShanWan PS3/PC Wired GamePad") == &profs[1],
+           "R559 A: vid:pid 多候选 + 名精确 -> 第二条（R517 案例不许回退第一条）");
+        /* ② 多候选但名字都不精确 → 无匹配（官方 tie 首选 vs product 不猜） */
+        CK(match_prof(0x20bc, 0x5500, "Some Unknown Name") == NULL,
+           "R559 B: 多候选且名不在表中 -> 不猜（兜底映射接管）");
+        /* ③ 名字大小写差异 → 不为名字命中（官方 !strcmp 大小写敏感）。
+         *   注意：vid:pid 唯一候选时官方不问名字直接 +30 分 ⇒ 用多候选组验证
+         *   名字打分环节的大小写敏感：小写名对不上两条候选 ⇒ 无名字命中 ⇒ NULL
+         *   （产品不猜语义；官方会 tie 首选，两案均已备案）。 */
+        CK(match_prof(0x20bc, 0x5500, "shanwan ps3/pc wired gamepad") == NULL,
+           "R559 C: 大小写敏感 name-exact 不命中（官方 string_is_equal=!strcmp）");
+        /* ④ name-only + 名字精确 → 命中（官方 20 分） */
+        CK(match_prof(0, 0, "USB Gamepad") == &profs[2],
+           "R559 D: name-only 名字精确 -> 命中");
+        /* ⑤ name-only + 名字子串（有意偏离回退）→ 命中 */
+        CK(match_prof(0, 0, "USB Gamepad (Vendor 0810)") == &profs[2],
+           "R559 E: name-only 子串回退（有意偏离，最弱级）");
+        /* ⑥ vid:pid 唯一候选、名字不在表 → 仍用唯一候选（官方 30 分） */
+        CK(match_prof(0x045e, 0x02d1, "Whatever") == &profs[3],
+           "R559 F: vid:pid 唯一候选名字无关 -> 命中（官方 30 分）");
+        g_prof = NULL; g_prof_n = 0;
     }
 
     printf(fails ? "\n*** %d FAIL ***\n" : "\nALL PASS\n", fails);

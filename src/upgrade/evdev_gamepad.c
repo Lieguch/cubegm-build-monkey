@@ -99,12 +99,12 @@ typedef struct {
     char  name[CGM_NAME_MAX];
     int   btn[16];                /* 索引：0=b 1=a 2=y 3=x 4=l 5=r 6=l2 7=r2 8=l3 9=r3 10=sel 11=st；-1 无 */
     int   hat_up, hat_dn, hat_lf, hat_rt;   /* 0=无；1=hat0 */
-    int   ax_up, ax_dn, ax_lf, ax_rt;       /* 带符号 dense 轴：+N/-N；0=无 */
+    int   ax_up, ax_dn, ax_lf, ax_rt;       /* 带符号 dense 轴编码：sign*(dense+1)；0=无 */
     /* ★ R557（审计 E1/E2）：controller_db 426 条里 65 条 dpad 是**按键序号**（up=11 等）、
      *   95 条 L2/R2 只有**模拟扳机轴**（l2_ax=+2 等）。旧解析器两者全丢 ⇒ 这 143 条
      *   profile 不能完整生效。此处补字段，ev_apply 里补映射。 */
     int   btn_up, btn_dn, btn_lf, btn_rt;   /* dpad 以按键序号给出（-1=无） */
-    int   ax_l2, ax_r2;                     /* 模拟扳机轴（dense 轴号，带极性；0=无） */
+    int   ax_l2, ax_r2;                     /* 模拟扳机轴（编码同上；0=无） */
 } cgm_prof;
 
 /* ★ R323：g_prof 改运行时分配（里程碑内存预算纪律）。
@@ -215,6 +215,17 @@ static int key_slot(const char *k)
     return -1;
 }
 
+/* ★ R559（±0 陷阱根治）：官方 autoconfig 语义 `±N`（N=0..7，0 合法）。
+ *   atoi 会把 `-0`/`+0` 的符号丢掉 ⇒ 0 与"无轴"冲突。用 sign*(N+1) 编码：见 ev_apply */
+static int cgm_ax_enc(const char *txt)
+{
+    int v = atoi(txt);
+    if (txt == NULL || txt[0] == 0) return 0;
+    if (txt[0] == '-') return (v == 0) ? -1 : v - 1;
+    if (txt[0] == '+') return (v == 0) ? 1 : v + 1;
+    return v > 0 ? v + 1 : 0;
+}
+
 static int load_db(const char *path)
 {
     FILE *f;
@@ -280,12 +291,16 @@ static int load_db(const char *path)
             }
             /* ★ R557 E2：模拟扳机轴（l2_ax=+2 / r2_ax=-5）。426 条里 95 条 L2/R2 只有
              *   模拟轴（无 l2/r2 按键序号）⇒ 旧解析器直接丢 L2/R2。dense 轴号见上注释。 */
-            else if (!strcmp(tok, "l2_ax")) p->ax_l2 = atoi(eq + 1);
-            else if (!strcmp(tok, "r2_ax")) p->ax_r2 = atoi(eq + 1);
-            else if (!strcmp(tok, "up_ax")) p->ax_up = atoi(eq + 1);
-            else if (!strcmp(tok, "dn_ax")) p->ax_dn = atoi(eq + 1);
-            else if (!strcmp(tok, "lf_ax")) p->ax_lf = atoi(eq + 1);
-            else if (!strcmp(tok, "rt_ax")) p->ax_rt = atoi(eq + 1);
+            /* ★ R559（±0 陷阱根治）：官方语言 `lf_ax=-0`/`rt_ax=+0`（116 条）里 0 是
+             *   **轴号**、符号是方向；atoi("-0")==0 会把"X 轴负半轴"读成"无轴"，
+             *   负半轴 (value<center) 永不命中 ⇒ 左方向死键。编码 sign*(N+1)：
+             *   -0→-1、+0→+1、-1→-2、+1→+2 …；0 保留"无轴"。 */
+            else if (!strcmp(tok, "l2_ax")) p->ax_l2 = cgm_ax_enc(eq + 1);
+            else if (!strcmp(tok, "r2_ax")) p->ax_r2 = cgm_ax_enc(eq + 1);
+            else if (!strcmp(tok, "up_ax")) p->ax_up = cgm_ax_enc(eq + 1);
+            else if (!strcmp(tok, "dn_ax")) p->ax_dn = cgm_ax_enc(eq + 1);
+            else if (!strcmp(tok, "lf_ax")) p->ax_lf = cgm_ax_enc(eq + 1);
+            else if (!strcmp(tok, "rt_ax")) p->ax_rt = cgm_ax_enc(eq + 1);
             else if ((s = key_slot(tok)) >= 0) p->btn[s] = atoi(eq + 1);
         }
         n++;
@@ -401,40 +416,55 @@ int cgm_evdev_init(int slot)
     return 0;
 }
 
-/* profile 匹配 —— 语义对齐 RetroArch `input_autoconfigure_connect`：
- *   (vid,pid) 精确命中后，**若该 vid/pid 有多条候选，必须再用设备名消歧**。
+/* profile 匹配 —— 语义对齐 RetroArch `input_autoconfigure_tuple_affinity`
+ *   （tasks/task_autodetect.c，官方原文已存 build/_ra/ta.c）：
+ *     vid+pid 精确命中 → affinity += 30；设备名 string_is_equal（**!strcmp 精确相等**，
+ *     大小写敏感，libretro-common stdstring.h 原文）→ affinity += 20；阈值 20。
  *
- * ★★★ R517 根修（41 轮「按键异常」第二根因）：
- *   ① `controller_db.txt` 里同一 (vid,pid) 可以有多条：
- *        20bc:5500  BETOP AX1 BFM        (l=15 r=16)
- *        20bc:5500  ShanWan PS3/PC Wired (l=6  r=7)
- *      旧实现按表序返回**第一条** ⇒ ShanWan 手柄会被套上 BETOP 的键序 ⇒ L/R 及其它键全错。
- *   ② 旧实现还有一条**反向子串**回退 `strstr(g_prof[i].name, name)`：
- *      表名包含设备名即命中 ⇒ 设备 "USB Gamepad" 会命中任何含 "USB" 的条目 ⇒ 误配。
- *      这条必须删除（RetroArch 只做 `strstr(设备名, 表名)` 单向）。
+ * ★★★ R517 根修（41 轮「按键异常」第二根因，保留）：
+ *   ① 同一 (vid,pid) 多条候选必须按设备名消歧（20bc:5500 BETOP/ShanWan 两表）。
+ *   ② 旧实现「双向 strstr」会误配（设备 "USB Gamepad" 命中任何含 "USB" 的条目）——
+ *      已删除，按官方只留名字精确相等。
  *
- * 新序：① (vid,pid) 且**名字也匹配** → ② (vid,pid) 单候选 → ③ 名字单向子串 → ④ NULL。
- * 【回退】恢复「(vid,pid) 首条 + 双向 strstr」的旧实现。 */
+ * ★★★ R559（审计 P2-1）官方对齐：
+ *   名字匹配从 `strstr(设备名, 表名)` 改为 `strcmp(设备名, 表名)`（官方 string_is_equal）。
+ *   子串回退**只**保留给 name-only profile（vid/pid 0000:0000，45 条）且在
+ *   (vid,pid) 无命中时才用——这是 product 有意偏离：
+ *   官方对 name-only 也要求精确相等，但 45 条 name-only 条目在真机上设备名常含
+ *   前后缀差异，完全放弃会导致这些设备落兜底映射（R517 实测验证过子串回退的必要）。
+ *
+ * 新序（对齐官方得分序）：
+ *   ① (vid,pid) 且名字**精确相等** → 双命中（=50 分），多候选中唯一确定
+ *   ② (vid,pid) 唯一候选 → 30 分命中
+ *   ③ 无 (vid,pid)：名字精确相等 → 20 分命中
+ *   ④ 无 (vid,pid)：名字单向子串（name-only 有意偏离，最弱，最后）
+ *   ⑤ 其余（多候选且名字都不精确相等）→ NULL → 兜底映射
+ *      （有意偏离官方 tie-break：官方会选 alt 最小候选（30 分仍 ≥20），
+ *       product 不猜——套错表比兜底更危险，R517 实测依据）。
+ * 【回退】恢复「名字 strstr 首命中」的 R517 旧实现。 */
 static const cgm_prof *match_prof(unsigned short vid, unsigned short pid, const char *name)
 {
     int i, first = -1, cand = 0;
     int has_name = (name && name[0]);
-    /* ① 先做 (vid,pid) 统计，并在有名字时优先取名字匹配的那条 */
+    /* ① (vid,pid) + 名字精确相等 —— 最强证据（官方 30+20=50 分） */
     for (i = 0; i < g_prof_n; i++) {
         if (!(vid && pid && g_prof[i].vid == vid && g_prof[i].pid == pid)) continue;
         if (first < 0) first = i;
         cand++;
-        if (has_name && g_prof[i].name[0] && strstr(name, g_prof[i].name))
-            return &g_prof[i];          /* (vid,pid) + 名字双命中 —— 最强证据 */
+        if (has_name && g_prof[i].name[0] && !strcmp(name, g_prof[i].name))
+            return &g_prof[i];
     }
-    /* ② (vid,pid) 唯一候选：直接用 */
+    /* ② (vid,pid) 唯一候选：直接用（官方 30 分） */
     if (cand == 1) return &g_prof[first];
-    /* ③ 名字单向子串（设备名包含表名），仅在没有 (vid,pid) 命中时使用 */
+    /* ③ 无 (vid,pid) 命中：名字精确相等（官方 20 分） */
     if (cand == 0 && has_name) {
+        for (i = 0; i < g_prof_n; i++)
+            if (g_prof[i].name[0] && !strcmp(name, g_prof[i].name)) return &g_prof[i];
+        /* ④ name-only 有意偏离：单向子串（仅无 (vid,pid) 时；R517 实测必要性） */
         for (i = 0; i < g_prof_n; i++)
             if (g_prof[i].name[0] && strstr(name, g_prof[i].name)) return &g_prof[i];
     }
-    /* ④ 多候选且名字都对不上：不猜，交兜底映射（比套错表更安全） */
+    /* ⑤ 多候选且名字都对不上：不猜，交兜底映射（比套错表更安全；官方 tie→首选） */
     return NULL;
 }
 
@@ -736,12 +766,15 @@ static int code_of_index(int slot, int idx)
  * 独立成函数以便离线单元门禁（tools/test_evdev_state.c）直接注入事件序列。
  * ★ R557：dpad 按键序号（E1）与模拟扳机轴（E2）在此并入；轴判定一律走 dense 序号（E3）。 */
 /* dense 轴方向求值：事件落在 axis_spec 指定的轴上时，
- *   返回 1 = 命中（超出死区）、-1 = 该轴事件但未命中（应清位）、0 = 不是这根轴。 */
+ *   返回 1 = 命中（超出死区）、-1 = 该轴事件但未命中（应清位）、0 = 不是这根轴。
+ * ★ R559：axis_spec 是 sign*(dense+1) 编码（去掉 ±0 的符号丢失），0=无轴。 */
 static int ax_eval(int axis_spec, int dense, long dv, int flat)
 {
-    int want = axis_spec < 0 ? -axis_spec : axis_spec;
-    int pol = axis_spec < 0 ? -1 : 1;
-    if (axis_spec == 0 || dense != want) return 0;
+    int want, pol;
+    if (axis_spec == 0) return 0;
+    if (axis_spec < 0) { want = -axis_spec - 1; pol = -1; }
+    else               { want =  axis_spec - 1; pol =  1; }
+    if (dense != want) return 0;
     return (dv * pol > flat) ? 1 : -1;
 }
 static void ev_apply(int slot, const struct input_event *ev)
