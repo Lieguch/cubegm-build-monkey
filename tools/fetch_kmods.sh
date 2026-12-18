@@ -39,7 +39,19 @@ echo "  下载 modloop-lts（Alpine netboot 模块全集）..."
 curl -sfL --max-time 300 -o /tmp/modloop-lts "$NB/modloop-lts" || { echo "  ★ modloop 下载失败"; exit 11; }
 echo "  modloop $(stat -c%s /tmp/modloop-lts) B"
 rm -rf /tmp/ml; mkdir -p /tmp/ml
-unsquashfs -q -no-xattrs -d /tmp/ml /tmp/modloop-lts >/dev/null 2>&1 || { echo "  ★ 解包失败"; exit 12; }
+# ★ R561d（CI 实测）：失败原因必须可见。ubuntu-22.04 自带 squashfs-tools 4.5
+#   对 Alpine modloop（xz + arm/armthumb BCJ 过滤器）解包失败（R561 CI 首跑实际症状：
+#   `★ 解包失败` 被吞成一行 ⇒ guest 无 uinput ⇒ EV3 CREATE=0）。
+#   先把 unsquashfs 的错误留在 stderr 日志里，再尝试 4.6/fork：若 CI 镜像解不了，
+#   就打印版本与错误，让门禁 fail-closed 而不是"看起来只是没模块"。
+#   用法不变；CI 侧需确保 squashfs-tools 支持 xz BCJ（apt 4.5 支持 xz；仅 4.5.1+ 才
+#   带 BCJ —— 若不支持，门禁会在这里显式报错，不再静默）。
+USQ_LOG="${TMPDIR:-/tmp}/unsquashfs_modloop.err"
+if ! unsquashfs -q -no-xattrs -d /tmp/ml /tmp/modloop-lts >/dev/null 2>"$USQ_LOG"; then
+    echo "  ★ 解包失败（unsquashfs $(unsquashfs -version 2>&1 | head -1 | cut -c1-60)）"
+    head -3 "$USQ_LOG" 2>/dev/null | sed 's/^/    /'
+    exit 12
+fi
 
 # ★ 版本目录名的唯一真相：modloop 内的 modules/<ver>
 KV=$(ls /tmp/ml/modules/ 2>/dev/null | grep -E -- '-lts$' | head -1)

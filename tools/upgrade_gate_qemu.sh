@@ -57,7 +57,14 @@ fi
 # ---------- 1) 内核 + 真模块 + 原厂 rootfs ----------
 mkdir -p "$V"
 say "1) kernel / modules / vendor rootfs"
-if [ ! -s "$V/vmlinuz" ]; then
+# vmlinuz + kmod 闭包随仓入库（bootchain/assets/vmlinuz_lts 与 kmods_lts.tar.gz）：
+#   CI（ubuntu-22.04）的 squashfs-tools 4.5 解不了 Alpine modloop（xz + arm/armthumb BCJ）
+#   ⇒ guest 无 uinput/drm/9p ⇒ EV3 CREATE=0（R561 CI 首跑实测）。
+#   预打包 20 个 .ko 的依赖闭包（1.1MB）+ 同版本 vmlinuz 入库 ⇒ 门禁不再依赖
+#   CI 镜像的 unsquashfs 版本，也不再依赖在线 modloop。
+if [ -s "$ROOT/bootchain/assets/vmlinuz_lts" ]; then
+    cp -f "$ROOT/bootchain/assets/vmlinuz_lts" "$V/vmlinuz"
+elif [ ! -s "$V/vmlinuz" ]; then
     curl -sfL --max-time 180 -o "$V/vmlinuz" "$NB/vmlinuz-lts" || { echo "download vmlinuz failed"; exit 11; }
 fi
 echo "  vmlinuz = $(stat -c %s "$V/vmlinuz") B"
@@ -67,7 +74,16 @@ if [ ! -d "$V/rootfs/bin" ]; then
     echo "  rootfs rc=$? entries=$(find "$V/rootfs" | wc -l)"
 fi
 mkdir -p "$V/rootfs/lib/modules"
-sh "$ROOT/tools/fetch_kmods.sh" "$V/rootfs/lib/modules" 2>&1 | sed 's/^/  /'
+if [ -f "$ROOT/bootchain/assets/kmods_lts.tar.gz" ]; then
+    KM="$ROOT/bootchain/assets/kmods_lts.tar.gz"
+    KV="$(tar tzf "$KM" | grep -m1 -oE '[0-9]+\.[0-9]+\.[0-9]+-[0-9]+-lts' || true)"
+    [ -n "$KV" ] || KV="6.12.115-0-lts"
+    mkdir -p "$V/rootfs/lib/modules/$KV"
+    tar xzf "$KM" -C "$V/rootfs/lib/modules/$KV" || { echo "  !! kmods_lts.tar.gz extract failed"; exit 12; }
+    echo "  kmods bundled: $(find "$V/rootfs/lib/modules/$KV" -name '*.ko' | wc -l) .ko under $KV"
+else
+    sh "$ROOT/tools/fetch_kmods.sh" "$V/rootfs/lib/modules" 2>&1 | sed 's/^/  /'
+fi
 
 # ---------- 2) 三桩 + shim + 装置 ----------
 say "2) instruments (shim / stubs / evdev3_test / wrap)"
