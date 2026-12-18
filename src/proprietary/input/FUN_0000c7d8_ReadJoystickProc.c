@@ -30,14 +30,25 @@ void ReadJoystickProc(void)
   joy_key_blob._0_4_ = uVar1 | uVar3;
   joy_key_blob._4_4_ = uVar2 | uVar4;
 #ifdef CGM_DIAG_TRACE_INPUT
-  /* ★ R557：探针触发条件补 joy_key[1]——原条件只查 joy_key[0]!=0 ⇒
-   *   slot1 的按键状态只有在 slot0 同时按下时才会被采样（360 行 K 全 b=0 实测），
-   *   位域断言无法覆盖 2 号手柄。补 || 后两槽独立可观测。 */
-  if (joy_key_blob._0_4_ != 0 || joy_key_blob._4_4_ != 0) cgm_probe_io('K', (unsigned)joy_key_blob._0_4_, (unsigned)joy_key_blob._4_4_);
-  /* ★ R557：slot2/3 的键位域以前没有探针（K 只带 joy_key[0]/[1]）⇒ 端到端位域断言
-   *   无法覆盖第 3 台手柄。补 lowercase 'k' 一行，a/b 分别 = joy_key[2]/[3]。 */
-  if (joy_key_blob._8_4_ != 0 || joy_key_blob._12_4_ != 0)
-    cgm_probe_io('k', (unsigned)joy_key_blob._8_4_, (unsigned)joy_key_blob._12_4_);
+  /* ★ R561e（CI 实测 4/18 MISS 的根因）：旧探针只在**非零**时发射 ⇒
+   *   "首次按下前"没有 0 态行（rise=False）、"最后释放后"也没有 0 态行（fall=False）。
+   *   （CI 日志 slot0 序列 0x2000→0x4000→…→0x0，确实缺 0 行 ⇒ 位域断言 4 MISS 是
+   *   **探针观测缺口**，不是产品问题。）
+   *   修法：**值变化即发射**（含归零），首帧必发一行 0 态基线。  */
+  {
+    static gh_uint s_k0, s_k1;
+    static gh_u4   s_k2, s_k3;
+    static int     s_kinit;
+    gh_uint k0 = (gh_uint)joy_key_blob._0_4_;
+    gh_uint k1 = (gh_uint)joy_key_blob._4_4_;
+    gh_u4   k2 = joy_key_blob._8_4_;
+    gh_u4   k3 = joy_key_blob._12_4_;
+    if (!s_kinit || k0 != s_k0 || k1 != s_k1 || k2 != s_k2 || k3 != s_k3) {
+      cgm_probe_io('K', (unsigned)k0, (unsigned)k1);
+      cgm_probe_io('k', (unsigned)k2, (unsigned)k3);
+      s_k0 = k0; s_k1 = k1; s_k2 = k2; s_k3 = k3; s_kinit = 1;
+    }
+  }
 #endif
   joy_key_blob._8_4_ = uVar5;
   return;

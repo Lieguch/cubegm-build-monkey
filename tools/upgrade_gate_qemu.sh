@@ -240,6 +240,10 @@ if [ "$MODE" = "evdev" ] || [ "$MODE" = "all" ]; then
     EVRC=$?
     echo "  evdev gate rc=$EVRC"
     [ "$MODE" = "evdev" ] && exit $EVRC
+    # ★ R561e：all 模式必须把 evdev 的失败带进最终退出码。
+    #   旧写法只有上面一行 ⇒ evdev rc=1 而 SRAM 通过时 job rc=0（**假绿**；
+    #   R561 CI 第二轮实测：evdev bit-field 14/18 FAIL 但 job success）。
+    ALLRC=${EVRC:-0}
 fi
 
 # ============================ sram 门禁 ============================
@@ -303,5 +307,11 @@ PYEOF
     [ "$CR2" -eq 0 ] || { echo "  FAIL: PASS2 crash markers=$CR2"; FAILS=$((FAILS+1)); }
     if [ "$FAILS" -eq 0 ]; then echo "  SRAM GATE PASS"; else echo "  SRAM GATE FAIL ($FAILS)"; fi
     echo "  logs: $V/boot_sram_p1.log $V/boot_sram_p2.log"
-    exit $([ "$FAILS" -eq 0 ] && echo 0 || echo 1)
+    SRRC=$([ "$FAILS" -eq 0 ] && echo 0 || echo 1)
+    if [ "${ALLRC:-0}" -ne 0 ] || [ "$SRRC" -ne 0 ]; then
+        echo "  GATE FAIL (evdev rc=${ALLRC:-0} sram rc=$SRRC)"
+        exit 1
+    fi
+    echo "  GATE PASS (evdev + sram)"
+    exit 0
 fi
