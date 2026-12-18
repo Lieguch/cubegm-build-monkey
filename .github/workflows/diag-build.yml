@@ -24,6 +24,10 @@ on:
       #   （wrap 透传修复就在该文件；漏了它 = 改了不重编 = 假绿）。
       - 'tools/link_full.sh'
       - 'tools/upgrade_xref_gate.py'
+      - 'tools/upgrade_gate_qemu.sh'
+      - 'tools/mk_sram_gate_rom.py'
+      - 'tools/evdev3_test.c'
+      - 'tools/evdev3_assert.py'
       - 'tools/fetch_bootlin63.sh'
       - '.github/workflows/diag-build.yml'
 
@@ -190,4 +194,61 @@ jobs:
           path: |
             build/rkgame.rebuilt.elf
             build/rkgame.rebuilt.elf.sha256
+          if-no-files-found: warn
+
+  # ============================================================
+  # ★ R561（P2-2）：升级层**功能门禁** —— 系统态 QEMU 真跑，不是只查符号。
+  #   覆盖：原厂启动链(rootfs.sqsh+S80icube+icube+driver.so) + 复刻 rkgame.diag
+  #         + 3 组随机手柄（uinput 真设备，位域级断言）
+  #         + SRAM TWOPASS（自制 MD ROM 夹具：0x1B0='RA' ⇒ 16384B，无商业 ROM）
+  #   判据全部机械：tools/upgrade_gate_qemu.sh 退出码 0=全过。
+  #   为什么独立 job：它需要 qemu-system-arm + 内核模块下载（~10 分钟），
+  #   不该拖慢两个构建 job；且门禁输入 = build-diag 的产物（needs）。
+  # ============================================================
+  upgrade-gate:
+    name: 升级层功能门禁（QEMU 系统态：evdev 3随机手柄 + SRAM TWOPASS）
+    runs-on: ubuntu-22.04
+    needs: build-diag
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: 安装 qemu-system-arm / squashfs-tools / cpio / ARM gcc
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq qemu-system-arm squashfs-tools cpio \
+            gcc-arm-linux-gnueabihf binutils-arm-linux-gnueabihf
+
+      - name: 安装 zig（shim/三桩必须钉 glibc 2.29）
+        run: |
+          python3 -m pip install --quiet --disable-pip-version-check ziglang==0.16.0
+          ZIG="$(python3 -c 'import ziglang,os;print(os.path.join(os.path.dirname(ziglang.__file__),"zig"))')"
+          chmod +x "$ZIG"
+          echo "ZIG=$ZIG" >> "$GITHUB_ENV"
+          "$ZIG" version
+
+      - name: 下载诊断版产物（build-diag）
+        uses: actions/download-artifact@v4
+        with:
+          name: rkgame-diag
+          path: build
+
+      - name: 功能门禁（evdev 3随机手柄 + SRAM TWOPASS；硬门禁）
+        run: |
+          ls -la build/rkgame.diag
+          rc=0
+          ZIG="$ZIG" CGM_GATE_DIR="$RUNNER_TEMP/cgm_gate" \
+            sh tools/upgrade_gate_qemu.sh all build/rkgame.diag || rc=$?
+          echo "gate rc=$rc"
+          exit $rc
+
+      - name: 上传门禁日志
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: upgrade-gate-logs
+          path: |
+            ${{ runner.temp }}/cgm_gate/boot_evdev.log
+            ${{ runner.temp }}/cgm_gate/boot_sram_p1.log
+            ${{ runner.temp }}/cgm_gate/boot_sram_p2.log
           if-no-files-found: warn

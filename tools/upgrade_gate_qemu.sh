@@ -110,8 +110,12 @@ arm-linux-gnueabihf-gcc -O2 -static -o "$V/rkgame_wrap" "$V/_wrap.c" || exit 12
 say "3) stage SD"
 SD="$V/rootfs/mnt/sdcard/cubegm"
 mkdir -p "$SD/lib" "$SD/cores" "$V/rootfs/mnt/sdcard/003" "$SD/saves/003"
-cp -f "$A/sdcard/driver.so" "$A/sdcard/icube" "$SD/" 2>/dev/null || true
-chmod +x "$SD/icube"
+# driver.so 与 golden/sdcard_min/driver.so 同 sha（16bbf93d…）⇒ bootchain 里没有就用 golden 的
+if [ -f "$A/sdcard/driver.so" ]; then cp -f "$A/sdcard/driver.so" "$SD/"; else cp -f "$SDMIN/driver.so" "$SD/"; fi
+[ -f "$A/sdcard/icube" ] && cp -f "$A/sdcard/icube" "$SD/"
+chmod +x "$SD/icube" 2>/dev/null || true
+[ -s "$SD/driver.so" ] || { echo "  !! driver.so missing"; exit 12; }
+[ -s "$SD/icube" ] || { echo "  !! icube missing"; exit 12; }
 for f in ui_cn.zip font.ttf joystick.zip setting.xml favorites.lst recent.lst menu.log fileinfo \
          Back_In_The_City.mp3 Button1.wav chord.wav; do
     [ -f "$SDMIN/$f" ] && cp -f "$SDMIN/$f" "$SD/$f"
