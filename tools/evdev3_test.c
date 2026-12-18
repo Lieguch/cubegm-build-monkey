@@ -57,6 +57,16 @@ static int hex4v(const char *s)
     return v;
 }
 
+/* R559: mirror product cgm_ax_enc (sign*(N+1); -0->-1 +0->+1; 0=无) */
+static int ax_enc_t(const char *txt)
+{
+    int v = atoi(txt);
+    if (!txt || !txt[0]) return 0;
+    if (txt[0] == '-') return (v == 0) ? -1 : v - 1;
+    if (txt[0] == '+') return (v == 0) ? 1 : v + 1;
+    return v > 0 ? v + 1 : 0;
+}
+
 static int key_slot_t(const char *k)
 {
     static const char *names[12] = { "b","a","y","x","l","r","l2","r2","l3","r3","sel","st" };
@@ -121,12 +131,12 @@ static int db_parse(const char *ln, db_row_t *r)
             if (!strcmp(eq + 1, "h0right")) r->hat_rt = 1;
             else if (atoi(eq + 1) > 0) r->btn_rt = atoi(eq + 1);
         }
-        else if (!strcmp(tok, "l2_ax")) r->ax_l2 = atoi(eq + 1);
-        else if (!strcmp(tok, "r2_ax")) r->ax_r2 = atoi(eq + 1);
-        else if (!strcmp(tok, "up_ax")) r->ax_up = atoi(eq + 1);
-        else if (!strcmp(tok, "dn_ax")) r->ax_dn = atoi(eq + 1);
-        else if (!strcmp(tok, "lf_ax")) r->ax_lf = atoi(eq + 1);
-        else if (!strcmp(tok, "rt_ax")) r->ax_rt = atoi(eq + 1);
+        else if (!strcmp(tok, "l2_ax")) r->ax_l2 = ax_enc_t(eq + 1);
+        else if (!strcmp(tok, "r2_ax")) r->ax_r2 = ax_enc_t(eq + 1);
+        else if (!strcmp(tok, "up_ax")) r->ax_up = ax_enc_t(eq + 1);
+        else if (!strcmp(tok, "dn_ax")) r->ax_dn = ax_enc_t(eq + 1);
+        else if (!strcmp(tok, "lf_ax")) r->ax_lf = ax_enc_t(eq + 1);
+        else if (!strcmp(tok, "rt_ax")) r->ax_rt = ax_enc_t(eq + 1);
         else if ((s = key_slot_t(tok)) >= 0) r->btn[s] = atoi(eq + 1);
     }
     return 0;
@@ -211,7 +221,7 @@ static int make_pad(pad_t *p, const db_row_t *r, int idx, int db_idx)
         int maxd = 0, ai;
         int axv[6] = { r->ax_up, r->ax_dn, r->ax_lf, r->ax_rt, r->ax_l2, r->ax_r2 };
         for (i = 0; i < 6; i++) {
-            int v = axv[i] < 0 ? -axv[i] : axv[i];
+            int v = axv[i] < 0 ? -axv[i] - 1 : (axv[i] - 1);  /* sign*(N+1) 解码 */
             if (v > maxd) maxd = v;
         }
         for (ai = 0; ai <= maxd; ai++) {
@@ -417,12 +427,12 @@ int main(int argc, char **argv)
                 if (r->btn_lf >= 0) { pb[np].kind = 0; pb[np].code = (unsigned short)(BTN_MISC + r->btn_lf); pb[np].val = 1; pb[np].expect = 0x80; pb[np].name = "lf"; np++; }
                 if (r->btn_rt >= 0) { pb[np].kind = 0; pb[np].code = (unsigned short)(BTN_MISC + r->btn_rt); pb[np].val = 1; pb[np].expect = 0x20; pb[np].name = "rt"; np++; }
                 if (r->hat_up) { pb[np].kind = 1; pb[np].code = ABS_HAT0Y; pb[np].val = -1; pb[np].expect = 0x10; pb[np].name = "hat-up"; np++; }
-                if (r->ax_up) { pb[np].kind = 1; pb[np].code = (unsigned short)(r->ax_up < 0 ? -r->ax_up : r->ax_up); pb[np].val = r->ax_up < 0 ? -20000 : 20000; pb[np].expect = 0x10; pb[np].name = "ax-up"; np++; }
-                if (r->ax_dn) { pb[np].kind = 1; pb[np].code = (unsigned short)(r->ax_dn < 0 ? -r->ax_dn : r->ax_dn); pb[np].val = r->ax_dn < 0 ? -20000 : 20000; pb[np].expect = 0x40; pb[np].name = "ax-dn"; np++; }
-                if (r->ax_lf) { pb[np].kind = 1; pb[np].code = (unsigned short)(r->ax_lf < 0 ? -r->ax_lf : r->ax_lf); pb[np].val = r->ax_lf < 0 ? -20000 : 20000; pb[np].expect = 0x80; pb[np].name = "ax-lf"; np++; }
-                if (r->ax_rt) { pb[np].kind = 1; pb[np].code = (unsigned short)(r->ax_rt < 0 ? -r->ax_rt : r->ax_rt); pb[np].val = r->ax_rt < 0 ? -20000 : 20000; pb[np].expect = 0x20; pb[np].name = "ax-rt"; np++; }
-                if (r->ax_l2) { pb[np].kind = 1; pb[np].code = (unsigned short)(r->ax_l2 < 0 ? -r->ax_l2 : r->ax_l2); pb[np].val = r->ax_l2 < 0 ? -20000 : 20000; pb[np].expect = 0x100; pb[np].name = "ax-l2"; np++; }
-                if (r->ax_r2) { pb[np].kind = 1; pb[np].code = (unsigned short)(r->ax_r2 < 0 ? -r->ax_r2 : r->ax_r2); pb[np].val = r->ax_r2 < 0 ? -20000 : 20000; pb[np].expect = 0x200; pb[np].name = "ax-r2"; np++; }
+                if (r->ax_up) { pb[np].kind = 1; pb[np].code = (unsigned short)(r->ax_up < 0 ? -r->ax_up - 1 : r->ax_up - 1); pb[np].val = r->ax_up < 0 ? -20000 : 20000; pb[np].expect = 0x10; pb[np].name = "ax-up"; np++; }
+                if (r->ax_dn) { pb[np].kind = 1; pb[np].code = (unsigned short)(r->ax_dn < 0 ? -r->ax_dn - 1 : r->ax_dn - 1); pb[np].val = r->ax_dn < 0 ? -20000 : 20000; pb[np].expect = 0x40; pb[np].name = "ax-dn"; np++; }
+                if (r->ax_lf) { pb[np].kind = 1; pb[np].code = (unsigned short)(r->ax_lf < 0 ? -r->ax_lf - 1 : r->ax_lf - 1); pb[np].val = r->ax_lf < 0 ? -20000 : 20000; pb[np].expect = 0x80; pb[np].name = "ax-lf"; np++; }
+                if (r->ax_rt) { pb[np].kind = 1; pb[np].code = (unsigned short)(r->ax_rt < 0 ? -r->ax_rt - 1 : r->ax_rt - 1); pb[np].val = r->ax_rt < 0 ? -20000 : 20000; pb[np].expect = 0x20; pb[np].name = "ax-rt"; np++; }
+                if (r->ax_l2) { pb[np].kind = 1; pb[np].code = (unsigned short)(r->ax_l2 < 0 ? -r->ax_l2 - 1 : r->ax_l2 - 1); pb[np].val = r->ax_l2 < 0 ? -20000 : 20000; pb[np].expect = 0x100; pb[np].name = "ax-l2"; np++; }
+                if (r->ax_r2) { pb[np].kind = 1; pb[np].code = (unsigned short)(r->ax_r2 < 0 ? -r->ax_r2 - 1 : r->ax_r2 - 1); pb[np].val = r->ax_r2 < 0 ? -20000 : 20000; pb[np].expect = 0x200; pb[np].name = "ax-r2"; np++; }
                 if (np > 6) np = 6;   /* 每轮每台最多 6 个探针，控制日志与时间 */
                 for (pi = 0; pi < np; pi++) {
                     if (p->fd < 0) break;
