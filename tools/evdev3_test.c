@@ -390,6 +390,32 @@ int main(int argc, char **argv)
     printf("EV3 READY 3 pads created; injecting events\n");
     fflush(stdout);
 
+    /* ★ R560（P1-4）：SYN_DROPPED 触发 burst —— EV3_BURST_AT 秒后向 pad0 一次性
+     *   灌 EV3_BURST_N 个事件（无间隔写 uinput）。内核 evdev client 缓冲仅 64
+     *   事件，rkgame 两次 poll 之间灌入远超 64 ⇒ 溢出 ⇒ 内核标 SYN_DROPPED；
+     *   产品 ev_resync() 应打出 IOEV tag=E a=0x0a，且 EVIOCGKEY 重同步后后续
+     *   位域注入仍正确（evdev3_assert.py --require-drop 机械核对）。
+     *   用 keep-alive 未映射键（profile 不引用 ⇒ 无 RK 位），不污染位域断言。 */
+    {
+        const char *ba = getenv("EV3_BURST_AT");
+        if (ba && *ba) {
+            int at = atoi(ba);
+            const char *bn = getenv("EV3_BURST_N");
+            int n = (bn && *bn) ? atoi(bn) : 400;
+            unsigned short kc = (unsigned short)(BTN_MISC + pads[0].maxidx + 2);
+            int k;
+            printf("EV3 BURST_ARM pad0 at=%ds n=%d key=0x%04x\n", at, n, kc);
+            fflush(stdout);
+            sleep((unsigned)at);
+            for (k = 0; k < n; k++) {
+                emit_key(&pads[0], kc, k & 1);
+                emit_syn(&pads[0]);
+            }
+            printf("EV3 BURST pad0 events=%d done\n", n * 2);
+            fflush(stdout);
+        }
+    }
+
     /* ★ R557（审计 P0-4）：位域级注入 —— 按 profile 的映射逐键注入，并打印
      *   `EV3 PRESS pad<i> name=<标签> code=0x.. kind=key|axis expect=0x<RK位>`
      *   供 evdev3_assert.py 与产品 IOEV tag=K/k（ReadJoystickProc 探针）逐键对账。

@@ -944,6 +944,7 @@ unsigned int cgm_evdev_poll(int slot)
         struct input_event batch[32];
         int dropped = 0;
         int total = 0;
+        int ndrop = 0;      /* ★ R560：本 poll 看到的 SYN_DROPPED 次数 */
         for (;;) {
             ssize_t n = read(g_fd[slot], batch, sizeof batch);
             if (n < 0) {
@@ -967,6 +968,7 @@ unsigned int cgm_evdev_poll(int slot)
                     const struct input_event *e = &batch[i];
                     if (e->type == EV_SYN && e->code == SYN_DROPPED) {
                         dropped = 1;
+                        ndrop++;
                         total++;
                         continue;
                     }
@@ -980,7 +982,14 @@ unsigned int cgm_evdev_poll(int slot)
                 }
             }
         }
+        /* ★ R560（P1-4 观测缺口根治）：旧代码只在"批次末仍处丢弃态"才 ev_resync+打点
+         *   ⇒ 内核确实发了 SYN_DROPPED 且丢弃区段在本批内闭合时，探针一行不发
+         *   （_r560b 实测 DROPPED=0 而 DRAINED=382 假象）。现在：只要本 poll
+         *   见过 SYN_DROPPED 就打点（b = slot<<8 | 次数），丢弃区段闭合与否
+         *   不影响观测；resync 时机不变（EVIOCGKEY 读的是内核当前态，时机等价）。 */
         if (dropped) ev_resync(slot);
+        if (ndrop > 0)
+            CGM_EV_TRACE(CGM_EV_DROPPED, (unsigned)((slot << 8) | (unsigned)(ndrop & 0xff)));
         if (total > 0)
             CGM_EV_TRACE(CGM_EV_DRAINED, (unsigned)((slot << 8) | (unsigned)(total & 0xff)));
     }

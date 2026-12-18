@@ -35,6 +35,7 @@ def main():
     path = sys.argv[1]
     require_alive = "--require-alive" in sys.argv[2:]
     require_bits = "--require-bits" in sys.argv[2:]
+    require_drop = "--require-drop" in sys.argv[2:]
     raw = open(path, "rb").read().decode("utf-8", "replace")
     lines = [ln.rstrip("\r") for ln in raw.split("\n")]
 
@@ -46,6 +47,21 @@ def main():
             fails.append(label)
 
     print("== evdev3_assert: %s ==" % path)
+
+    # ---- 0b. (--require-drop, R560/P1-4) SYN_DROPPED 用例机械判定
+    if require_drop:
+        drop_idx = [i for i, ln in enumerate(lines) if "tag=E a=0x0000000a" in ln]
+        chk(len(drop_idx) >= 1, "SYN_DROPPED seen by product (IOEV tag=E a=0x0a)",
+            "count=%d" % len(drop_idx))
+        chk(any("EV3 BURST pad0 events=" in ln for ln in lines), "harness burst executed (EV3 BURST)")
+        chk(any("EV3 BURST_ARM" in ln for ln in lines), "burst armed (EV3 BURST_ARM)")
+        if drop_idx:
+            last = max(drop_idx)
+            post_press = any("EV3 PRESS" in ln for ln in lines[last:])
+            post_k = any(re.search(r"IOEV tag=[Kk] (a|b)=0x0*[1-9a-fA-F]", ln) for ln in lines[last:])
+            chk(post_press and post_k,
+                "post-drop recovery: PRESS + nonzero K/k after last DROPPED",
+                "press=%s k=%s" % (post_press, post_k))
 
     # ---- 1. boot chain skeleton
     for pat in (r"rkgame v1\.42", r"open driver\.so sucess", r"open drm!", r"root_path:/mnt/sdcard"):

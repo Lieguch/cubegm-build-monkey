@@ -6,6 +6,7 @@
 # NOTE (measured): guest clock ~0.55-0.6x host; watchdog at guest SECS/2-15 (>=30).
 set -e
 PASS="${1:-1}"; SECS="${2:-210}"
+BURST_AT="${EV3_BURST_AT:-}"; BURST_N="${EV3_BURST_N:-}"
 cd /tmp/cgm
 echo "R558v3 PASS=$PASS SECS=$SECS $(date -u +%FT%TZ)"
 
@@ -68,10 +69,10 @@ case "$1" in
   log "--- /dev ---"; ls /dev/dri /dev/input /dev/snd 2>&1
   if [ -x /evdev3_test ]; then
     log "EV3 launch"
-    /evdev3_test /sdcard/cubegm/controller_db.txt > /dev/console 2>&1 &
+    EV3_BURST_AT=__BURSTAT__ EV3_BURST_N=__BURSTN__ /evdev3_test /sdcard/cubegm/controller_db.txt > /dev/console 2>&1 &
   fi
   ( while [ ! -f /sdcard/cubegm/_diag/trace.log ]; do sleep 1; done
-    tail -c +0 -f /sdcard/cubegm/_diag/trace.log | grep -aE "tag=[Kk]|[Ss]ram|\.srm|flush|load|slot|fail|root.dat|langrisser" > /dev/console 2>&1 ) &
+    tail -c +0 -f /sdcard/cubegm/_diag/trace.log | grep -aE "tag=[EKk]|[Ss]ram|\.srm|flush|load|slot|fail|root.dat|langrisser" > /dev/console 2>&1 ) &
   ( sleep 30; echo "EV3W TICK 30"; ps | grep -E "rkgame|icube" | grep -v grep ) > /dev/console 2>&1 &
   ( sleep __SRMWAIT__; echo "EV3W SRM_BEGIN"
     if [ -f /sdcard/cubegm/saves/003/langrisser2.srm ]; then
@@ -90,6 +91,8 @@ EOS
 SRMWAIT=$((SECS / 2 - 15))
 [ "$SRMWAIT" -lt 30 ] && SRMWAIT=30
 sed -i "s/__SRMWAIT__/$SRMWAIT/" rootfs/etc/init.d/S00cgmmod
+sed -i "s/__BURSTAT__/$BURST_AT/" rootfs/etc/init.d/S00cgmmod
+sed -i "s/__BURSTN__/$BURST_N/" rootfs/etc/init.d/S00cgmmod
 chmod +x rootfs/etc/init.d/S00cgmmod
 echo "WATCHDOG_WAIT_GUEST=$SRMWAIT"
 
