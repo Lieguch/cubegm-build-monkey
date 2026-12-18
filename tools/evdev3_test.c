@@ -339,6 +339,37 @@ static void emit_syn(pad_t *p)
     (void)write(p->fd, &ev, sizeof ev);
 }
 
+/* ★ R563（P2-2b）：SYN_DROPPED 触发器 —— 从 round 循环里调用（不再 sleep 阻塞注入）。
+ *   为什么移到循环内：旧版把 burst 放在 PRESS 注入循环**之前**并 sleep(at) ⇒
+ *   sleep 期间一个 PRESS 都不发（box 自测 75s 只跑出 12 个 PRESS ⇒ 位域漏 1 项）。
+ *   现在：第 burst_round 轮开始前触发 pump_burst()，注入与 burst 互不阻塞。
+ *   触发方式（R560 实测有效）：一次 write(4096 事件) —— uinput_write 在内核循环里
+ *   整段注入，客户端缓冲 roundup_pow_of_two(max(hint*8,64))（手柄 64~256）必然写满
+ *   ⇒ 内核在 tail 处写 SYN_DROPPED ⇒ 产品 ev_resync() 打 IOEV tag=E a=0x0a。
+ *   键用 ka_code（已注册、profile 未引用 ⇒ 无 RK 位，不污染位域断言）。 */
+static void pump_burst(pad_t *p)
+{
+    static struct input_event big[4096];
+    size_t bw = 0;
+    int j, r2;
+    if (p->fd < 0) return;
+    for (j = 0; j < 4096; j += 2) {
+        big[j].type = EV_KEY; big[j].code = p->ka_code;
+        big[j].value = (j >> 1) & 1;
+        big[j + 1].type = EV_SYN; big[j + 1].code = SYN_REPORT;
+        big[j + 1].value = 0;
+    }
+    for (r2 = 0; r2 < 3; r2++) {
+        ssize_t w = write(p->fd, big, sizeof big);
+        printf("EV3 BURSTW pad0 round%d wrote=%zd\n", r2, w);
+        fflush(stdout);
+        usleep(20000);
+        if (w > 0) bw += (size_t)w;
+    }
+    printf("EV3 BURST pad0 wrote_events=%zu\n", bw / sizeof(struct input_event));
+    fflush(stdout);
+}
+
 int main(int argc, char **argv)
 {
     const char *dbp = (argc > 1) ? argv[1] : "/sdcard/cubegm/controller_db.txt";
@@ -408,52 +439,6 @@ int main(int argc, char **argv)
     printf("EV3 READY 3 pads created; injecting events\n");
     fflush(stdout);
 
-    /* ★ R560（P1-4）：SYN_DROPPED 触发 burst —— EV3_BURST_AT 秒后向 pad0 一次性
-     *   灌 EV3_BURST_N 个事件（无间隔写 uinput）。内核 evdev client 缓冲仅 64
-     *   事件，rkgame 两次 poll 之间灌入远超 64 ⇒ 溢出 ⇒ 内核标 SYN_DROPPED；
-     *   产品 ev_resync() 应打出 IOEV tag=E a=0x0a，且 EVIOCGKEY 重同步后后续
-     *   位域注入仍正确（evdev3_assert.py --require-drop 机械核对）。
-     *   用 keep-alive 未映射键（profile 不引用 ⇒ 无 RK 位），不污染位域断言。 */
-    {
-        const char *ba = getenv("EV3_BURST_AT");
-        if (ba && *ba) {
-            int at = atoi(ba);
-            const char *bn = getenv("EV3_BURST_N");
-            int n = (bn && *bn) ? atoi(bn) : 400;
-            unsigned short kc = pads[0].ka_code;   /* R560: 已注册键 ⇒ 真实入队 */
-            int k;
-            printf("EV3 BURST_ARM pad0 at=%ds n=%d key=0x%04x\n", at, n, kc);
-            fflush(stdout);
-            sleep((unsigned)at);
-            /* ★ R560：单 write 批量注入 —— uinput_write 在内核循环里整段注入，
-             *   一次 write(4096 事件) 对客户端缓冲(roundup_pow_of_two(max(hint*8,64))，
-             *   手柄典型 64~256)必然写满 ⇒ SYN_DROPPED，与读者排空速率无关。
-             *   （逐条 write 会被产品 drain 循环实时消化，_r560c 实测 40000 事件
-             *   DROPPED=0 —— reader 每 syscall 收 32 事件，速率胜过逐条写。） */
-            {
-                static struct input_event big[4096];
-                size_t bw = 0;
-                int j, round2;
-                for (j = 0; j < 4096; j += 2) {
-                    big[j].type = EV_KEY; big[j].code = kc;
-                    big[j].value = (j >> 1) & 1;
-                    big[j + 1].type = EV_SYN; big[j + 1].code = SYN_REPORT;
-                    big[j + 1].value = 0;
-                }
-                for (round2 = 0; round2 < 3; round2++) {
-                    ssize_t w = write(pads[0].fd, big, sizeof big);
-                    printf("EV3 BURSTW pad0 round%d wrote=%zd\n", round2, w);
-                    fflush(stdout);
-                    usleep(20000);
-                    if (w > 0) bw += (size_t)w;
-                }
-                printf("EV3 BURST pad0 wrote_events=%zu\n", bw / sizeof(struct input_event));
-                fflush(stdout);
-            }
-            (void)n; (void)k;
-        }
-    }
-
     /* ★ R557（审计 P0-4）：位域级注入 —— 按 profile 的映射逐键注入，并打印
      *   `EV3 PRESS pad<i> name=<标签> code=0x.. kind=key|axis expect=0x<RK位>`
      *   供 evdev3_assert.py 与产品 IOEV tag=K/k（ReadJoystickProc 探针）逐键对账。
@@ -463,7 +448,15 @@ int main(int argc, char **argv)
      *   只为证明事件队列在流动（DRAINED），不污染位域断言。 */
     {
         int round;
+        const char *ba = getenv("EV3_BURST_AT");
+        int burst_round = (ba && *ba) ? atoi(ba) : -1;   /* ★ R563：这里的值 = round 序号（不是秒） */
+        if (burst_round >= 0)
+            printf("EV3 BURST_ARM pad0 round=%d key=0x%04x\n", burst_round, pads[0].ka_code);
         for (round = 0;; round++) {
+            if (burst_round >= 0 && round == burst_round) {
+                pump_burst(&pads[0]);
+                burst_round = -2;   /* 只打一次 */
+            }
             for (i = 0; i < 3; i++) {
                 db_row_t *r = &cand[pick[i]];
                 pad_t *p = &pads[i];

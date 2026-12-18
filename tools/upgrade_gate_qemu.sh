@@ -4,8 +4,11 @@
 #
 # 覆盖（全部机械判定，退出码 0=全过 / 非0=失败）：
 #   evdev 门禁 : 原厂启动链 + 复刻 rkgame 产物 + 3 组随机手柄（uinput 真设备）
-#                → tools/evdev3_assert.py --require-alive --require-bits
-#                （位域断言需要 diag 产物；formal 产物只跑 --require-alive）
+#                → tools/evdev3_assert.py --require-alive --require-bits --require-drop
+#                （位域断言需要 diag 产物；formal 产物只跑基本项）
+#                ★ 含 SYN_DROPPED 用例：EV3_BURST_AT/EV3_BURST_N 驱动 uinput 批量注入
+#                  撑爆 evdev client 缓冲 ⇒ 内核 SYN_DROPPED ⇒ 产品 ev_resync
+#                  （断言要求 IOEV a=0x0a 在场 且 drop 之后位域仍正确）
 #   sram  门禁 : TWOPASS（自制 MD ROM 夹具，无商业 ROM）
 #                PASS1 新档 → .srm[0]==0xA5；PASS2 staged 0x5A → .srm[0]==0x5B
 #                判据证明「落盘 → 读回 → 再写回」（未读回则停在 0xA5）
@@ -229,12 +232,23 @@ if [ "$MODE" = "evdev" ] || [ "$MODE" = "all" ]; then
     chmod +x "$SD/rkgame.real"
     echo "  rkgame.real sha256=$(sha256sum "$SD/rkgame.real" | cut -d' ' -f1 | cut -c1-16)"
     rm -rf "$V/share"; mkdir -p "$V/share"
-    write_init "" "" 60
-    run_qemu "${CGM_GATE_SECS_EVDEV:-46}" "$V/boot_evdev.log"
+    # ★ R563（P2-2b）：SYN_DROPPED 用例纳入 evdev 门禁。
+    #   EV3_BURST_AT 现为 **round 序号**（evdev3_test 在注入循环第 N 轮开始前触发；
+    #   旧版是"sleep 秒数"，会阻塞 PRESS 注入 —— box 自测 75s 只出 12 个 PRESS）。
+    #   pump_burst() 一次 write(4096 事件) 批量灌 → uinput_write 内核循环整段注入
+    #   → 手柄 evdev client 缓冲(64~256)写满 → 内核打 SYN_DROPPED → 产品 ev_resync()
+    #   打 IOEV tag=E a=0x0a。断言 --require-drop：DROPPED 在场 + burst 已执行
+    #   + drop 之后仍有 EV3 PRESS 与非零 K/k（重同步后位域仍正确）。
+    BROUND="${CGM_GATE_BURST_ROUND:-1}"
+    BN="${CGM_GATE_BURST_N:-4096}"
+    write_init "$BROUND" "$BN" 60
+    run_qemu "${CGM_GATE_SECS_EVDEV:-60}" "$V/boot_evdev.log"
     # diag 产物才有 IOEV K/k 位域 → 自动判定；formal 产物只判基本项
     if grep -aq "### build=" "$V/boot_evdev.log" 2>/dev/null || grep -aq "IOEV tag=K" "$V/boot_evdev.log" 2>/dev/null; then
-        python3 "$ROOT/tools/evdev3_assert.py" "$V/boot_evdev.log" --require-alive --require-bits
+        python3 "$ROOT/tools/evdev3_assert.py" "$V/boot_evdev.log" --require-alive --require-bits --require-drop
     else
+        # formal 产物无 IOEV 探针 ⇒ --require-drop 无从判定（探针 diag-only）：
+        # 只判基本项。要跑 drop 门禁必须传 diag 产物（build-diag 的 rkgame.diag）。
         python3 "$ROOT/tools/evdev3_assert.py" "$V/boot_evdev.log" --require-alive
     fi
     EVRC=$?
