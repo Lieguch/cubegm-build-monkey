@@ -159,6 +159,7 @@ typedef struct {
     unsigned short vid, pid;
     char name[160];
     int maxidx;          /* R557：注册的按键序号上限（索引纯净） */
+    unsigned short ka_code;   /* R560: 已注册+未映射+不在fallback 的保活/burst键 */
 } pad_t;
 
 static int make_pad(pad_t *p, const db_row_t *r, int idx, int db_idx)
@@ -291,8 +292,25 @@ static int make_pad(pad_t *p, const db_row_t *r, int idx, int db_idx)
         ioctl(fd, UI_DEV_DESTROY); close(fd); return -1;
     }
     p->fd = fd;
-    printf("EV3 CREATE pad%d db_idx=%d profile='%s' vid:pid=%04x:%04x event=%s sysname=%s maxidx=%d\n",
-           idx, db_idx, p->name, p->vid, p->pid, p->devnode, want_sys, p->maxidx);
+    /* ★ R560：保活/burst 键选型 —— 必须**已注册**（input core 才放行）、**profile 不引用**
+     *   （无 RK 位）、**代码 < BTN_SOUTH(0x130)**（不在 map_fallback 表）。注册段
+     *   BTN_MISC..+maxidx（maxidx<=31 ⇒ 代码 <0x120）里选 profile 未引用的 dense 序号。
+     *   旧值 BTN_MISC+maxidx+2 未注册 ⇒ 内核丢 key 事件 ⇒ 孤立 SYN_REPORT 被 evdev
+     *   "drop empty SYN_REPORT"丢弃（kernel evdev.c evdev_pass_values 原文）⇒ 队列
+     *   从未真实流动，burst 从未触发 SYN_DROPPED（_r560d 实测 12288 事件零痕迹）。 */
+    {
+        int d, used, i2;
+        p->ka_code = 0;
+        for (d = 0; d <= p->maxidx; d++) {
+            used = 0;
+            for (i2 = 0; i2 < 12; i2++) if (r->btn[i2] == d) used = 1;
+            if (r->btn_up == d || r->btn_dn == d || r->btn_lf == d || r->btn_rt == d) used = 1;
+            if (!used) { p->ka_code = (unsigned short)(BTN_MISC + d); break; }
+        }
+        if (p->ka_code == 0) p->ka_code = (unsigned short)(BTN_MISC + p->maxidx);
+    }
+    printf("EV3 CREATE pad%d db_idx=%d profile='%s' vid:pid=%04x:%04x event=%s sysname=%s maxidx=%d ka=0x%04x\n",
+           idx, db_idx, p->name, p->vid, p->pid, p->devnode, want_sys, p->maxidx, p->ka_code);
     fflush(stdout);
     return 0;
 }
@@ -402,7 +420,7 @@ int main(int argc, char **argv)
             int at = atoi(ba);
             const char *bn = getenv("EV3_BURST_N");
             int n = (bn && *bn) ? atoi(bn) : 400;
-            unsigned short kc = (unsigned short)(BTN_MISC + pads[0].maxidx + 2);
+            unsigned short kc = pads[0].ka_code;   /* R560: 已注册键 ⇒ 真实入队 */
             int k;
             printf("EV3 BURST_ARM pad0 at=%ds n=%d key=0x%04x\n", at, n, kc);
             fflush(stdout);
@@ -497,9 +515,9 @@ int main(int argc, char **argv)
                 }
                 /* keep-alive：未映射键（无 RK 位）保活事件队列 */
                 if (p->fd >= 0) {
-                    emit_key(p, (unsigned short)(BTN_MISC + p->maxidx + 2), 1);
+                    emit_key(p, p->ka_code, 1);
                     emit_syn(p);
-                    emit_key(p, (unsigned short)(BTN_MISC + p->maxidx + 2), 0);
+                    emit_key(p, p->ka_code, 0);
                     emit_syn(p);
                 }
             }
