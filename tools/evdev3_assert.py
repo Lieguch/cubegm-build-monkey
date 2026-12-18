@@ -53,7 +53,8 @@ def main():
         drop_idx = [i for i, ln in enumerate(lines) if "tag=E a=0x0000000a" in ln]
         chk(len(drop_idx) >= 1, "SYN_DROPPED seen by product (IOEV tag=E a=0x0a)",
             "count=%d" % len(drop_idx))
-        chk(any("EV3 BURST pad0 events=" in ln for ln in lines), "harness burst executed (EV3 BURST)")
+        chk(any("EV3 BURST pad0 wrote_events=" in ln or "EV3 BURST pad0 events=" in ln
+                for ln in lines), "harness burst executed (EV3 BURST)")
         chk(any("EV3 BURST_ARM" in ln for ln in lines), "burst armed (EV3 BURST_ARM)")
         if drop_idx:
             last = max(drop_idx)
