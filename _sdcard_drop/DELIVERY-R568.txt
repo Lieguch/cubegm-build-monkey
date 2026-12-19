@@ -1,0 +1,46 @@
+================================================================
+DELIVERY-R568  (2026-12-19)  evdev 即插即用根治版（inotify 事件驱动）
+================================================================
+
+一、本轮修了什么
+  48号 trace 定量铁证：5 秒内 opendir 1121 / readdir 12278 / closedir 1115 /
+  SKIP_BACKOFF 1114 条 / readdir "event*" 4461 条 —— 每帧(15ms)×4 空闲 slot
+  全量扫 /dev/input 并逐条落 DIAG 日志 ⇒ 写风暴 / trace.log 损坏 / 开机卡死重启。
+  根治（src/upgrade/evdev_gamepad.c）：删除每帧目录扫描；改为
+  inotify_init1(IN_NONBLOCK|IN_CLOEXEC)+inotify_add_watch("/dev/input",
+  IN_CREATE|IN_DELETE|IN_ATTRIB|IN_MOVED_FROM|IN_MOVED_TO)，每帧只做一次非阻塞
+  read(inotify_fd)（无事件 EAGAIN 零成本），事件才 epoch++ 触发重扫；
+  SKIP_BACKOFF 改状态切换单发；inotify 失败退回旧逐帧枚举（功能不丢）。
+  另：音频 SoundPlay/AudioProcess 已回退到 1aafdb5a 基线（不再动原厂 1:1 文件）。
+  (commit ca67e5f5; CI run 50495855068 三 job 全 success)
+
+二、交付文件 (cubegm/ 下, 直接覆盖 SD 卡同名文件)
+  rkgame       5,485,816 B  sha256=86f1fda374a774fa78a48850a615d3d5962a8046aed7a2fc576e083948ea34df
+  rkgame.diag  5,544,980 B  sha256=25d806b4d6d2986aad136a2b932fbb4aa3f27f422e7174cba51ea97cb5e4e52a
+  controller_db.txt         sha256=f14edcfd58f3ad6a8f87278813ac4515026e690a34a722441a0acedb6fbbb8a4 (不变)
+  _diag/cfg.ini             level = 2 (不变)
+
+三、部署 (与 R566 相同)
+  1) SD 卡插入电脑, 打开 cubegm/ 目录
+  2) 覆盖 rkgame / rkgame.diag 两个文件 (原厂其余文件一律不动)
+  3) 弹出 SD 卡, 插回机器开机
+
+四、验收步骤 (T1-T4)
+  T1 开机进主菜单: 应有背景音乐, 反复进出"类型"分类页, 不死机不重启
+  T2 插入手柄A (任意型号): 菜单导航方向键/ABXY 即插即用
+  T3 再插入手柄B (不同型号): 1拖2 双人同玩 (P1=A, P2=B)
+  T4 诊断版取日志: rkgame.diag 启动约1分钟后关机, SD 卡 cubegm/_diag/ 下
+     取回 trace.log / crash.txt(若有) / env.txt / proc.txt 交回
+     判据: trace.log 含 "[evdev] slot0 打开" >= 1 行、IOEV tag=K/k >= 1 行、
+           IOEV tag=E a=0x00000002(SKIP) 应极少(<=8, 不再每帧刷屏)、
+           IOEV tag=E a=0x00000001(SCAN) 应有界(1..40)、
+           crash.txt 不应存在、trace.log 可完整复制
+
+五、门禁证据 (CI run 50495855068, HEAD ca67e5f5)
+  build-diag / build-upgrade / upgrade-gate 三 job 全 success
+  evdev: 3 随机手柄(Bliss-Box / retronicdesign / MAYFLASH) profile 逐字匹配,
+         位域 17/17 0->1->0, SYN_DROPPED 8 次恢复, guest trace readdir=0,
+         E codes: scan=12 skip=6 rescan=12 opened=3 dropped=12, 0 crash
+  SRAM : TWOPASS 16384/a5 -> staged -> 16384/5b, 0 crash
+  xref : diag+formal both 10/10 PASS; 单侧未建模 14/14 在台账内
+================================================================
