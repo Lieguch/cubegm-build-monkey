@@ -64,6 +64,16 @@ def main():
                 "post-drop recovery: PRESS + nonzero K/k after last DROPPED",
                 "press=%s k=%s" % (post_press, post_k))
 
+    # ---- 0c. (R568) 事件驱动热插拔：SKIP_BACKOFF(0x02) 不得每帧刷屏 ----
+    #   旧实现每帧每空闲槽都 opendir/readdir/closedir 并打一条 SKIP_BACKOFF
+    #   （48 号 trace：5 秒 1114 条），是写风暴来源。R568 改为 inotify 事件驱动后，
+    #   SKIP 只在"扫描→跳过"切换时打一条；且真实扫描(0x01)只发生在启动首帧与设备增删时。
+    skip_n = len(re.findall(r"IOEV tag=E a=0x00000002", raw))
+    scan_n = len(re.findall(r"IOEV tag=E a=0x00000001", raw))
+    rescan_n = len(re.findall(r"IOEV tag=E a=0x00000003", raw))
+    chk(skip_n <= 8, "hotplug: SKIP_BACKOFF not per-frame (<=8)", "skip=%d" % skip_n)
+    chk(1 <= scan_n <= 40, "hotplug: real scans bounded (1..40)", "scan=%d rescan=%d" % (scan_n, rescan_n))
+
     # ---- 1. boot chain skeleton
     for pat in (r"rkgame v1\.42", r"open driver\.so sucess", r"open drm!", r"root_path:/mnt/sdcard"):
         chk(any(re.search(pat, ln) for ln in lines), "bootchain /%s/" % pat)

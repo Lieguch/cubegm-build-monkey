@@ -40,6 +40,7 @@
 #include <errno.h>
 #include <sys/ioctl.h>
 #include <sys/stat.h>   /* R518：fstat 校验设备是否仍在（热插拔） */
+#include <sys/inotify.h> /* R568：事件驱动热插拔 —— 取代每帧 opendir/readdir 全量扫描 */
 #include <linux/input.h>
 #include <time.h>   /* time() —— cgm_evdev_open 失败退避的时间源（工厂侧已有此符号，不触「单侧未建模」门禁） */
 
@@ -164,10 +165,20 @@ static int g_axis_cal[4][CGM_AX_N][2];
  *   当前集合，slot1 紧接调用时指纹"无变化"⇒ SKIP_BACKOFF ⇒ 第二台设备永不枚举，
  *   slot1 落 jsN 兜底并在 GetJoystickConfig 附近崩。改为每槽一份基线：
  *   任一空闲槽发现节点集合相对**自己上次扫描**有增减 ⇒ 重扫。 */
-static unsigned long long g_dir_fp[4];           /* 每槽上次扫描的节点集合指纹 */
-static int       g_dir_fp_count[4];              /* 指纹对应的节点数 */
-static int       g_dir_seen[4];                  /* 每槽是否已采过样 */
 static unsigned  g_scan_gen;                     /* 每次真实扫描 +1（诊断用） */
+static unsigned  g_slot_epoch[4];                /* R568：每槽已消费的 hotplug_epoch（取代 readdir 指纹基线） */
+static int       g_dir_seen[4];                  /* 每槽是否已采过样 */
+/* ★ R568（根治写风暴/重启）：inotify 事件驱动热插拔。
+ *   旧实现每帧(15ms)×每空闲 slot 全量 opendir+readdir+closedir 扫描 /dev/input
+ *   （4 slot × 67Hz = 268 次/秒目录遍历，再叠加 DIAG 每 IO 落日志 ⇒ 写风暴 + CPU 饥饿
+ *   ⇒ 开机卡死重启 = 50 号症状）。根治：watch /dev/input 的 IN_CREATE/IN_DELETE/IN_ATTRIB，
+ *   每帧只做一次非阻塞 read(inotify_fd)（无事件即 EAGAIN 零成本），有事件才触发一次真实枚举。
+ *   依据：kernel inotify(7) man page；Android EventHub.cpp 同款 inotify_init+add_watch(IN_DELETE|IN_CREATE)。
+ *   设备 ldc glibc 2.29 / 内核 4.4.143 均支持 inotify（自 2.6.13）。 */
+static int g_inotify_fd = -1;
+static int g_inotify_wd = -1;                      /* watch 描述符；<0 = 尚未挂上（/dev/input 未出现）或 IN_IGNORED 后待重挂 */
+static int g_skip_logged[4];                       /* R568：每槽"无变化跳过"只在状态切换时打一条，禁止每帧刷屏 */
+static unsigned g_hotplug_epoch = 0;               /* 每次 inotify 观察到变化 +1；>0 即需至少一次真实枚举 */
 
 /* ---------------- 数据库 ---------------- */
 
@@ -512,37 +523,100 @@ static int input_list_events(char names[][16], int maxn)
     return n;
 }
 
-static unsigned long long input_dir_fp(int *out_count)
+/* ★ R568（根治）：inotify 事件驱动热插拔 —— 取代每帧 opendir/readdir 全量扫描。
+ *
+ *   旧实现（R550b）：每个空闲 slot 每帧（15ms）调一次 input_dir_fp()
+ *   ⇒ 每帧最多 4 次 opendir+readdir+closedir（真机 48 号 trace：opendir 1121 次 /
+ *   readdir 12278 次 / closedir 1115 次，5 秒内），叠加 DIAG 对每次 readdir/open/ioctl
+ *   落日志 ⇒ SD 卡写放大 + CPU 饥饿 ⇒ 写风暴 / trace.log 损坏 / 开机卡死重启。
+ *
+ *   根治：watch /dev/input 目录本身（内核 devtmpfs 创建/删除 eventN 节点时由
+ *   vfs_mknod/vfs_unlink → fsnotify 自动投递 IN_CREATE/IN_DELETE；设备拔出时 evdev
+ *   还会让已打开的 fd 在 read() 返回 -ENODEV，见内核 drivers/input/evdev.c evdev_read）。
+ *   每帧只做**一次**非阻塞 read(inotify_fd)（无事件即 EAGAIN，零扫描、零日志风暴），
+ *   有事件才递增 g_hotplug_epoch ⇒ 各 slot 按 epoch 比对后各做一次真实枚举。
+ *
+ *   依据（已联网核对原文）：
+ *     · kernel inotify(7)：inotify_init1(IN_NONBLOCK|IN_CLOEXEC)、
+ *       inotify_add_watch(dir, IN_CREATE|IN_DELETE|IN_MOVED_FROM|IN_MOVED_TO|IN_ATTRIB)
+ *     · kernel v4.4 drivers/base/devtmpfs.c handle_create() → vfs_mknod()、
+ *       handle_remove() → vfs_unlink()（均为正常 VFS 操作，触发目录 fsnotify 事件）
+ *     · kernel v4.4 drivers/input/evdev.c evdev_read()：!evdev->exist ⇒ return -ENODEV
+ *     · Android EventHub.cpp 同款 inotify_init + add_watch(DEVICE_PATH, IN_DELETE|IN_CREATE)
+ *   设备 glibc 2.29 / 内核 4.4.143 均支持 inotify（自 2.6.13）。
+ *
+ *   退化路径：若 inotify 初始化失败（理论不可达），input_dir_changed 返回 1 ⇒
+ *   退回旧的逐帧枚举行为（功能不丢，只丢"免扫描"优化）。 */
+static void hotplug_ensure(void)
 {
-    char names[16][16];
-    unsigned long long fp = 1469598103934665603ULL; /* FNV-1a 64 初值 */
-    int n = input_list_events(names, 16);
-    int i;
-    if (n < 0) { if (out_count) *out_count = -1; return 0; }
-    for (i = 0; i < n; i++) {
-        const char *s = names[i];
-        while (*s) { fp ^= (unsigned char)*s++; fp *= 1099511628211ULL; }
-        fp ^= 0xffULL; fp *= 1099511628211ULL;
+    if (g_inotify_fd < 0) {
+        /* 只用 inotify_init1(IN_NONBLOCK|IN_CLOEXEC)：设备 glibc 2.29 / 内核 4.4 自 2.6.13
+         * 即支持；失败（如内核裁掉 CONFIG_INOTIFY_USER）⇒ fd 保持 -1，input_dir_changed
+         * 返回 1 退回旧的逐帧枚举（功能不丢，只丢"免扫描"优化），不引入 fcntl 额外依赖。 */
+        g_inotify_fd = inotify_init1(IN_NONBLOCK | IN_CLOEXEC);
+        if (g_inotify_fd < 0) {
+            static int logged;
+            if (!logged) { logged = 1; RARCH_LOG("[evdev] inotify 初始化失败 errno=%d（退回逐帧枚举）\n", errno); }
+            return;
+        }
     }
-    if (out_count) *out_count = n;
-    return fp;
+    if (g_inotify_wd < 0) {
+        /* /dev/input 可能在启动早期尚未挂载/创建 ⇒ 每次调用轻量重试一次 add_watch，
+         * 一旦成功就不再进来（g_inotify_wd >= 0）。IN_IGNORED 后也会回到这里重挂。 */
+        g_inotify_wd = inotify_add_watch(g_inotify_fd, "/dev/input",
+                                         IN_CREATE | IN_DELETE | IN_ATTRIB
+                                         | IN_MOVED_FROM | IN_MOVED_TO);
+    }
+}
+
+/* 每帧最多调用一次（非阻塞）：排空 inotify 队列；有事件 ⇒ g_hotplug_epoch++。
+ * 无事件时仅一次 read()（EAGAIN）返回。 */
+static void hotplug_drain(void)
+{
+    char buf[4096] __attribute__((aligned(8)));
+    ssize_t n;
+    if (g_inotify_fd < 0) return;
+    for (;;) {
+        n = read(g_inotify_fd, buf, sizeof buf);
+        if (n <= 0) {
+            if (n < 0 && errno == EINTR) continue;
+            break;                               /* EAGAIN（无事件）或真实错误：本轮结束 */
+        }
+        {
+            /* 检查控制事件：IN_IGNORED（watch 被内核移除，如 /dev/input 被重建/卸载）
+             * ⇒ 置 wd=-1，下次 hotplug_ensure 自动重挂。IN_Q_OVERFLOW 无需特殊处理：
+             * 本次 read 已让 epoch++ ⇒ 各 slot 会做一次完整重枚举。 */
+            ssize_t off = 0;
+            while (off + (ssize_t)sizeof(struct inotify_event) <= n) {
+                const struct inotify_event *ie =
+                    (const struct inotify_event *)(buf + off);
+                if (ie->mask & (IN_IGNORED | IN_DELETE_SELF | IN_MOVE_SELF | IN_UNMOUNT))
+                    g_inotify_wd = -1;
+                off += (ssize_t)sizeof(struct inotify_event) + (ssize_t)ie->len;
+            }
+        }
+        g_hotplug_epoch++;
+    }
 }
 
 static int input_dir_changed(int slot)
 {
-    int n = 0;
-    unsigned long long fp = input_dir_fp(&n);
-    if (n < 0) return 1;                       /* 拿不到信息 ⇒ 保守重扫 */
-    if (!g_dir_seen[slot]) return 1;
-    return (fp != g_dir_fp[slot] || n != g_dir_fp_count[slot]);
+    hotplug_ensure();
+    if (slot == 0) hotplug_drain();              /* ReadJoystickProc 固定按 0..3 顺序调，slot0 即每帧一次 */
+    if (g_inotify_fd < 0) return 1;              /* 无 inotify ⇒ 退回逐帧枚举（旧行为，不丢功能） */
+    if (g_inotify_wd < 0) return 1;              /* /dev/input 尚不可 watch ⇒ 继续探测 */
+    if (!g_dir_seen[slot]) return 1;             /* 首帧：必须采样一次 */
+    if (g_hotplug_epoch != g_slot_epoch[slot]) return 1;   /* 硬件增删事件 ⇒ 重扫 */
+    return 0;
 }
 
-/* 扫描完成后刷新该槽基线（覆盖扫描期间的增删）；指纹计算本身只做 readdir 取名 */
+/* 扫描完成后记下"已消费到 hotplug_epoch"，供下次比对（不再做 readdir 指纹） */
 static void input_dir_capture(int slot)
 {
-    int n = 0;
-    unsigned long long fp = input_dir_fp(&n);
-    if (n >= 0) { g_dir_fp[slot] = fp; g_dir_fp_count[slot] = n; g_dir_seen[slot] = 1; }
+    if (g_hotplug_epoch == 0) g_hotplug_epoch = 1;     /* 确保首帧基线非 0 */
+    g_slot_epoch[slot] = g_hotplug_epoch;
+    g_dir_seen[slot] = 1;
+    g_skip_logged[slot] = 0;
 }
 
 int cgm_evdev_open(int slot)
@@ -561,9 +635,12 @@ int cgm_evdev_open(int slot)
          *   /dev/input 的 mtime/ctime 只在设备节点增删时变：未变时**根本不进扫描循环**。 */
         int changed = input_dir_changed(slot);
         if (!changed) {
-            CGM_EV_TRACE(CGM_EV_SKIP_BACKOFF, slot);
+            /* ★ R568：只在"刚扫描过→首次跳过"时打一条；每帧都打 = 4 条/帧 ≈ 268 行/秒
+             *   的 DIAG 写入（48 号 trace 的 E a=0x02 共 1114 条），是写风暴的一部分。 */
+            if (!g_skip_logged[slot]) { g_skip_logged[slot] = 1; CGM_EV_TRACE(CGM_EV_SKIP_BACKOFF, slot); }
             return g_fd[slot];   /* 无变化 ⇒ 不扫（无空转、无迟滞窗） */
         }
+        g_skip_logged[slot] = 0;
         CGM_EV_TRACE(CGM_EV_RESCAN, slot);
     }
     /* ★★★ R272（回退到第 6 轮形态）：这里曾有"失败退避 1 s"的早退。
@@ -908,6 +985,9 @@ unsigned int cgm_evdev_poll(int slot)
     struct input_event ev;
     ssize_t n;
     if (slot < 0 || slot > 3) return 0;
+    /* ★ R568：slot0 每帧排空一次 inotify（即使 slot0 已打开设备也走这里）——
+     * ReadJoystickProc 固定按 slot0..3 顺序调用，保证每帧恰好一次非阻塞 read。 */
+    if (slot == 0) { hotplug_ensure(); hotplug_drain(); }
     if (g_fd[slot] < 0) { (void)cgm_evdev_open(slot); return (int)g_key[slot]; }
     /* ★★★ R518 根修「换手柄后黑屏且无效 / 插回原手柄也失效」（42 轮实测）：
      *   旧实现在 g_fd[slot] >= 0 时**永远不重新枚举**，只有 read 返回 ENODEV/EIO 才 close。
