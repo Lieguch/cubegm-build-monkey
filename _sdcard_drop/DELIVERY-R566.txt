@@ -1,0 +1,44 @@
+================================================================
+DELIVERY-R566  (2026-12-19)  48/49号真机崩溃链根治版 + DIAG 降写风暴
+================================================================
+
+一、本轮修了什么（主次已分清）
+  【主根因】evdev 即插即用本身在 QEMU 门禁已 29/29 全绿；
+           真机"两种手柄偶发1-2次反应"的真凶是：音频线程崩溃拖死进程。
+  - crash.txt 铁证（48/49 两次同源同构）：
+      pc=libc memcpy, lr=005c6e18=Mp3DecodeLoop+0x134, r0=0(dest=NULL)
+      49号 r6/r4=b49f4008 = 源MP3数据被当"播放器结构"解引用
+  - 根因：SoundPlay 的 MP3 分支先写 SoundPlayer[slot].0=源MP3指针、.4=1，
+    之后才覆盖 .0=真正的播放器结构 ⇒ 音频线程在半初始化窗口内解引用 ⇒ 崩溃。
+  - 修复：播放器结构全部字段先在私有内存初始化，release 内存屏障(dmb ish)后
+    .0 最后一次性发布（publication safety）。
+  - 附带：DIAG 日志级别 level=3 降到 level=2（去掉 malloc/free 明细写，
+    消除写风暴导致的 trace.log 损坏）。R565 的第二路音效索引修复一并保留。
+
+二、交付文件 (cubegm/ 下，直接覆盖 SD 卡同名文件；原厂其余文件一律不动)
+  rkgame       5,481,416 B  sha256=3891afe78e076fd16189f14b480c691733072335f7ee4a9c5ca0c934d28d74c0
+  rkgame.diag  5,544,676 B  sha256=8fea42f019f6ea14c84eaa1cd2a6ee983d7e1a73d189a54118e3239989ddc330
+  controller_db.txt         sha256=f14edcfd58f3ad6a8f87278813ac4515026e690a34a722441a0acedb6fbbb8a4 (不变)
+  _diag/cfg.ini             level = 2  (已降级，消除写风暴)
+
+三、部署（与 R564/R565 相同）
+  1) SD 卡插入电脑，打开 cubegm/ 目录
+  2) 覆盖 rkgame / rkgame.diag 两个文件
+  3) 若 _diag/cfg.ini 存在旧 level=3，用本包内的覆盖；否则忽略
+  4) 弹出 SD，插回机器开机
+
+四、验收 T1-T4（真机最后验收）
+  T1 开机进主菜单：有背景音乐，反复进出"类型"分类页，不死机不重启（旧版 5.3s 必崩点已修）
+  T2 插入手柄A（任意型号）：菜单方向键/ABXY 即插即用，持续正常
+  T3 再插手柄B（不同型号）：1拖2 双人同玩 P1=A P2=B
+  T4 取日志：rkgame.diag 启动约1分钟后关机，SD 卡 cubegm/_diag/ 下取回
+     trace.log / crash.txt(若有) / env.txt / proc.txt 交回
+     判据：trace.log 含 "[evdev] slot0 打开" >=1、IOEV tag=K/k >=1、
+           无 crash.txt；trace.log 应可完整复制（不再写风暴损坏）
+
+五、门禁证据（CI run 50475087977, HEAD 41972d6b）
+  build-diag / build-upgrade / upgrade-gate 三 job 全 success
+  evdev：3 随机手柄 profile 匹配 + 位域 18/18 + SYN_DROPPED 重同步恢复 + 0 崩溃
+  SRAM ：TWOPASS 16384/a5 -> staged -> 16384/5b，0 crash
+  xref ：diag+formal both 10/10 PASS
+================================================================
