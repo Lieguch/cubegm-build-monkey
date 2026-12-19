@@ -48,8 +48,12 @@ void AudioProcess(void)
   if (((SoundPlayer_blob)._0_4_ != 0) && ((SoundPlayer_blob)._32_4_ = 0, (SoundPlayer_blob)._4_4_ == 1)) {
     Mp3DecodeLoop(0);
   }
+  /* ★ R565（48 号真机 crash.txt 实证）：第二路是 36 字节之外的独立播放器，
+   *   原厂 Ghidra 伪代码把第二处也写成 0，重建照搬后会用 slot0 的 MP3 decoder
+   *   解码 slot1 的音效；slot0 尚未发布时直接 memcpy(NULL,...)（pc=memcpy、lr=Mp3DecodeLoop）。
+   *   两路 SoundPlayer 各自按自己的索引解码，不允许混用。 */
   if (((SoundPlayer_blob)._36_4_ != 0) && ((SoundPlayer_blob)._68_4_ = 0, (SoundPlayer_blob)._40_4_ == 1)) {
-    Mp3DecodeLoop(0);
+    Mp3DecodeLoop(1);
   }
   fVar18 = 0.0;
   local_74 = SoundBuffer;
