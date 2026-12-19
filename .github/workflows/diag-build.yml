@@ -17,6 +17,10 @@ on:
     paths:
       - 'src/diag/**'
       - 'src/upgrade/**'
+      # ★ R565：诊断/交付产物由 src/proprietary 的专有函数直接编出 ——
+      #   专有源码（如 AudioProcess 通道索引修复）改了不触发 = 产物与源码脱节的假绿。
+      - 'src/proprietary/**'
+      - 'src/compat/**'
       - 'tools/build_diag.sh'
       - 'tools/diag_wraps.sh'
       - 'tools/cgm_upgrade_flags.sh'
