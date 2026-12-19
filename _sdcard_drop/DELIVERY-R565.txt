@@ -1,0 +1,38 @@
+================================================================
+DELIVERY-R565  (2026-12-19)  48号真机崩溃链根治版
+================================================================
+
+一、本轮修了什么
+  48号真机 crash.txt 铁证: pc=libc memcpy, lr=005c6e18=Mp3DecodeLoop+0x134,
+  r6/r7=0 => memcpy(NULL,...)。根因 = 复刻侧 AudioProcess 第二路音效通道
+  沿用 Ghidra 原伪代码的 Mp3DecodeLoop(0) —— 音效(slot1)误用 slot0 的
+  mp3 decoder; slot0 未发布窗口即 NULL。修复 = 第二路改 Mp3DecodeLoop(1)。
+  (commit f8813b4; CI run 50455868029 三 job 全 success)
+
+二、交付文件 (cubegm/ 下, 直接覆盖 SD 卡同名文件)
+  rkgame       5,481,416 B  sha256=cb95fe99c81f41a897ecb6def23ab5f5178ed85c2249fdd6032b357cda02d7d4
+  rkgame.diag  5,544,676 B  sha256=c05879e20f17d920c92f7cfac82c4e7c3ab9fe5b5c38aeae1d25602a33be3772
+  controller_db.txt         sha256=f14edcfd58f3ad6a8f87278813ac4515026e690a34a722441a0acedb6fbbb8a4 (不变)
+  _diag/cfg.ini             level = 3 (不变)
+
+三、部署 (与 R564 相同)
+  1) SD 卡插入电脑, 打开 cubegm/ 目录
+  2) 覆盖 rkgame / rkgame.diag 两个文件 (原厂其余文件一律不动)
+  3) 弹出 SD 卡, 插回机器开机
+
+四、验收步骤 (T1-T4)
+  T1 开机进主菜单: 应有背景音乐, 反复进出"类型"分类页, 不死机不重启
+  T2 插入手柄A (任意型号): 菜单导航方向键/ABXY 即插即用
+  T3 再插入手柄B (不同型号): 1拖2 双人同玩 (P1=A, P2=B)
+  T4 诊断版取日志: rkgame.diag 启动约1分钟后关机, SD 卡 cubegm/_diag/ 下
+     取回 trace.log / crash.txt(若有) / env.txt / proc.txt 交回
+     判据: trace.log 含 "[evdev] slot0 打开" >= 1 行、IOEV tag=K/k >= 1 行、
+           IOEV tag=E a=0x0000000a(SYN_DROPPED 重同步) 允许出现、
+           crash.txt 不应存在 (R565 前版本 5.3s 必崩点已修)
+
+五、门禁证据 (CI run 50455868029, HEAD b1bdf49f)
+  build-diag / build-upgrade / upgrade-gate 三 job 全 success
+  evdev: 3 随机手柄 profile 匹配 + 位域 18/18 + SYN_DROPPED 重同步恢复
+  SRAM : TWOPASS 16384/a5 -> staged -> 16384/5b, 0 crash
+  xref : diag+formal both 10/10 PASS
+================================================================
