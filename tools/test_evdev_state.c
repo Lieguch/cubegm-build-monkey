@@ -51,6 +51,26 @@ int main(void)
     { struct input_event e = mk(EV_KEY, KEY_POWER, 1); ev_apply(0, &e);
       CK(g_key[0] == 0,     "非游戏 KEY 不污染键值"); }
 
+    /* ★ R569（根因 B）：BTN_DPAD_* 方向键在兜底映射里必须命中方向位 ——
+     *   51 号真机铁证：方向键报 BTN_DPAD(0x220-0x223) 的手柄在旧 map_fallback 下
+     *   方向全丢（slot0 读 45 事件但 P1 位域恒 0）。 */
+    { struct input_event e = mk(EV_KEY, BTN_DPAD_UP, 1); ev_apply(0, &e);
+      CK(g_key[0] == RK_UP, "BTN_DPAD_UP 按下 → UP"); }
+    { struct input_event e = mk(EV_KEY, BTN_DPAD_UP, 0); ev_apply(0, &e);
+      CK(g_key[0] == 0, "BTN_DPAD_UP 释放清位"); }
+    { struct input_event e = mk(EV_KEY, BTN_DPAD_LEFT, 1); ev_apply(0, &e);
+      CK(g_key[0] == RK_LEFT, "BTN_DPAD_LEFT 按下 → LEFT"); }
+    { struct input_event e = mk(EV_KEY, BTN_DPAD_LEFT, 0); ev_apply(0, &e);
+      CK(g_key[0] == 0, "BTN_DPAD_LEFT 释放清位"); }
+    { struct input_event e = mk(EV_KEY, BTN_DPAD_RIGHT, 1); ev_apply(0, &e);
+      CK(g_key[0] == RK_RIGHT, "BTN_DPAD_RIGHT 按下 → RIGHT"); }
+    { struct input_event e = mk(EV_KEY, BTN_DPAD_RIGHT, 0); ev_apply(0, &e);
+      CK(g_key[0] == 0, "BTN_DPAD_RIGHT 释放清位"); }
+    { struct input_event e = mk(EV_KEY, BTN_DPAD_DOWN, 1); ev_apply(0, &e);
+      CK(g_key[0] == RK_DOWN, "BTN_DPAD_DOWN 按下 → DOWN"); }
+    { struct input_event e = mk(EV_KEY, BTN_DPAD_DOWN, 0); ev_apply(0, &e);
+      CK(g_key[0] == 0, "BTN_DPAD_DOWN 释放清位"); }
+
     { struct input_event e = mk(EV_ABS, ABS_HAT0Y, 1); ev_apply(0, &e);
       CK(g_key[0] == RK_DOWN, "hat0Y=+1 → DOWN"); }
     { struct input_event e = mk(EV_ABS, ABS_HAT0Y, 0); ev_apply(0, &e);

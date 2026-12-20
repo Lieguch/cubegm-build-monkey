@@ -75,7 +75,15 @@ extern void cgm_probe_io(int tag, unsigned a, unsigned b);
 #define BITS_TO_LONGS(nr) (((nr) + LONG_BITS - 1u) / LONG_BITS)
 #endif
 
-#define CGM_DB_PATH   "/sdcard/cubegm/controller_db.txt"
+/* ★ R569（51 号「db 未加载」根因 C，根治）：
+ *   db 路径不再只写死 `/sdcard`。真机 SD 挂载点为 `/mnt/sdcard`
+ *   （51 号 env mounts 铁证：/dev/mmcblk0p1 /mnt/sdcard，**没有** /sdcard 符号链接），
+ *   而 QEMU 门禁能 PASS 是因为门禁脚本显式 `ln -sfn /mnt/sdcard /sdcard`。
+ *   ⇒ 真机 load_db 拿 /sdcard 打不开 db ⇒ 426 条 profile 全废 → 兜底映射 → 按键不稳。
+ *   根治：按优先级探测多个挂载点，拿到第一个存在即可。 */
+#define CGM_DB_PATH_CANDIDATES \
+    "/sdcard/cubegm/controller_db.txt", \
+    "/mnt/sdcard/cubegm/controller_db.txt"
 #define CGM_MAX_PROF  640
 #define CGM_NAME_MAX  96
 
@@ -237,16 +245,37 @@ static int cgm_ax_enc(const char *txt)
     return v > 0 ? v + 1 : 0;
 }
 
+/* ★ R569（根因 C）：跨挂载点解析 db 路径。
+ *   优先 getenv("CGM_CTRL_DB")；否则按 CGM_DB_PATH_CANDIDATES 顺序探测第一个可打开的；
+ *   全失败返回 NULL（load_db 走旧默认路径做最后兜底）。 */
+static const char *db_path_resolve(void)
+{
+    const char *env = getenv("CGM_CTRL_DB");
+    const char *cands[] = { CGM_DB_PATH_CANDIDATES, NULL };
+    int i;
+    if (env && env[0]) return env;
+    for (i = 0; cands[i]; i++) {
+        FILE *probe = fopen(cands[i], "r");
+        if (probe) { fclose(probe); return cands[i]; }
+    }
+    return NULL;
+}
+
 static int load_db(const char *path)
 {
     FILE *f;
     char line[512];
     int n = 0;
+    const char *p = path ? path : db_path_resolve();
     if (g_db_loaded) return g_prof_n;
     g_db_loaded = 1;
-    f = fopen(path, "r");
+    if (p == NULL) {
+        RARCH_LOG("[evdev] db 无候选路径可用（将只用兜底映射）\n");
+        return 0;
+    }
+    f = fopen(p, "r");
     if (f == NULL) {
-        RARCH_LOG("[evdev] db 打开失败 %s（将只用兜底映射）\n", path);
+        RARCH_LOG("[evdev] db 打开失败 %s（将只用兜底映射）\n", p);
         return 0;
     }
     /* ★ R323：按需分配 profile 表（原静态 640×184B≈118KB 挤占 .bss，真机
@@ -318,7 +347,7 @@ static int load_db(const char *path)
     }
     fclose(f);
     g_prof_n = n;
-    RARCH_LOG("[evdev] db 载入 %d 条 profile <- %s\n", n, path);
+    RARCH_LOG("[evdev] db 载入 %d 条 profile <- %s\n", n, p);
     return n;
 }
 
@@ -415,15 +444,34 @@ int cgm_evdev_axis_code(int slot, int dense)
 
 static int is_gamepad(const unsigned long *keyb, const unsigned long *absb)
 {
-    if (has_bit(keyb, BTN_SOUTH) || has_bit(keyb, BTN_GAMEPAD)) return 1;
-    if (has_bit(absb, ABS_X) && has_bit(keyb, BTN_TRIGGER)) return 1;
+    /* ★ R569（51 号真机「手柄按键不稳」根因 A，根治）：
+     *   对齐内核 joydev 六类手柄判据（drivers/input/joydev.c joydev_ids，
+     *   官方原文已核对）：判定依据是设备**能力位图**，六类任一命中即手柄：
+     *     {EV_KEY, BTN_JOYSTICK(0x120)}  {EV_KEY, BTN_GAMEPAD(0x130)}
+     *     {EV_KEY, BTN_TRIGGER_HAPPY(0x2c0)}  {EV_ABS, ABS_X}
+     *     {EV_ABS, ABS_WHEEL(0x08)}  {EV_ABS, ABS_THROTTLE(0x06)}
+     *   旧判据两处都错：
+     *     ① `has_bit(BTN_SOUTH) || has_bit(BTN_GAMEPAD)` —— BTN_SOUTH==BTN_GAMEPAD==0x130
+     *        （input-event-codes.h 铁证：BTN_SOUTH 是 BTN_GAMEPAD 的别名），同一 bit 测两次；
+     *     ② `ABS_X && BTN_TRIGGER` —— BTN_TRIGGER==BTN_JOYSTICK==0x120，把「有 ABS_X 的
+     *        摇杆但无 0x120 键」与「报 BTN_DPAD(0x220) / BTN_TRIGGER_HAPPY(0x2c0) 的手柄」
+     *        整体漏判 ⇒ 这类手柄**根本不被打开**（51 号 slot0 读到事件但无映射的同源问题）。
+     *   注：与 RetroArch 官方 `udev_open_joystick`（只要求 test_bit(EV_KEY, evbit)）相比，
+     *   本判据仍偏保守——但设备无 libudev（真机 device_rootfs 无 libudev.so），
+     *   必须自判能力位，取内核 joydev 六类是「不漏判手柄」与「不错判键盘/鼠标」的平衡点。 */
+    if (has_bit(keyb, BTN_JOYSTICK)) return 1;      /* 0x120 老式摇杆 / trigger */
+    if (has_bit(keyb, BTN_GAMEPAD)) return 1;       /* 0x130 游戏手柄（BTN_SOUTH 同值） */
+    if (has_bit(keyb, BTN_TRIGGER_HAPPY)) return 1; /* 0x2c0 多键手柄 */
+    if (has_bit(absb, ABS_X)) return 1;             /* 有绝对轴：摇杆 */
+    if (has_bit(absb, ABS_WHEEL)) return 1;
+    if (has_bit(absb, ABS_THROTTLE)) return 1;
     return 0;
 }
 
 int cgm_evdev_init(int slot)
 {
     if (slot < 0 || slot > 3) return -1;
-    load_db(getenv("CGM_CTRL_DB") ? getenv("CGM_CTRL_DB") : CGM_DB_PATH);
+    load_db(db_path_resolve());
     return 0;
 }
 
@@ -653,7 +701,7 @@ int cgm_evdev_open(int slot)
     /* ★ R257：懒加载 controller_db.txt（幂等）。此前 load_db 只在 cgm_evdev_init 里被调，
      *   而主链 ReadUSBJoy 只调 cgm_evdev_poll→cgm_evdev_open，从不调 cgm_evdev_init
      *   ⇒ 426 条 profile 从未装载，match_prof 恒返回 NULL，只剩兜底映射（全量库形同虚设）。 */
-    load_db(getenv("CGM_CTRL_DB") ? getenv("CGM_CTRL_DB") : CGM_DB_PATH);
+    load_db(db_path_resolve());
     g_scan_gen++;
     CGM_EV_TRACE(CGM_EV_SCAN, (unsigned)(slot | (g_scan_gen << 8)));
     /* 采样节点集合指纹：本次扫描后的基线（扫描期间的增删下次调用即被检测） */
@@ -822,6 +870,16 @@ static unsigned int map_fallback(const struct input_event *ev)
         case BTN_TR2:   bit = RK_TR2; break;
         case BTN_SELECT:bit = RK_SELECT; break;
         case BTN_START: bit = RK_START; break;
+        /* ★ R569（51 号「方向键全丢」根因 B，根治）：
+         *   部分手柄（尤其老式/街机摇杆与无 profile 的国产柄）方向键直接上报
+         *   BTN_DPAD_UP/DOWN/LEFT/RIGHT(0x220-0x223)，而非 hat0 或 ABS 轴。
+         *   旧 map_fallback 只处理 hat0/轴 ⇒ 无 profile 命中时这四个键位直接丢弃
+         *   （51 号 trace 铁证：slot0 读到 45 个事件但 P1 位域恒 0，方向键全无响应）。
+         *   补齐为方向位，与 hat0 同语义走统一出口置/清位。 */
+        case BTN_DPAD_UP:    bit = RK_UP;    break;
+        case BTN_DPAD_DOWN:  bit = RK_DOWN;  break;
+        case BTN_DPAD_LEFT:  bit = RK_LEFT;  break;
+        case BTN_DPAD_RIGHT: bit = RK_RIGHT; break;
         default: break;
         }
     } else if (ev->type == EV_ABS) {
