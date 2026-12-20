@@ -1,0 +1,66 @@
+================================================================
+DELIVERY-R570  (2026-12-20)  evdev profile 匹配对齐官方 + 真机可见识别指纹
+================================================================
+
+一、本轮修了什么（52号「按键错位 / 1拖1无反应」）
+  52号 trace 铁证：无 crash、rkgame 存活、版本正确(sha=96f373f=R569)、db 加载成功
+  (fopen /sdcard/cubegm/controller_db.txt 5 次)、3 手柄识别成功
+  (slot0=event1 btn_n=12 / slot1=event2 btn_n=12 / slot2=event3 btn_n=11)、event0 正确跳过。
+  但 face button A(0x2000)/B(0x4000) 全程缺席，只有方向/肩键/X/Y。
+
+  根因 A（按键错位）：match_prof 旧 ⑤ 分支「同 vid:pid 多条候选且名字都对不上 => NULL
+    兜底映射」违背 RetroArch 官方语义（ta.c: input_autoconfigure_tuple_affinity，
+    vid:pid 命中 +30 分 >= 20 阈值必然命中，名字只是 +20 二次消歧，winner 严格大于取
+    表序第一条）。真机多候选国产柄（20bc:5500 BETOP/ShanWan、0079:0006 四候选）名字
+    对不上 => 整体掉兜底 => face button 用非标准 keycode => A/B 全丢、按键错位。
+    => 重写 match_prof 逐字对齐官方 affinity 语义（仅全表无 20 分才 name-only 子串回退）。
+
+  根因 B（穷举盲猜的根源）：「[evdev] slot打开 name=vid:pid=profile」走 RARCH_LOG ->
+    vfprintf(stdout) -> 串口；真机串口不可见 => trace.log 里 [evdev] 行 = 0 条
+    => 44~52 号每轮都缺「slot <-> vid:pid <-> profile」对应，只能靠 K/k 位域盲猜。
+    => 新增三个走 IOEV tag=E 的真机可见观测：
+         IOEV tag=E a=0x0000000c b=<vid:pid>       每台手柄打开时打
+         IOEV tag=E a=0x0000000d b=<profile 下标>   每台手柄打开时打（0xffff=兜底未命中）
+         IOEV tag=E a=0x0000000e b=<db 条数>        db 载入时打（应为 0x1aa=426）
+  (commit a09b8d89 + ce8e797a; CI run 50590210198 三 job 全 success)
+
+二、交付文件 (SD 卡 cubegm/ 下，直接覆盖同名文件)
+  rkgame       5,485,940 B  sha256=de1cde3279c980a2b265b85a1324c018e9c04d6ecc1f77046e7e850a5f456315
+  rkgame.diag  5,545,104 B  sha256=a47541c0e00870dd5767537da22e87615f844d4c3c8714584179014fb13fd752
+  controller_db.txt        sha256=f14edcfd58f3ad6a8f87278813ac4515026e690a34a722441a0acedb6fbbb8a4
+  _diag/cfg.ini            level = 2  ★务必一起覆盖（52号上机日志显示真机仍是 level=3）
+
+三、部署
+  1) SD 卡 cubegm/ 目录确认有 controller_db.txt（70,652 B）；没有就从电脑拷入
+  2) 覆盖 rkgame / rkgame.diag 两个文件
+  3) 覆盖 cubegm/_diag/cfg.ini（level = 2）  ★本轮必做
+  4) 原厂其余文件一律不动；弹出 SD 卡插回开机
+
+四、验收步骤 (T1-T4)
+  T1 开机进主菜单：有背景音乐，反复进出「类型」分类页，不死机不重启
+  T2 只插 1 只手柄（任意型号）：菜单导航方向键 / ABXY 应即插即用、键位正确（P1）
+  T3 再插第 2 只（不同型号）：1拖2 双人同玩（P1=先插，P2=后插）
+  T4 取日志：rkgame.diag 跑约 1 分钟后关机，取回 cubegm/_diag/ 下
+     trace.log / crash.txt(若有) / env.txt / proc.txt
+
+五、日志判读（新增，一次定位，不再盲猜）
+  在 trace.log 搜索 IOEV tag=E：
+    a=0x0000000e b=0x000001aa  => db 载入 426 条（正常）
+    a=0x0000000c b=0xXXXXXXXX  => 每台手柄 vid:pid（例 0x20bc5500）
+    a=0x0000000d b=0x000000NN  => 命中 profile 在 db 中的下标（0xffff = 落兜底映射）
+    a=0x00000006 b=0x00NNNBBB  => slot 打开：NN=eventN, BB=btn_n
+    a=0x00000002 (SKIP) 应极少(<=100)、a=0x00000001 (SCAN) 1..100
+    crash.txt 不应存在；trace.log 应可完整复制
+  把 trace.log 前 200 行含上述 E 事件的片段交回即可定位。
+
+六、门禁证据 (CI run 50590210198, HEAD ce8e797a)
+  build-diag / build-upgrade / upgrade-gate 三 job 全 success
+  云上 evdev3_assert: RESULT PASS (0 fail)
+    3 随机手柄 retronicdesign/Retrode/Bliss-Box profile 逐字匹配，
+    位域 18/18，SYN_DROPPED seen=12 且恢复，hotplug skip=6 scan=12（事件驱动有界），
+    DBCOUNT=0x1aa、VIDPID/PROFILE 三个新观测全部落地，0 crash
+  SRAM: TWOPASS flush/load 各 1 次，0 crash
+  xref: diag+formal both 10/10 PASS
+  顺带：R570 曾因 R568 的 hotplug 断言阈值 <=8 太紧在 CI 判红(skip=10)，
+        已改 100（48号每帧风暴是 5 秒 1114 条，量级差 1300 倍）并用 CI 真实日志复验 PASS
+================================================================
