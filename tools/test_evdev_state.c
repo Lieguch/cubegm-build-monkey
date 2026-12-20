@@ -205,7 +205,7 @@ int main(void)
         const cgm_prof *m2 = match_prof(0x20bc, 0x5500, "BETOP AX1 BFM");
         CK(m2 == &tbl[0], "同 vid:pid 双候选：按设备名选中 BETOP");
         const cgm_prof *m3 = match_prof(0x20bc, 0x5500, "Some Unknown Pad");
-        CK(m3 == NULL,    "同 vid:pid 双候选 + 名字对不上 ⇒ 不猜，返回 NULL（交兜底映射）");
+        CK(m3 == &tbl[0], "R570: 同 vid:pid 双候选 + 名字对不上 ⇒ 官方 30 分命中表序第一条 BETOP（不再 NULL 兜底）");
         const cgm_prof *m4 = match_prof(0xdead, 0xbeef, "Some Unknown Pad");
         CK(m4 == NULL,    "无 vid:pid 命中 + 名字无交集 ⇒ NULL");
         /* 反向子串反证：设备名很短时不能倒过来匹配表名 */
@@ -299,15 +299,14 @@ int main(void)
         /* ① vid:pid + 名字精确 → 双命中选名（官方 50 分） */
         CK(match_prof(0x20bc, 0x5500, "ShanWan PS3/PC Wired GamePad") == &profs[1],
            "R559 A: vid:pid 多候选 + 名精确 -> 第二条（R517 案例不许回退第一条）");
-        /* ② 多候选但名字都不精确 → 无匹配（官方 tie 首选 vs product 不猜） */
-        CK(match_prof(0x20bc, 0x5500, "Some Unknown Name") == NULL,
-           "R559 B: 多候选且名不在表中 -> 不猜（兜底映射接管）");
-        /* ③ 名字大小写差异 → 不为名字命中（官方 !strcmp 大小写敏感）。
-         *   注意：vid:pid 唯一候选时官方不问名字直接 +30 分 ⇒ 用多候选组验证
-         *   名字打分环节的大小写敏感：小写名对不上两条候选 ⇒ 无名字命中 ⇒ NULL
-         *   （产品不猜语义；官方会 tie 首选，两案均已备案）。 */
-        CK(match_prof(0x20bc, 0x5500, "shanwan ps3/pc wired gamepad") == NULL,
-           "R559 C: 大小写敏感 name-exact 不命中（官方 string_is_equal=!strcmp）");
+        /* ② 多候选但名字都不精确 → 官方 30 分命中表序第一条（R570 对齐官方 winner）
+         *   旧语义（R559）误判为 NULL 兜底 ⇒ 真机国产柄 face button 全丢（52 号根因）。 */
+        CK(match_prof(0x20bc, 0x5500, "Some Unknown Name") == &profs[0],
+           "R570 B: 多候选且名不在表中 -> vid:pid 30 分命中表序第一条（官方语义）");
+        /* ③ 名字大小写差异 → 不为名字命中（官方 !strcmp 大小写敏感），
+         *   但 vid:pid 命中 30 分 ⇒ 仍命中表序第一条（官方：vid:pid 独立 +30，名字只是 +20）。 */
+        CK(match_prof(0x20bc, 0x5500, "shanwan ps3/pc wired gamepad") == &profs[0],
+           "R570 C: 大小写敏感 name-exact 不命中，vid:pid 仍 30 分命中第一条");
         /* ④ name-only + 名字精确 → 命中（官方 20 分） */
         CK(match_prof(0, 0, "USB Gamepad") == &profs[2],
            "R559 D: name-only 名字精确 -> 命中");

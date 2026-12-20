@@ -66,6 +66,14 @@ extern void cgm_probe_io(int tag, unsigned a, unsigned b);
 #define CGM_EV_VER        0x09u   /* 打开时的 id.version（1拖2 两口 0x100/0x110 判别证据）；val = word 版本 */
 #define CGM_EV_DROPPED    0x0au   /* 收到 EV_SYN/SYN_DROPPED 并以 EVIOCGKEY/EVIOCGABS 重同步；val = slot */
 #define CGM_EV_DRAINED    0x0bu   /* 本次 poll 排空事件数（诊断计数）；val = (slot<<8)|count */
+/* ★ R570（治愈「穷举试错死循环」）：识别指纹真机可见观测。
+ *   此前「每 slot 命中哪个 profile + vid:pid」只走 RARCH_LOG → vfprintf(stdout) → 串口，
+ *   真机 trace.log 里 [evdev] 行 = 0 条（52 号铁证），44~52 号每轮都缺这块决定性数据，
+ *   只能靠 K/k 位域盲猜，才造成反复试错。这三个事件走 CGM_EV_TRACE（IOEV tag=E），
+ *   真机 DIAG 版 trace.log 直达：下一轮即可据 vid:pid+profile index 一次定位。 */
+#define CGM_EV_VIDPID     0x0cu   /* 打开时的 vid:pid；val = (vid<<16)|pid */
+#define CGM_EV_PROFILE    0x0du   /* 命中的 profile 下标；val = 0..(n-1)，兜底匹配失败 = 0xffff */
+#define CGM_EV_DBCOUNT    0x0eu   /* db 载入条数；val = g_prof_n（0 = 打开失败/空） */
 
 /* ★ userspace 的 <linux/input.h> 不提供内核私有宏（R250 首次编译即 5 个 error） */
 #ifndef LONG_BITS
@@ -348,6 +356,7 @@ static int load_db(const char *path)
     fclose(f);
     g_prof_n = n;
     RARCH_LOG("[evdev] db 载入 %d 条 profile <- %s\n", n, p);
+    CGM_EV_TRACE(CGM_EV_DBCOUNT, (unsigned)n);
     return n;
 }
 
@@ -475,55 +484,51 @@ int cgm_evdev_init(int slot)
     return 0;
 }
 
-/* profile 匹配 —— 语义对齐 RetroArch `input_autoconfigure_tuple_affinity`
+/* profile 匹配 —— **逐字对齐 RetroArch `input_autoconfigure_tuple_affinity`** 得分语义
  *   （tasks/task_autodetect.c，官方原文已存 build/_ra/ta.c）：
- *     vid+pid 精确命中 → affinity += 30；设备名 string_is_equal（**!strcmp 精确相等**，
- *     大小写敏感，libretro-common stdstring.h 原文）→ affinity += 20；阈值 20。
+ *     vid+pid 精确命中 → affinity += 30；
+ *     设备名 string_is_equal（!strcmp 精确相等，大小写敏感）→ affinity += 20；
+ *     阈值 20；取**最高 affinity**，并列时取表序第一条（官方 winner 循环是
+ *     `if (a > best_affinity)` 严格大于 ⇒ 同分保留先出现者）。
  *
- * ★★★ R517 根修（41 轮「按键异常」第二根因，保留）：
- *   ① 同一 (vid,pid) 多条候选必须按设备名消歧（20bc:5500 BETOP/ShanWan 两表）。
- *   ② 旧实现「双向 strstr」会误配（设备 "USB Gamepad" 命中任何含 "USB" 的条目）——
- *      已删除，按官方只留名字精确相等。
- *
- * ★★★ R559（审计 P2-1）官方对齐：
- *   名字匹配从 `strstr(设备名, 表名)` 改为 `strcmp(设备名, 表名)`（官方 string_is_equal）。
- *   子串回退**只**保留给 name-only profile（vid/pid 0000:0000，45 条）且在
- *   (vid,pid) 无命中时才用——这是 product 有意偏离：
- *   官方对 name-only 也要求精确相等，但 45 条 name-only 条目在真机上设备名常含
- *   前后缀差异，完全放弃会导致这些设备落兜底映射（R517 实测验证过子串回退的必要）。
- *
- * 新序（对齐官方得分序）：
- *   ① (vid,pid) 且名字**精确相等** → 双命中（=50 分），多候选中唯一确定
- *   ② (vid,pid) 唯一候选 → 30 分命中
- *   ③ 无 (vid,pid)：名字精确相等 → 20 分命中
- *   ④ 无 (vid,pid)：名字单向子串（name-only 有意偏离，最弱，最后）
- *   ⑤ 其余（多候选且名字都不精确相等）→ NULL → 兜底映射
- *      （有意偏离官方 tie-break：官方会选 alt 最小候选（30 分仍 ≥20），
- *       product 不猜——套错表比兜底更危险，R517 实测依据）。
- * 【回退】恢复「名字 strstr 首命中」的 R517 旧实现。 */
+ * ★★★ R570（52 号「按键错位」根因，根治）：
+ *   旧实现的 ⑤ 分支「同一 vid:pid 有多条候选且名字都不精确相等 ⇒ 返回 NULL ⇒ 兜底映射」
+ *   **违背官方语义**。官方里 vid:pid 命中本身就是 **30 分 ≥ 20 阈值**，即使名字对不上
+ *   也必然命中（名字只是把同 vid:pid 的多条候选再 +20 排序消歧）。
+ *   旧逻辑的后果（真机铁证）：20bc:5500（BETOP AX1 BFM + ShanWan PS3/PC 两条）、
+ *   0079:0006（DragonRise/Microntek/SWITCH/Retrolink 等多条）这类国产柄识别出的
+ *   vid:pid 都命中多条、设备名常对不上任何一条 ⇒ 整个 profile 被弃 ⇒ 落兜底映射
+ *   ⇒ face button 用非标准 keycode ⇒ A(0x2000)/B(0x4000) 全丢、方向键错位。
+ *   根治：完整按官方算分，只叠加 (vid,pid) 双命中=50、唯一=30、name-exact=20 的排序，
+ *   再在**全表无一达到 20 分**时才做 name-only 子串回退（product 有意偏离，最弱）。
+ *   注意：phys ±10 那项官方才有、实现无 phys 数据 ⇒ 忽略（官方对该项也是可选）。 */
 static const cgm_prof *match_prof(unsigned short vid, unsigned short pid, const char *name)
 {
-    int i, first = -1, cand = 0;
+    int i, best = -1, best_score = 0;
     int has_name = (name && name[0]);
-    /* ① (vid,pid) + 名字精确相等 —— 最强证据（官方 30+20=50 分） */
+
     for (i = 0; i < g_prof_n; i++) {
-        if (!(vid && pid && g_prof[i].vid == vid && g_prof[i].pid == pid)) continue;
-        if (first < 0) first = i;
-        cand++;
-        if (has_name && g_prof[i].name[0] && !strcmp(name, g_prof[i].name))
-            return &g_prof[i];
+        const cgm_prof *p = &g_prof[i];
+        int score = 0;
+        /* vid+pid 精确命中（官方 +30） */
+        if (vid && pid && p->vid == vid && p->pid == pid)
+            score += 30;
+        /* 设备名精确相等（官方 +20） */
+        if (has_name && p->name[0] && !strcmp(name, p->name))
+            score += 20;
+        if (score > best_score) {          /* 严格大于 ⇒ 同分保留表序第一条 */
+            best_score = score;
+            best = i;
+        }
     }
-    /* ② (vid,pid) 唯一候选：直接用（官方 30 分） */
-    if (cand == 1) return &g_prof[first];
-    /* ③ 无 (vid,pid) 命中：名字精确相等（官方 20 分） */
-    if (cand == 0 && has_name) {
+    if (best >= 0 && best_score >= 20)
+        return &g_prof[best];
+
+    /* name-only 子串回退（product 有意偏离，仅全表无 20 分时；R517 实测必要性） */
+    if (has_name)
         for (i = 0; i < g_prof_n; i++)
-            if (g_prof[i].name[0] && !strcmp(name, g_prof[i].name)) return &g_prof[i];
-        /* ④ name-only 有意偏离：单向子串（仅无 (vid,pid) 时；R517 实测必要性） */
-        for (i = 0; i < g_prof_n; i++)
-            if (g_prof[i].name[0] && strstr(name, g_prof[i].name)) return &g_prof[i];
-    }
-    /* ⑤ 多候选且名字都对不上：不猜，交兜底映射（比套错表更安全；官方 tie→首选） */
+            if (g_prof[i].name[0] && strstr(name, g_prof[i].name))
+                return &g_prof[i];
     return NULL;
 }
 
@@ -792,6 +797,10 @@ int cgm_evdev_open(int slot)
         CGM_EV_TRACE(CGM_EV_OPENED, (unsigned)((slot << 16) | (unsigned)(atoi(evname + 5) << 8)
                                                | (unsigned)g_btn_n[slot]));
         CGM_EV_TRACE(CGM_EV_VER, (unsigned)id.version);
+        /* ★ R570：vid:pid + profile 下标真机可见（val 高位 vid、低位 pid；
+         *   profile 下标 0..n-1，兜底失败 = 0xffff）。 */
+        CGM_EV_TRACE(CGM_EV_VIDPID, (unsigned)(((unsigned)id.vendor << 16) | (unsigned)id.product));
+        CGM_EV_TRACE(CGM_EV_PROFILE, pr ? (unsigned)(pr - g_prof) : 0xffffu);
         return fd;
     }
     }
