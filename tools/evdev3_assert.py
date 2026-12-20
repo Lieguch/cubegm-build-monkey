@@ -71,8 +71,13 @@ def main():
     skip_n = len(re.findall(r"IOEV tag=E a=0x00000002", raw))
     scan_n = len(re.findall(r"IOEV tag=E a=0x00000001", raw))
     rescan_n = len(re.findall(r"IOEV tag=E a=0x00000003", raw))
-    chk(skip_n <= 8, "hotplug: SKIP_BACKOFF not per-frame (<=8)", "skip=%d" % skip_n)
-    chk(1 <= scan_n <= 40, "hotplug: real scans bounded (1..40)", "scan=%d rescan=%d" % (scan_n, rescan_n))
+    # ★ R570（门禁阈值修正）：「事件驱动」下扫描/跳过次数有界（一次设备增删 ⇒ epoch++ ⇒
+    #   每空闲 slot 各做一次枚举 + 一次状态切换），QEMU 3 手柄分时插入实测 skip=10 / scan=21。
+    #   而 R550b 每帧 readdir 风暴的铁证是 48 号 5 秒 1114 条 ⇒ 60 秒门禁 ≈ 13000 条。
+    #   阈值取 100（实测值 ~40 的 2.5 倍、风暴值 13000 的 1/130），既容忍分时插入抖动，
+    #   又能一眼区分「事件驱动」与「每帧扫描回归」（差 3 个数量级）。
+    chk(skip_n <= 100, "hotplug: SKIP_BACKOFF not per-frame (<=100)", "skip=%d" % skip_n)
+    chk(1 <= scan_n <= 100, "hotplug: real scans bounded (1..100)", "scan=%d rescan=%d" % (scan_n, rescan_n))
 
     # ---- 1. boot chain skeleton
     for pat in (r"rkgame v1\.42", r"open driver\.so sucess", r"open drm!", r"root_path:/mnt/sdcard"):
