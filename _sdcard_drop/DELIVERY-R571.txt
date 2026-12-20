@@ -1,0 +1,64 @@
+================================================================
+DELIVERY-R571  (2026-12-20)  门禁判据机制化 + 52号症状 QEMU 复现
+================================================================
+
+一、本轮发生了什么（含一次诚实纠偏）
+  用户指出上一轮 R570 把热插拔门禁阈值从 8 改成 100，是"为过 QEMU 而调配置"。
+  本轮换为**机制上界，无可调常数**：
+    · 产品在每个 inotify 事件批次（hotplug_epoch++）打 IOEV tag=E a=0x0f（val=epoch）。
+    · 断言：扫描数(a=0x01) <= 4*(1+epoch 次数)，且 SKIP(a=0x02) <= SCAN。
+      上界由产品自身输出导出，旧每帧扫描实现（48 号 trace 5 秒 1114 次）不可能满足。
+  同时新增 **52号症状 QEMU 复现场景**（EV3_MODE=ambig1）：
+    · 只建 1 台手柄（1拖1）
+    · 取多候选组 20bc:5500（BETOP AX1 BFM / ShanWan PS3/PC Wired GamePad）
+    · 用表序第一条的按键序号注册设备键，但 uinput name 改为 "BETOP AX1 BFM X"
+      （与组内任何候选名都不精确相等）
+  判据：1拖1 落 slot0、profile=表序第一条（非兜底映射）、注入的 A/B 位
+  (0x2000/0x4000) 在 IOEV tag=K a 出现 0->1->0。
+
+二、红/绿双向实测（本项目 InstaBox 机器内，同一套 QEMU 门禁）
+  旧 R569 产物（sha 52b4ad74）:
+    FAIL hotplug scan=15 > 4*(1+0)=4（无 epoch 事件）
+    FAIL ambig profile=(兜底映射) want=BETOP AX1 BFM
+    FAIL ambig bit-field ok=0/6（A/B 位恒 0 = 52号症状）
+  R571 产物（diag 50424791 / formal de1cde32）:
+    PASS hotplug scan=19 <= 4*(1+6)=28，skip=6 <= scan=19
+    PASS ambig profile=BETOP AX1 BFM、bit-field ok=6/6、0 崩溃
+  CI run 50595976411（HEAD b0edfb3）三 job 全 success，
+  门禁日志与本地新断言复验均 RESULT: PASS (0 fail)。
+
+三、交付文件（SD 卡 cubegm/ 下，直接覆盖同名文件）
+  rkgame       5,485,940 B  sha256=de1cde3279c980a2b265b85a1324c018e9c04d6ecc1f77046e7e850a5f456315（与 R570 逐字节一致）
+  rkgame.diag  5,545,104 B  sha256=5042479196377dc4e688f5cc9f2d862a664b297f7635712af5dd2f216cba201a
+  controller_db.txt        sha256=f14edcfd58f3ad6a8f87278813ac4515026e690a34a722441a0acedb6fbbb8a4
+  _diag/cfg.ini            level = 2  ★务必一起覆盖
+
+四、部署
+  1) 确认 SD 卡 cubegm/ 有 controller_db.txt；没有就拷入
+  2) 覆盖 rkgame / rkgame.diag
+  3) 覆盖 cubegm/_diag/cfg.ini（level = 2）★
+  4) 原厂其余文件一律不动；弹出 SD 卡插回开机
+
+五、验收步骤（T1-T4）
+  T1 开机进主菜单：背景音乐正常，反复进出「类型」分类页，不死机不重启
+  T2 只插 1 只手柄（任意型号）：菜单导航方向键/ABXY 即插即用，P1 键位正确
+  T3 再插第 2 只（不同型号）：1拖2 双人同玩（先插=P1，后插=P2）
+  T4 取日志：rkgame.diag 跑约 1 分钟后关机，取回 cubegm/_diag/ 下
+     trace.log / crash.txt(若有) / env.txt / proc.txt
+
+六、日志判读（trace.log 搜索 IOEV tag=E）
+  a=0x0000000e b=0x000001aa  db 载入 426 条
+  a=0x0000000c b=0xXXXXXXXX  每台手柄 vid:pid
+  a=0x0000000d b=0x000000NN  命中 profile 下标（0xffff = 落兜底）
+  a=0x0000000f                每个 inotify 事件批次（epoch 递增）
+  a=0x00000002  SKIP 应 <= 0x01 SCAN 次数（事件驱动，不每帧刷）
+  a=0x00000001  SCAN 次数 <= 4*(1+a=0x0f 次数)
+  crash.txt 不应存在；trace.log 应可完整复制
+
+七、已知未决风险（不隐瞒）
+  旧 R569 产物曾在 QEMU 主趟出现一次 AudioProcess 崩溃
+  （[shim] 真崩溃 @0x005c7088 = AudioProcess+0x144, lr=cgm_probe_io；一次实测，
+  另几次同场景未复现）。该路径属 R568 回滚后保留的 1aafdb5a 基线音频代码，
+  本轮未改动、未定位根因。上机时若发现偶发 crash.txt 指向 0x5c7xxx，
+  请连同 trace.log 一并取回，作为音频竞态的下一条证据。
+================================================================
