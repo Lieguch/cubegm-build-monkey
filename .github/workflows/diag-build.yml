@@ -23,6 +23,10 @@ on:
       - 'src/compat/**'
       - 'tools/build_diag.sh'
       - 'tools/diag_wraps.sh'
+      # ★ R571：门禁脚本/断言/装置本身改动不触发 CI = 新判据永不入库验证
+      - 'tools/upgrade_gate_qemu.sh'
+      - 'tools/evdev3_assert.py'
+      - 'tools/evdev3_test.c'
       - 'tools/cgm_upgrade_flags.sh'
       # ★ R259：link_full.sh 也必须在触发路径里 —— 诊断版链接由它完成
       #   （wrap 透传修复就在该文件；漏了它 = 改了不重编 = 假绿）。
