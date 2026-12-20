@@ -36,6 +36,7 @@ def main():
     require_alive = "--require-alive" in sys.argv[2:]
     require_bits = "--require-bits" in sys.argv[2:]
     require_drop = "--require-drop" in sys.argv[2:]
+    require_ambig = "--ambig" in sys.argv[2:]
     raw = open(path, "rb").read().decode("utf-8", "replace")
     lines = [ln.rstrip("\r") for ln in raw.split("\n")]
 
@@ -47,6 +48,105 @@ def main():
             fails.append(label)
 
     print("== evdev3_assert: %s ==" % path)
+
+    # ---- 0a. (--ambig, R571) 52号症状回归：1拖1 + 多候选 vid:pid + 设备名对不上 ----
+    #   装置 EV3_MODE=ambig1 拿多候选组（20bc:5500）表序第一条 profile 的按键序号注册键，
+    #   但 uinput name 改成 "<第一条名> X"（不与任何候选精确相等）。
+    #   判据:
+    #     · 产品只开 1 个 slot 且是 slot0（1拖1 落 P1）
+    #     · 产品 slot0 的 profile == 表序第一条（官方 affinity: vid:pid +30 ≥ 20 必命中）
+    #       —— 旧 R569 语义在此返回 NULL ⇒ profile=(兜底映射) ⇒ 判红
+    #     · 产品 slot0 的 name/vid:pid 与装置宣告逐字相等
+    #     · 按键位域：注入的按键（含 face 位 0x2000/0x4000）在 IOEV tag=K a(slot0)
+    #       全部 0->1->0 —— 旧语义走兜底只认 BTN_SOUTH 等标准键名 ⇒ 这些位恒 0 ⇒ 判红
+    #     · 无崩溃标记
+    if require_ambig:
+        amb = None
+        for ln in lines:
+            mm = re.match(r"EV3 AMBIG pad0 vid:pid=([0-9a-fA-F]{4}):([0-9a-fA-F]{4}) "
+                          r"name_sent='([^']*)' first_idx=(\d+) first_name='([^']*)'", ln)
+            if mm:
+                amb = dict(vid=mm.group(1).lower(), pid=mm.group(2).lower(),
+                           name=mm.group(3), first=mm.group(5))
+                break
+        chk(amb is not None, "device: EV3 AMBIG line present (multi-candidate vid:pid + mismatched name)")
+        cre = None
+        for ln in lines:
+            mm = re.search(r"EV3 CREATE pad0 db_idx=\d+ profile='([^']*)' "
+                           r"vid:pid=([0-9a-fA-F]{4}):([0-9a-fA-F]{4}) event=(/dev/input/event\d+) "
+                           r"sysname=(\S+)(?: maxidx=(\d+))?", ln)
+            if mm:
+                cre = dict(name=mm.group(1), vid=mm.group(2).lower(), pid=mm.group(3).lower(),
+                           event=mm.group(4), maxidx=int(mm.group(6)) if mm.group(6) else None)
+                break
+        chk(cre is not None, "device: 1 EV3 CREATE (single pad for 1拖1)")
+        if amb and cre:
+            chk(cre["name"] == amb["name"] and cre["vid"] == amb["vid"] and cre["pid"] == amb["pid"],
+                "device: created pad has sent name + group vid:pid",
+                "%s %s:%s" % (cre["event"], cre["vid"], cre["pid"]))
+        # product slot-open lines
+        slot_re = re.compile(
+            r"\[evdev\] slot(\d) 打开 (/dev/input/event\d+)\s+name='([^']*)' "
+            r"vid:pid=([0-9a-fA-F]{4}):([0-9a-fA-F]{4}) "
+            r"ver=[0-9a-fA-F]+ btn_n=(\d+) first_key=0x[0-9a-fA-F]+ profile=(.*)$")
+        opens = []
+        for ln in lines:
+            mm = slot_re.search(ln)
+            if mm:
+                opens.append(dict(slot=int(mm.group(1)), event=mm.group(2), name=mm.group(3),
+                                  vid=mm.group(4).lower(), pid=mm.group(5).lower(),
+                                  btn_n=int(mm.group(6)), profile=mm.group(7).strip()))
+        for o in opens:
+            print("        slot%d %s btn_n=%d name='%s' profile=%s" %
+                  (o["slot"], o["event"], o["btn_n"], o["name"], o["profile"]))
+        hit = [o for o in opens if cre and o["event"] == cre["event"]]
+        chk(len(opens) == 1 and len(hit) == 1, "1拖1: product opened exactly one slot",
+            "opens=%d hit=%d" % (len(opens), len(hit)))
+        o = hit[0] if hit else None
+        chk(o is not None and o["slot"] == 0, "1拖1: single pad lands in slot0 (P1)",
+            "slot=%s" % (o["slot"] if o else "NONE"))
+        chk(o is not None and o["profile"] == amb["first"],
+            "ambig: vid:pid hit picks db-order-first profile (not fallback)",
+            "got=%s want=%s" % (o["profile"] if o else "NONE", amb["first"] if amb else "?"))
+        chk(o is not None and o["name"] == amb["name"] and o["vid"] == amb["vid"] and o["pid"] == amb["pid"],
+            "product: slot0 name/vid:pid match device declaration")
+        chk(o is not None and (cre["maxidx"] is None or o["btn_n"] >= cre["maxidx"] + 1),
+            "1拖1: slot0 btn_n >= maxidx+1",
+            "btn_n=%s maxidx=%s" % (o["btn_n"] if o else "?", cre["maxidx"] if cre else "?"))
+        # bit-field on slot0 (IOEV tag=K a)
+        seq0 = []
+        for ln in lines:
+            mm = re.search(r"IOEV tag=K a=0x([0-9a-fA-F]+) b=0x[0-9a-fA-F]+", ln)
+            if mm:
+                seq0.append(int(mm.group(1), 16))
+        presses = []
+        for ln in lines:
+            mm = re.search(r"EV3 PRESS pad0 name=(\S+) code=0x[0-9a-f]+ kind=(\S+) expect=0x([0-9a-f]+)", ln)
+            if mm:
+                presses.append((mm.group(1), int(mm.group(3), 16)))
+        chk(len(seq0) > 0 and len(presses) > 0, "diag: K a(slot0) lines and EV3 PRESS present",
+            "kline=%d press=%d" % (len(seq0), len(presses)))
+        exps = sorted(set(e for _, e in presses if e))
+        chk(0x2000 in exps and 0x4000 in exps,
+            "device: injected probes include face bits A/B (0x2000 & 0x4000)", str([hex(x) for x in exps]))
+        bad, ok_bits = [], 0
+        for e in exps:
+            risen = any((seq0[i] & e) == 0 and (seq0[i + 1] & e) == e for i in range(len(seq0) - 1))
+            fallen = any((seq0[i] & e) == e and (seq0[i + 1] & e) == 0 for i in range(len(seq0) - 1))
+            if risen and fallen:
+                ok_bits += 1
+            else:
+                bad.append("expect=0x%04x rise=%s fall=%s" % (e, risen, fallen))
+        chk(not bad, "ambig bit-field: every injected key 0->1->0 in joy_key slot0 (K a)",
+            "ok=%d/%d" % (ok_bits, len(exps)))
+        for b in bad[:8]:
+            print("        MISS " + b)
+        ncrash = sum(1 for ln in lines
+                     if any(re.search(pp, ln) for pp in (r"double free", r"corruption", r"真崩溃",
+                                                          r"Segmentation fault", r"Assertion", r"\babort\b")))
+        chk(ncrash == 0, "no crash markers in serial log", "count=%d" % ncrash)
+        print("== RESULT: %s (%d fail) ==" % ("PASS" if not fails else "FAIL", len(fails)))
+        return 0 if not fails else 1
 
     # ---- 0b. (--require-drop, R560/P1-4) SYN_DROPPED 用例机械判定
     if require_drop:
@@ -71,13 +171,22 @@ def main():
     skip_n = len(re.findall(r"IOEV tag=E a=0x00000002", raw))
     scan_n = len(re.findall(r"IOEV tag=E a=0x00000001", raw))
     rescan_n = len(re.findall(r"IOEV tag=E a=0x00000003", raw))
-    # ★ R570（门禁阈值修正）：「事件驱动」下扫描/跳过次数有界（一次设备增删 ⇒ epoch++ ⇒
-    #   每空闲 slot 各做一次枚举 + 一次状态切换），QEMU 3 手柄分时插入实测 skip=10 / scan=21。
-    #   而 R550b 每帧 readdir 风暴的铁证是 48 号 5 秒 1114 条 ⇒ 60 秒门禁 ≈ 13000 条。
-    #   阈值取 100（实测值 ~40 的 2.5 倍、风暴值 13000 的 1/130），既容忍分时插入抖动，
-    #   又能一眼区分「事件驱动」与「每帧扫描回归」（差 3 个数量级）。
-    chk(skip_n <= 100, "hotplug: SKIP_BACKOFF not per-frame (<=100)", "skip=%d" % skip_n)
-    chk(1 <= scan_n <= 100, "hotplug: real scans bounded (1..100)", "scan=%d rescan=%d" % (scan_n, rescan_n))
+    # ★ R571：扫描次数的上界由产品自身的机制导出，不含任何经验常数：
+    #   input_dir_changed(slot) 只在两种情形返回 1 ⇒ 真实扫描(0x01)：
+    #     (a) 该 slot 首帧（最多 4 次）；(b) hotplug_epoch 变化。
+    #   R571 起产品在每个 inotify 事件批次（epoch++）打 IOEV a=0x0f（val=epoch），
+    #   于是 epoch_n 是**产品输出的事件计数**，上界 scan_n <= 4*(1+epoch_n) 逐条可核：
+    #   一次 epoch 最多让 4 个 slot 各扫一次；首帧最多 4 次。
+    #   若回归到每帧扫描（48号 trace 5 秒 1114 次），其扫描数远超该上界 ⇒ 判红。
+    #   SKIP(0x02) 只在「扫过→将跳过」状态切换时发一条 ⇒ skip_n <= scan_n；
+    #   旧逐帧实现每帧都发 SKIP ⇒ skip >> scan。
+    epoch_n = len(re.findall(r"IOEV tag=E a=0x0000000f", raw))
+    scan_bound = 4 * (1 + epoch_n)
+    chk(scan_n <= scan_bound,
+        "hotplug: real scans bounded by product epochs (<=4*(1+epoch))",
+        "scan=%d rescan=%d bound=%d epoch=%d" % (scan_n, rescan_n, scan_bound, epoch_n))
+    chk(skip_n <= scan_n, "hotplug: SKIP_BACKOFF only on scan->skip transition (skip<=scan)",
+        "skip=%d scan=%d" % (skip_n, scan_n))
 
     # ---- 1. boot chain skeleton
     for pat in (r"rkgame v1\.42", r"open driver\.so sucess", r"open drm!", r"root_path:/mnt/sdcard"):

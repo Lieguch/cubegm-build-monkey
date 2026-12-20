@@ -74,6 +74,10 @@ extern void cgm_probe_io(int tag, unsigned a, unsigned b);
 #define CGM_EV_VIDPID     0x0cu   /* 打开时的 vid:pid；val = (vid<<16)|pid */
 #define CGM_EV_PROFILE    0x0du   /* 命中的 profile 下标；val = 0..(n-1)，兜底匹配失败 = 0xffff */
 #define CGM_EV_DBCOUNT    0x0eu   /* db 载入条数；val = g_prof_n（0 = 打开失败/空） */
+/* ★ R571：hotplug_drain 每排空一个 inotify 事件批次 epoch++ 即打一条。
+ *   给 QEMU 门禁一个机制级上界：扫描只允许发生在「首帧」或「epoch 变化」⇒
+ *   scan_n <= 4*(1+epoch_n)。此计数由产品自身机制产生，门禁不引入经验常数。 */
+#define CGM_EV_HOTPLUG_EPOCH 0x0fu   /* inotify 事件批次 => hotplug_epoch++；val = 当前 epoch */
 
 /* ★ userspace 的 <linux/input.h> 不提供内核私有宏（R250 首次编译即 5 个 error） */
 #ifndef LONG_BITS
@@ -649,6 +653,7 @@ static void hotplug_drain(void)
             }
         }
         g_hotplug_epoch++;
+        CGM_EV_TRACE(CGM_EV_HOTPLUG_EPOCH, g_hotplug_epoch);
     }
 }
 

@@ -378,6 +378,9 @@ int main(int argc, char **argv)
     FILE *fp;
     char line[2048];
     static db_row_t cand[600];
+    db_row_t rows[3];
+    const char *mode = getenv("EV3_MODE");     /* R571: ""=3随机手柄; ambig1=52号复现; one=1拖1 */
+    int npads = 3;
     int ncand = 0, i, pick[3];
     long gaps_s[3] = { 0, 10, 6 };
     pad_t pads[3];
@@ -410,33 +413,84 @@ int main(int argc, char **argv)
            dbp, ncand, g_rng, gaps_s[0], gaps_s[1], gaps_s[2]);
     fflush(stdout);
 
-    /* 随机抽 3 条互不相同（索引不同且 vid:pid 不同） */
-    for (i = 0; i < 3; i++) {
-        int j, k, dup;
-        do {
-            pick[i] = (int)(xr() % (unsigned)ncand);
-            dup = 0;
-            for (j = 0; j < i; j++) {
-                if (pick[j] == pick[i]) dup = 1;
-                if (strcmp(cand[pick[j]].vid, cand[pick[i]].vid) == 0
-                    && strcmp(cand[pick[j]].pid, cand[pick[i]].pid) == 0
-                    && !strcmp(cand[pick[j]].name, cand[pick[i]].name)) dup = 1;
+    /* ★★ R571（52号症状 QEMU 复现）：
+     *   EV3_MODE=ambig1 —— 1拖1(只建 1 台) + 多候选 vid:pid + 设备名对不上。
+     *     选 db 中同 vid:pid 多候选组（优先 20bc:5500 = 52 号真机 vid），拿表序第一条
+     *     的 profile 按键序号注册设备键，但 uinput name 故意改成 "<第一条名> X"
+     *     （不与组内任何 profile 精确相等）。
+     *     官方 affinity 语义（ta.c）: vid:pid 命中 +30 ≥ 20 阈值 ⇒ 命中表序第一条；
+     *     R569 旧实现: 多候选 + 名字对不上 ⇒ NULL ⇒ 兜底映射（只认 BTN_SOUTH 等标准键名）
+     *     ⇒ 索引注册键全丢 ⇒ 52号「A/B 全程缺席」+「1拖1无反应」。 */
+    if (mode && !strcmp(mode, "ambig1")) {
+        int g0 = -1, g1 = -1, j;
+        char mangle[160];
+        for (i = 0; i < ncand && g0 < 0; i++) {
+            if (strcmp(cand[i].vid, "20bc") || strcmp(cand[i].pid, "5500")) continue;
+            for (j = i + 1; j < ncand; j++)
+                if (!strcmp(cand[j].vid, "20bc") && !strcmp(cand[j].pid, "5500")) { g0 = i; g1 = j; break; }
+        }
+        if (g0 < 0) {
+            for (i = 0; i < ncand && g0 < 0; i++) {
+                for (j = i + 1; j < ncand; j++)
+                    if (!strcmp(cand[j].vid, cand[i].vid) && !strcmp(cand[j].pid, cand[i].pid)) { g0 = i; g1 = j; break; }
             }
-            (void)k;
-        } while (dup);
-        printf("EV3 PICK pad%d idx=%d profile='%s' vid:pid=%s:%s\n",
-               i, pick[i], cand[pick[i]].name, cand[pick[i]].vid, cand[pick[i]].pid);
+        }
+        if (g0 < 0) { printf("EV3 FATAL no multi-candidate vid:pid group in db\n"); return 2; }
+        pick[0] = g0;
+        rows[0] = cand[g0];
+        snprintf(mangle, sizeof mangle, "%s X", cand[g0].name);
+        if (strlen(mangle) > 79) mangle[79] = 0;
+        if (!strcmp(mangle, cand[g0].name) || !strcmp(mangle, cand[g1].name)) {
+            printf("EV3 FATAL mangle collides with candidate name\n"); return 2;
+        }
+        snprintf(rows[0].name, sizeof rows[0].name, "%s", mangle);
+        npads = 1;
+        printf("EV3 PICK pad0 idx=%d profile='%s' vid:pid=%s:%s\n",
+               pick[0], rows[0].name, rows[0].vid, rows[0].pid);
+        printf("EV3 AMBIG pad0 vid:pid=%s:%s name_sent='%s' first_idx=%d first_name='%s' other_name='%s'\n",
+               rows[0].vid, rows[0].pid, rows[0].name, pick[0], cand[g0].name, cand[g1].name);
         fflush(stdout);
+        gaps_s[0] = 0;
+    } else if (mode && !strcmp(mode, "one")) {
+        /* R571: 1拖1 正常情形 —— 只建 1 台、名字精确命中 */
+        pick[0] = (int)(xr() % (unsigned)ncand);
+        rows[0] = cand[pick[0]];
+        npads = 1;
+        printf("EV3 PICK pad0 idx=%d profile='%s' vid:pid=%s:%s\n",
+               pick[0], rows[0].name, rows[0].vid, rows[0].pid);
+        fflush(stdout);
+        gaps_s[0] = 0;
+    } else {
+        /* 随机抽 3 条互不相同（索引不同且 vid:pid 不同） */
+        for (i = 0; i < 3; i++) {
+            int j, k, dup;
+            do {
+                pick[i] = (int)(xr() % (unsigned)ncand);
+                dup = 0;
+                for (j = 0; j < i; j++) {
+                    if (pick[j] == pick[i]) dup = 1;
+                    if (strcmp(cand[pick[j]].vid, cand[pick[i]].vid) == 0
+                        && strcmp(cand[pick[j]].pid, cand[pick[i]].pid) == 0
+                        && !strcmp(cand[pick[j]].name, cand[pick[i]].name)) dup = 1;
+                }
+                (void)k;
+            } while (dup);
+            printf("EV3 PICK pad%d idx=%d profile='%s' vid:pid=%s:%s\n",
+                   i, pick[i], cand[pick[i]].name, cand[pick[i]].vid, cand[pick[i]].pid);
+            fflush(stdout);
+        }
+        for (i = 0; i < 3; i++) rows[i] = cand[pick[i]];
+        npads = 3;
     }
 
-    for (i = 0; i < 3; i++) {
+    for (i = 0; i < npads; i++) {
         if (gaps_s[i] > 0) { printf("EV3 WAIT pad%d %lds\n", i, gaps_s[i]); fflush(stdout); sleep((unsigned)gaps_s[i]); }
-        if (make_pad(&pads[i], &cand[pick[i]], i, pick[i]) != 0) return 3;
+        if (make_pad(&pads[i], &rows[i], i, pick[i]) != 0) return 3;
         /* 设备生效需要一点点时间（内核 input_register_device 同步完成） */
         usleep(120000);
     }
 
-    printf("EV3 READY 3 pads created; injecting events\n");
+    printf("EV3 READY %d pads created; injecting events\n", npads);
     fflush(stdout);
 
     /* ★ R557（审计 P0-4）：位域级注入 —— 按 profile 的映射逐键注入，并打印
@@ -457,10 +511,9 @@ int main(int argc, char **argv)
                 pump_burst(&pads[0]);
                 burst_round = -2;   /* 只打一次 */
             }
-            for (i = 0; i < 3; i++) {
-                db_row_t *r = &cand[pick[i]];
+            for (i = 0; i < npads; i++) {
+                db_row_t *r = &rows[i];
                 pad_t *p = &pads[i];
-                /* 结构体里的 profile 没存——直接用 cand[pick[i]] */
                 struct probe { int kind; unsigned short code; int val; unsigned int expect; const char *name; };
                 struct probe pb[16];
                 int np = 0, pi;

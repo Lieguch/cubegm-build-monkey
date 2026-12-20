@@ -169,7 +169,7 @@ open(p, 'wb').write(bytes(m))
 print('FIXTURES_OK')
 PYEOF
 
-write_init() {  # $1=burst_at $2=burst_n $3=srmwait
+write_init() {  # $1=burst_at $2=burst_n $3=srmwait $4=ev3mode
 cat > "$V/rootfs/etc/init.d/S00cgmmod" <<EOS
 #!/bin/sh
 log() { echo "cmdmod: \$*"; }
@@ -192,7 +192,7 @@ case "\$1" in
   log "--- /dev ---"; ls /dev/dri /dev/input /dev/snd 2>&1
   if [ -x /evdev3_test ]; then
     log "EV3 launch"
-    EV3_BURST_AT=$1 EV3_BURST_N=$2 /evdev3_test /sdcard/cubegm/controller_db.txt > /dev/console 2>&1 &
+    EV3_MODE=$4 EV3_BURST_AT=$1 EV3_BURST_N=$2 /evdev3_test /sdcard/cubegm/controller_db.txt > /dev/console 2>&1 &
   fi
   ( while [ ! -f /sdcard/cubegm/_diag/trace.log ]; do sleep 1; done
     tail -c +0 -f /sdcard/cubegm/_diag/trace.log | grep -aE "tag=[EKk]|[Ss]ram|\.srm|flush|load|slot|fail|root.dat|langrisser" > /dev/console 2>&1 ) &
@@ -241,7 +241,7 @@ if [ "$MODE" = "evdev" ] || [ "$MODE" = "all" ]; then
     #   + drop 之后仍有 EV3 PRESS 与非零 K/k（重同步后位域仍正确）。
     BROUND="${CGM_GATE_BURST_ROUND:-1}"
     BN="${CGM_GATE_BURST_N:-4096}"
-    write_init "$BROUND" "$BN" 60
+    write_init "$BROUND" "$BN" 60 ""
     run_qemu "${CGM_GATE_SECS_EVDEV:-60}" "$V/boot_evdev.log"
     # diag 产物才有 IOEV K/k 位域 → 自动判定；formal 产物只判基本项
     if grep -aq "### build=" "$V/boot_evdev.log" 2>/dev/null || grep -aq "IOEV tag=K" "$V/boot_evdev.log" 2>/dev/null; then
@@ -252,6 +252,23 @@ if [ "$MODE" = "evdev" ] || [ "$MODE" = "all" ]; then
         python3 "$ROOT/tools/evdev3_assert.py" "$V/boot_evdev.log" --require-alive
     fi
     EVRC=$?
+    echo "  evdev gate rc=$EVRC"
+
+    # ★ R571（52号症状 QEMU 复现）：1拖1 + 多候选 vid:pid(20bc:5500) + 设备名对不上。
+    #   旧 R569 语义 match_prof 返回 NULL ⇒ 兜底映射(只认 BTN_SOUTH 等标准键名)
+    #   ⇒ 索引注册键全丢 = 52号「A/B 全程缺席 / 按键错位 / 1拖1 无反应」。
+    #   R570 修复后必须: slot0 打开、profile=表序第一条（非兜底）、A/B 位 0->1->0。
+    #   CGM_GATE_AMBIG_SECS 可用环境变量覆盖秒数（调试用）。
+    if [ "${CGM_GATE_AMBIG:-1}" = "1" ]; then
+        say "5b) evdev gate ambig (52号: 1拖1 + 20bc:5500 多候选 + 名称对不上)"
+        rm -rf "$V/share"; mkdir -p "$V/share"
+        write_init "" "" 999 "ambig1"
+        run_qemu "${CGM_GATE_AMBIG_SECS:-45}" "$V/boot_evdev_ambig.log"
+        python3 "$ROOT/tools/evdev3_assert.py" "$V/boot_evdev_ambig.log" --ambig
+        AMBRC=$?
+        echo "  evdev ambig gate rc=$AMBRC"
+        if [ "$EVRC" -eq 0 ] && [ "$AMBRC" -ne 0 ]; then EVRC=$AMBRC; fi
+    fi
     echo "  evdev gate rc=$EVRC"
     [ "$MODE" = "evdev" ] && exit $EVRC
     # ★ R561e：all 模式必须把 evdev 的失败带进最终退出码。
@@ -273,7 +290,7 @@ if [ "$MODE" = "sram" ] || [ "$MODE" = "all" ]; then
 
     # ---- PASS1: 新档 → 期望 .srm[0] == 0xA5 ----
     rm -f "$SD/saves/003/"* "$V/share/langrisser2.srm" 2>/dev/null
-    write_init "" "" "$((SECS / 2 - 15))"
+    write_init "" "" "$((SECS / 2 - 15))" ""
     run_qemu "$SECS" "$V/boot_sram_p1.log"
     if [ -f "$V/share/langrisser2.srm" ]; then
         B1="$(python3 -c "import sys;d=open(sys.argv[1],'rb').read();print('%02x'%d[0] if d else 'none')" "$V/share/langrisser2.srm")"
@@ -298,7 +315,7 @@ PYEOF
     # 把 staged .srm 放进 guest 的 saves 目录（load 才会读到 0x5A）
     cp -f "$V/share/langrisser2.srm" "$SD/saves/003/langrisser2.srm"
     echo "  STAGED_IN_GUEST sha256=$(sha256sum "$SD/saves/003/langrisser2.srm" | cut -c1-16)"
-    write_init "" "" "$((SECS / 2 - 15))"
+    write_init "" "" "$((SECS / 2 - 15))" ""
     run_qemu "$SECS" "$V/boot_sram_p2.log"
     if [ -f "$V/share/langrisser2.srm" ]; then
         B2="$(python3 -c "import sys;d=open(sys.argv[1],'rb').read();print('%02x'%d[0] if d else 'none')" "$V/share/langrisser2.srm")"
