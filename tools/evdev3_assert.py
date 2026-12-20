@@ -88,17 +88,19 @@ def main():
         slot_re = re.compile(
             r"\[evdev\] slot(\d) 打开 (/dev/input/event\d+)\s+name='([^']*)' "
             r"vid:pid=([0-9a-fA-F]{4}):([0-9a-fA-F]{4}) "
-            r"ver=[0-9a-fA-F]+ btn_n=(\d+) first_key=0x[0-9a-fA-F]+ profile=(.*)$")
+            r"ver=[0-9a-fA-F]+ btn_n=(\d+) ax_n=(\d+) members=(\d+) aligned=(\d+) profile=(.*)$")
         opens = []
         for ln in lines:
             mm = slot_re.search(ln)
             if mm:
                 opens.append(dict(slot=int(mm.group(1)), event=mm.group(2), name=mm.group(3),
                                   vid=mm.group(4).lower(), pid=mm.group(5).lower(),
-                                  btn_n=int(mm.group(6)), profile=mm.group(7).strip()))
+                                  btn_n=int(mm.group(6)), ax_n=int(mm.group(7)),
+                                  members=int(mm.group(8)), aligned=int(mm.group(9)),
+                                  profile=mm.group(10).strip()))
         for o in opens:
-            print("        slot%d %s btn_n=%d name='%s' profile=%s" %
-                  (o["slot"], o["event"], o["btn_n"], o["name"], o["profile"]))
+            print("        slot%d %s btn_n=%d members=%d aligned=%d name='%s' profile=%s" %
+                  (o["slot"], o["event"], o["btn_n"], o["members"], o["aligned"], o["name"], o["profile"]))
         hit = [o for o in opens if cre and o["event"] == cre["event"]]
         chk(len(opens) == 1 and len(hit) == 1, "1拖1: product opened exactly one slot",
             "opens=%d hit=%d" % (len(opens), len(hit)))
@@ -245,14 +247,16 @@ def main():
     # ---- 3. product side slot open lines
     slot_re = re.compile(
         r"\[evdev\] slot(\d) 打开 (/dev/input/event\d+)\s+name='([^']*)' vid:pid=([0-9a-fA-F]{4}):([0-9a-fA-F]{4}) "
-        r"ver=[0-9a-fA-F]+ btn_n=(\d+) first_key=0x[0-9a-fA-F]+ profile=(.*)$")
+        r"ver=[0-9a-fA-F]+ btn_n=(\d+) ax_n=(\d+) members=(\d+) aligned=(\d+) profile=(.*)$")
     opens = []
     for ln in lines:
         m = slot_re.search(ln)
         if m:
             opens.append(dict(slot=int(m.group(1)), event=m.group(2), name=m.group(3),
                               vid=m.group(4).lower(), pid=m.group(5).lower(),
-                              btn_n=int(m.group(6)), profile=m.group(7).strip()))
+                              btn_n=int(m.group(6)), ax_n=int(m.group(7)),
+                              members=int(m.group(8)), aligned=int(m.group(9)),
+                              profile=m.group(10).strip()))
     print("  info  product slot-open lines: %d" % len(opens))
     for o in opens:
         print("        slot%d %s btn_n=%d profile=%s" % (o["slot"], o["event"], o["btn_n"], o["profile"]))

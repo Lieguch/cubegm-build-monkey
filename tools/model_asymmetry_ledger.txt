@@ -19,3 +19,4 @@ __fxstat	复刻侧补充功能 evdev_gamepad.c(fstat 设备热插拔校验, R518
 __xstat	复刻侧补充功能 evdev_gamepad.c(R543: stat("/dev/input") 检测设备增删以驱动重扫)引入;原厂 rkgame 无 evdev 功能故无此符号;旧 glibc 头把 stat 归一到 __xstat 别名。属复刻侧补充原厂缺失功能的有意单侧(同 __fxstat/closedir/getenv/ioctl 条),非行为差异。 登记 2026-12-15 第94轮
 inotify_init1	复刻侧补充功能 evdev_gamepad.c(R568: inotify 事件驱动热插拔检测, 取代每帧 opendir/readdir 全量扫描 /dev/input)引入;原厂 rkgame 无 evdev 功能故无此符号。属复刻侧补充原厂缺失功能的有意单侧(同 closedir/getenv/ioctl 条),非行为差异。 登记 2026-12-19 第95轮
 inotify_add_watch	复刻侧补充功能 evdev_gamepad.c(R568: watch /dev/input 的 IN_CREATE/IN_DELETE 事件)引入;原厂 rkgame 无 evdev 功能故无此符号。属复刻侧补充原厂缺失功能的有意单侧(同上),非行为差异。 登记 2026-12-19 第95轮
+realpath	复刻侧补充功能 evdev_gamepad.c(R572: sysfs 符号链接解析为真实目标路径, kernel sysfs-rules 要求)引入;原厂 rkgame 无 evdev 功能故无此符号。属复刻侧补充原厂缺失功能的有意单侧(同 inotify_init1 条),非行为差异。 登记 2026-12-20 第74轮
