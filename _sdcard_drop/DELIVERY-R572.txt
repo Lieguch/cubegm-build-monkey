@@ -1,0 +1,75 @@
+================================================================
+DELIVERY-R572  (2026-12-20)  evdev 即插即用四轴架构重写版
+================================================================
+
+一、本轮做了什么（从"逐症状补丁"改为"总体架构重写"）
+  对 src/upgrade/evdev_gamepad.c 按四轴整体重写，取代此前 R44~R571 的逐条补丁形态：
+
+  轴1 设备身份归一（logical pad）：
+    sysfs /sys/class/input/<name> readlink 解析为 /sys/devices 真实目标路径，
+    向上按 subsystem 链接值找 hid 父目录；同一 hid 父下的多个 eventN（一个物理手柄
+    被 HID 拆成多接口）合并为一个 logical pad，归属以 pad 为准（对齐 RetroArch
+    udev_find_members）。无 hid 父（QEMU uinput）时不合并，各 eventN 独立。
+
+  轴2 事件驱动的单一消费者：
+    inotify 只在 slot0 每帧排空一次；每个 epoch 批次全局广播一次"输入拓扑变化"，
+    各 slot 据此统一走一次发现+分配，不再各自触发扫描。
+
+  轴3 槽位分配状态机：
+    IDLE -> ALLOC -> OPEN -> CALIBRATE -> READY；移除 -> RELEASE -> IDLE。
+    同一 logical pad 只归一个 slot；空闲 slot 按主 eventN 升序抢占；移除经
+    fstat rdev / read ENODEV / 连续空读三路检测后释放。
+
+  轴4 能力->映射自适应 + 统一状态同步：
+    CALIBRATE 重算键序/轴序，与命中 profile 做能力对齐校验（键数、轴数、hat），
+    不匹配按三级降级（profile / profile+能力兜底 / 纯兜底映射）。任何拓扑/能力
+    变化或 SYN_DROPPED 后统一走 pad_sync() 重读内核当前态（EVIOCGKEY + 全部
+    dense 轴 + hat EVIOCGABS）。
+
+  实现缺陷修复（重写过程中的实测）：
+    · 合并仅当 hid 父非空（此前空路径误并 3 台成 1 台，只开 slot0）；
+    · load_db 懒加载回归（R257：启动链只走 poll->open，不调 init）；
+    · SKIP 仅在确实扫描后打一条（保持 skip<=scan 机制不变量）；
+    · EVIOCGNAME 失败/为空时走 sysfs device/name 兜底；
+    · "事件早于 watch"竞态（EV3 在 rkgame watch 挂上前建好唯一 pad）用 <=1 次/秒
+      的有界兜底重发现接住，不破坏事件驱动上界。
+  (commit b58ff4f9; CI run 50611170901 三 job 全 success)
+
+二、交付文件（SD 卡 cubegm/ 下，直接覆盖同名文件）
+  rkgame       5,485,952 B  sha256=147c6f6a5179303c31ed008841dd038cd003cdb672639fb0b25a6df698388593
+  rkgame.diag  5,549,148 B  sha256=f10a35b02a1efbd00091944f3458b4e7757dab7abe2fa81dd7d0eff6c0265dcd
+  controller_db.txt        sha256=f14edcfd58f3ad6a8f87278813ac4515026e690a34a722441a0acedb6fbbb8a4
+  _diag/cfg.ini            level = 2  ★务必一起覆盖
+
+三、部署
+  1) 确认 SD 卡 cubegm/ 有 controller_db.txt；没有就拷入
+  2) 覆盖 rkgame / rkgame.diag
+  3) 覆盖 cubegm/_diag/cfg.ini（level = 2）★
+  4) 原厂其余文件一律不动；弹出 SD 卡插回开机
+
+四、验收步骤（T1-T4）
+  T1 开机进主菜单：背景音乐正常，反复进出"类型"分类页，不死机不重启
+  T2 只插 1 只手柄（任意型号）：菜单导航方向键/ABXY 即插即用，P1 键位正确
+  T3 再插第 2 只（不同型号）：1拖2 双人同玩（先插=P1，后插=P2）
+  T4 取日志：rkgame.diag 跑约 1 分钟后关机，取回 cubegm/_diag/ 下
+     trace.log / crash.txt(若有) / env.txt / proc.txt
+
+五、日志判读（trace.log 搜索 IOEV tag=E）
+  a=0x0000000e b=0x000001aa  db 载入 426 条
+  a=0x0000000c b=0xXXXXXXXX  每台手柄 vid:pid
+  a=0x0000000d b=0x000000NN  命中 profile 下标（0xffff=兜底）
+  a=0x0000000f                每个 inotify 事件批次（epoch 递增）
+  a=0x00000010 b=0xNN..       logical pad 合并事件节点数（members）
+  a=0x00000001 SCAN / 0x00000002 SKIP：scan 次数 <= 4*(1+a=0x0f次数)，skip <= scan
+  [evdev] slotN 打开 ... aligned=2（完整 profile）/1（profile+兜底）/0（纯兜底）
+  crash.txt 不应存在；trace.log 应可完整复制
+
+六、门禁证据（CI run 50611170901, HEAD b58ff4f9）
+  build-diag / build-upgrade / upgrade-gate 三 job 全 success
+  evdev 主趟: 3 随机手柄 profile 逐字匹配、位域 18/18、SYN_DROPPED 恢复、
+     hotplug scan=5 <= 4*(1+9)=40、skip=4 <= scan=5、0 崩溃
+  ambig 趟(52号): 1拖1 落 slot0、profile=BETOP AX1 BFM(非兜底)、
+     A/B 位(0x2000/0x4000) 0->1->0 ok=6/6、0 崩溃
+  SRAM: TWOPASS 16384/a5 -> staged -> 16384/5b，0 崩溃
+  xref: diag+formal both 10/10 PASS；单侧未建模 realpath 已登记台账
+================================================================
