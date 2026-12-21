@@ -1,0 +1,66 @@
+================================================================
+DELIVERY-R575  (2026-12-21)  55号真机「两种手柄都无反应」根因修复版
+================================================================
+
+一、本轮修了什么（55 号真机「两种手柄都没有反应」）
+  55 号铁证：无 crash、产品每帧打开 event0-3 做 is_gamepad 判定，slot0/1/2 有 fd
+  且每帧有事件流入（DRAINED count≥1），但位域 K/k 恒 0、OPENED 在轮转尾部被覆盖。
+  NOT_PAD 仅 event0（event1/2/3 通过 is_gamepad 判定）。
+
+  根因（R572 引入的系统性 bug，方向性问题）：input_hid_parent 里
+  `snprintf(real, sizeof real, "/sys/class/input/%s", real)` **源和目标同为 real**
+  （自引用），缓冲区被破坏 ⇒ realpath 恒失败 ⇒ hid 父设备解析失效 ⇒ logical pad
+  合并失效。55 号 trace 铁证：`realpath "/sys/class/input/..." -> "(null)"`。
+
+  这是"QEMU 通过但真机不行"的方向性根因之一：真机有 hid 父需解析故暴露；
+  QEMU uinput 无 hid 父不触发该路径 ⇒ QEMU 门禁从未暴露此 bug。
+
+  修复（src/upgrade/evdev_gamepad.c）：用独立缓冲区 `full` 拼接 readlink 相对路径，
+  再 `realpath(full, dir)`，禁止源目标同缓冲自引用。
+
+  (commit 7951ed2e; CI run 50752604632 三 job 全 success)
+
+二、交付文件（SD 卡 cubegm/ 下，直接覆盖同名文件）
+  rkgame       5,485,992 B  sha256=e2aeb99c4b2646e3d4c3898dc6efb176a6075dff01588a3d1fd0a41d86cf11e3
+  rkgame.diag  5,549,188 B  sha256=b44c22c78517cc32e9b4d8913de3b6ce837f64054e83be64e4d170d64e0a9ac1
+  controller_db.txt        sha256=f14edcfd58f3ad6a8f87278813ac4515026e690a34a722441a0acedb6fbbb8a4
+  _diag/cfg.ini            level = 2  ★务必一起覆盖
+
+三、部署
+  1) 确认 SD 卡 cubegm/ 有 controller_db.txt；没有就拷入
+  2) 覆盖 rkgame / rkgame.diag
+  3) 覆盖 cubegm/_diag/cfg.ini（level = 2）★
+  4) 原厂其余文件一律不动；弹出 SD 卡插回开机
+
+四、验收步骤（T1-T4）
+  T1 开机进主菜单：背景音乐正常，反复进出"类型"分类页，不死机不重启
+  T2 只插 1 只手柄（任意型号）：菜单导航方向键/ABXY 即插即用，P1 键位正确
+     ★重点：确认手柄有反应（55 号根因已修）
+  T3 再插第 2 只（不同型号）：1拖2 双人同玩（先插=P1，后插=P2）
+  T4 取日志：rkgame.diag 跑约 1 分钟后关机，取回 cubegm/_diag/ 下
+     trace.log / crash.txt(若有) / env.txt / proc.txt
+     ★若仍无反应，重点看 trace.log 里是否还有 realpath -> "(null)"，及
+       [evdev] slotN 打开 ... aligned= 的档位
+
+五、日志判读（trace.log 搜索 IOEV tag=E）
+  a=0x0000000e b=0x000001aa  db 载入 426 条
+  a=0x00000004 b=0xNN        非手柄节点 NOT_PAD
+  a=0x0000000c b=0xXXXXXXXX  每台手柄 vid:pid
+  a=0x0000000d b=0x000000NN  命中 profile 下标（0xffff=兜底）
+  a=0x0000000f                每个 inotify 事件批次（epoch 递增）
+  a=0x00000010 b=0xNN..       logical pad 合并成员数
+  a=0x00000001 SCAN / 0x00000002 SKIP / 0x00000003 RESCAN：
+     scan <= 4*(1+a=0x0f次数)，skip <= rescan
+  [evdev] slotN 打开 ... aligned=2（profile 完整）/1（profile+兜底）/0（keycode 对齐降级兜底）
+  ★确认无 realpath -> "(null)"（R575 已修）
+  crash.txt 不应存在；trace.log 应可完整复制
+
+六、门禁证据（CI run 50752604632, HEAD 7951ed2e）
+  build-diag / build-upgrade / upgrade-gate 三 job 全 success
+  evdev 主趟: 3 随机手柄识别、位域 18/18、SYN_DROPPED 恢复、
+     hotplug scan=3 <= 4*(1+4)=20、skip=3 <= rescan=55、0 崩溃
+  ambig 趟(52号): 1拖1 落 slot0、位域 ok=6/6、0 崩溃
+  nonpad 趟(53号): 键盘 NOT_PAD=35、手柄落 slot0、aligned=2、位域 ok=6/6、0 崩溃
+  SRAM: TWOPASS 16384/a5 -> staged -> 16384/5b，0 崩溃
+  xref: diag+formal both 10/10 PASS
+================================================================
