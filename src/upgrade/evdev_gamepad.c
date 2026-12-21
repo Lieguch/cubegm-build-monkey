@@ -614,6 +614,36 @@ static int slot_alloc(int slot)
 }
 
 /* ---------------- 轴4a：CALIBRATE ---------------- */
+/* ★ R574（54 号真机「L1/R1 变成 L2/R2」根因，根治）：
+ *   profile 的按键序号是"设备键序中的位次"。旧对齐只查键数/轴数/hat，不查
+ *   "该序号位置上的实际 keycode 是否就是预期按键" ⇒ 当设备键序与 profile 假设
+ *   不一致（如某手柄 BTN_TL2 排在 BTN_TL 前、或 profile 序号指向错误 keycode），
+ *   aligned 仍判 2，直接套错位 profile ⇒ L1 位被写成 L2。
+ *   此处对每个有固定预期 keycode 的按键（面键/肩键/select/start）做 keycode 级
+ *   校验：profile 序号位置上的实际 keycode 必须等于预期。任一不匹配 ⇒ 该 profile
+ *   对该设备错位 ⇒ 降级到按实际 keycode 的兜底映射（aligned=0，match=NULL）。
+ *   dpad（hat/轴/按键序号）无固定 keycode，不参与此校验（其语义由 hat/轴处理）。 */
+static int btn_codes_aligned(const cgm_prof *pr, const int *btn_code, int btn_n)
+{
+    /* ★ R574：只校验面键+肩键（0-7）。这些键的 keycode 序（BTN_SOUTH<BTN_EAST<
+     *   BTN_NORTH<BTN_WEST<BTN_TL<BTN_TR<BTN_TL2<BTN_TR2）与 profile 典型序号
+     *   （b=0,a=1,y=2,x=3,l=4,r=5,l2=6,r2=7）一致，校验可靠。select/start（10/11）
+     *   的序号因设备额外键（BTN_GAMEPAD 等）偏移，不在此校验（其语义由兜底映射覆盖）。 */
+    static const struct { int idx; int expect; } expects[] = {
+        { 0, BTN_SOUTH }, { 1, BTN_EAST }, { 2, BTN_NORTH }, { 3, BTN_WEST },
+        { 4, BTN_TL },   { 5, BTN_TR },  { 6, BTN_TL2 },  { 7, BTN_TR2 },
+    };
+    int i;
+    for (i = 0; i < (int)(sizeof expects / sizeof expects[0]); i++) {
+        int pi = expects[i].idx;
+        int pos = pr->btn[pi];
+        if (pos < 0) continue;               /* profile 未声明该键：不校验 */
+        if (pos >= btn_n) return 0;          /* 序号越界：错位 */
+        if (btn_code[pos] != expects[i].expect) return 0;   /* keycode 不符：错位 */
+    }
+    return 1;
+}
+
 static void slot_calibrate(int slot)
 {
     slot_t *s = &g_slots[slot];
@@ -649,20 +679,23 @@ static void slot_calibrate(int slot)
     if (s->btn_code == NULL) { s->btn_n = 0; s->state = ST_READY; return; }
     s->btn_n = build_btn_order(keyb, s->btn_code, CGM_MAX_BTN);
     build_axis_order(s->fd, absb, &s->axis);
-    /* 能力对齐 */
+    /* 能力对齐（含 R574 keycode 级校验） */
     const cgm_prof *pr = match_prof(id.vendor, id.product, s->pad.name);
     int hat_need = (pr && (pr->hat_up || pr->hat_dn || pr->hat_lf || pr->hat_rt));
     int hat_have = has_bit(absb, ABS_HAT0X) || has_bit(absb, ABS_HAT0Y);
     int ax_need = (pr && (pr->ax_up || pr->ax_dn || pr->ax_lf || pr->ax_rt || pr->ax_l2 || pr->ax_r2));
     int ax_have = s->axis.ax_n > 0;
-    int btn_need = (pr && (pr->btn[0] >= 0 || pr->btn[1] >= 0 || pr->btn[2] >= 0 || pr->btn[3] >= 0));
     int btn_have = s->btn_n > 0;
-    if (pr && btn_have && (!hat_need || hat_have) && (!ax_need || ax_have)) {
+    int keycode_ok = (pr == NULL) || btn_codes_aligned(pr, s->btn_code, s->btn_n);
+    if (pr && btn_have && keycode_ok && (!hat_need || hat_have) && (!ax_need || ax_have)) {
         s->aligned = 2;
-    } else if (pr && btn_have) {
+    } else if (pr && btn_have && keycode_ok) {
         s->aligned = 1;
     } else {
+        /* R574：profile 的按键序号与设备实际 keycode 不符 ⇒ 该 profile 对该设备错位，
+         * 不套用 profile 映射，改走按实际 keycode 的兜底映射（避免 L1→L2 类错位）。 */
         s->aligned = 0;
+        pr = NULL;
     }
     s->match = pr;
     s->state = ST_READY;

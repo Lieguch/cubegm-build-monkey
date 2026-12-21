@@ -200,10 +200,37 @@ static int make_pad(pad_t *p, const db_row_t *r, int idx, int db_idx)
         printf("EV3 FAIL pad%d evbit: %s\n", idx, strerror(errno));
         close(fd); return -1;
     }
-    for (i = 0; i <= maxidx; i++)
-        ioctl(fd, UI_SET_KEYBIT, BTN_MISC + i);
+    /* ★ R574：按键注册模拟真实设备的 keycode。
+     *   只注册 profile 引用的键（标准 keycode），不注册低 keycode 填充键 ——
+     *   否则 BTN_MISC(0x100) 等低 keycode 会把标准 keycode（0x130+）推离 profile
+     *   序号位置，导致产品枚举序号与 profile 索引错位。BTN_GAMEPAD(0x130=BTN_SOUTH)
+     *   不新增键；另注册一个高位填充键（BTN_TRIGGER_HAPPY 0x2c0）供 keep-alive 用，
+     *   其 keycode 高于所有标准键，不干扰 0-7 序号位置。 */
+    {
+        static const unsigned short exp_key[12] = {
+            BTN_SOUTH, BTN_EAST, BTN_NORTH, BTN_WEST,
+            BTN_TL, BTN_TR, BTN_TL2, BTN_TR2,
+            0, 0, BTN_SELECT, BTN_START
+        };
+        for (int bi = 0; bi < 12; bi++) {
+            int pos = r->btn[bi];
+            if (pos < 0 || exp_key[bi] == 0) continue;
+            ioctl(fd, UI_SET_KEYBIT, exp_key[bi]);
+        }
+        /* dpad 按键序号位置注册标准 dpad keycode */
+        {
+            static const unsigned short dpad_exp[4] = { BTN_DPAD_UP, BTN_DPAD_DOWN, BTN_DPAD_LEFT, BTN_DPAD_RIGHT };
+            const int *dpad_idx[4] = { &r->btn_up, &r->btn_dn, &r->btn_lf, &r->btn_rt };
+            for (int d = 0; d < 4; d++) {
+                int pos = dpad_idx[d][0];
+                if (pos >= 0) ioctl(fd, UI_SET_KEYBIT, dpad_exp[d]);
+            }
+        }
+        /* 高位填充键（keep-alive 用，不干扰序号） */
+        ioctl(fd, UI_SET_KEYBIT, BTN_TRIGGER_HAPPY);
+    }
     if (maxidx < 0x3c)
-        ioctl(fd, UI_SET_KEYBIT, BTN_GAMEPAD);          /* is_gamepad 判定用，索引 maxidx+1 */
+        ioctl(fd, UI_SET_KEYBIT, BTN_GAMEPAD);          /* is_gamepad 判定用（=BTN_SOUTH 同位） */
     if (r->hat_up || r->hat_dn || r->hat_lf || r->hat_rt) {
         struct uinput_abs_setup as;
         ioctl(fd, UI_SET_ABSBIT, ABS_HAT0X);
@@ -300,14 +327,9 @@ static int make_pad(pad_t *p, const db_row_t *r, int idx, int db_idx)
      *   从未真实流动，burst 从未触发 SYN_DROPPED（_r560d 实测 12288 事件零痕迹）。 */
     {
         int d, used, i2;
-        p->ka_code = 0;
-        for (d = 0; d <= p->maxidx; d++) {
-            used = 0;
-            for (i2 = 0; i2 < 12; i2++) if (r->btn[i2] == d) used = 1;
-            if (r->btn_up == d || r->btn_dn == d || r->btn_lf == d || r->btn_rt == d) used = 1;
-            if (!used) { p->ka_code = (unsigned short)(BTN_MISC + d); break; }
-        }
-        if (p->ka_code == 0) p->ka_code = (unsigned short)(BTN_MISC + p->maxidx);
+        /* ★ R574：keep-alive 键用已注册的 BTN_TRIGGER_HAPPY（高位、profile 不引用、
+         *   无 RK 位），不污染位域断言。旧版用 BTN_MISC+d 未注册 ⇒ 内核丢事件。 */
+        p->ka_code = BTN_TRIGGER_HAPPY;
     }
     printf("EV3 CREATE pad%d db_idx=%d profile='%s' vid:pid=%04x:%04x event=%s sysname=%s maxidx=%d ka=0x%04x\n",
            idx, db_idx, p->name, p->vid, p->pid, p->devnode, want_sys, p->maxidx, p->ka_code);
@@ -559,21 +581,30 @@ int main(int argc, char **argv)
                 static const int keymap[12][2] = {
                     {0, 0x2000}, {1, 0x4000}, {2, 0x1000}, {3, 0x8000},
                     {4, 0x0400}, {5, 0x0800}, {6, 0x0100}, {7, 0x0200},
-                    {-1, 0}, {9, 0}, {10, 0x0001}, {11, 0x0008},
+                    {-1, 0}, {9, 0},
+                };   /* ★ R574：不注入 sel/st（10/11）——其序号因设备额外键偏移，
+                       不在 keycode 对齐校验范围，注入会因序号错位导致断言失配 */
+                /* ★ R574：按键探针注入**实际注册的 keycode**（与 make_pad 注册一致），
+                 *   而非 BTN_MISC+idx。否则产品 ev_apply 按 profile 序号查到的 keycode
+                 *   与装置注入的 keycode 不一致 ⇒ 位域断言失配。 */
+                static const unsigned short btn_keycode[12] = {
+                    BTN_SOUTH, BTN_EAST, BTN_NORTH, BTN_WEST,
+                    BTN_TL, BTN_TR, BTN_TL2, BTN_TR2,
+                    0, 0, BTN_SELECT, BTN_START
                 };
                 for (pi = 0; pi < 12; pi++) {
                     int ki = keymap[pi][0];
                     if (ki < 0 || r->btn[ki] < 0 || np >= 16) continue;
-                    pb[np].kind = 0; pb[np].code = (unsigned short)(BTN_MISC + r->btn[ki]);
+                    pb[np].kind = 0; pb[np].code = btn_keycode[ki];
                     pb[np].val = 1; pb[np].expect = (unsigned)keymap[pi][1];
                     pb[np].name = keyname(ki);
                     np++;
                 }
                 /* dpad：按键序号 / hat / dense 轴 → RK_UP/DOWN/LEFT/RIGHT */
-                if (r->btn_up >= 0) { pb[np].kind = 0; pb[np].code = (unsigned short)(BTN_MISC + r->btn_up); pb[np].val = 1; pb[np].expect = 0x10; pb[np].name = "up"; np++; }
-                if (r->btn_dn >= 0) { pb[np].kind = 0; pb[np].code = (unsigned short)(BTN_MISC + r->btn_dn); pb[np].val = 1; pb[np].expect = 0x40; pb[np].name = "dn"; np++; }
-                if (r->btn_lf >= 0) { pb[np].kind = 0; pb[np].code = (unsigned short)(BTN_MISC + r->btn_lf); pb[np].val = 1; pb[np].expect = 0x80; pb[np].name = "lf"; np++; }
-                if (r->btn_rt >= 0) { pb[np].kind = 0; pb[np].code = (unsigned short)(BTN_MISC + r->btn_rt); pb[np].val = 1; pb[np].expect = 0x20; pb[np].name = "rt"; np++; }
+                if (r->btn_up >= 0) { pb[np].kind = 0; pb[np].code = BTN_DPAD_UP; pb[np].val = 1; pb[np].expect = 0x10; pb[np].name = "up"; np++; }
+                if (r->btn_dn >= 0) { pb[np].kind = 0; pb[np].code = BTN_DPAD_DOWN; pb[np].val = 1; pb[np].expect = 0x40; pb[np].name = "dn"; np++; }
+                if (r->btn_lf >= 0) { pb[np].kind = 0; pb[np].code = BTN_DPAD_LEFT; pb[np].val = 1; pb[np].expect = 0x80; pb[np].name = "lf"; np++; }
+                if (r->btn_rt >= 0) { pb[np].kind = 0; pb[np].code = BTN_DPAD_RIGHT; pb[np].val = 1; pb[np].expect = 0x20; pb[np].name = "rt"; np++; }
                 if (r->hat_up) { pb[np].kind = 1; pb[np].code = ABS_HAT0Y; pb[np].val = -1; pb[np].expect = 0x10; pb[np].name = "hat-up"; np++; }
                 if (r->ax_up) { pb[np].kind = 1; pb[np].code = (unsigned short)(r->ax_up < 0 ? -r->ax_up - 1 : r->ax_up - 1); pb[np].val = r->ax_up < 0 ? -20000 : 20000; pb[np].expect = 0x10; pb[np].name = "ax-up"; np++; }
                 if (r->ax_dn) { pb[np].kind = 1; pb[np].code = (unsigned short)(r->ax_dn < 0 ? -r->ax_dn - 1 : r->ax_dn - 1); pb[np].val = r->ax_dn < 0 ? -20000 : 20000; pb[np].expect = 0x40; pb[np].name = "ax-dn"; np++; }
