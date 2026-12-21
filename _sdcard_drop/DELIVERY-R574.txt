@@ -1,0 +1,77 @@
+================================================================
+DELIVERY-R574  (2026-12-21)  54号真机「L1/R1 变成 L2/R2」根因修复版
+================================================================
+
+一、本轮修了什么（54 号真机「1拖1 完全反应、1拖2 有反应，L1/R1 变成 L2/R2」）
+  用户确认音频无异常，放弃音频崩溃线索，聚焦键位错位。
+
+  根因（系统级，非个体补丁）：profile 的按键序号是"设备键序中的位次"。旧能力对齐
+  （slot_calibrate）只查键数/轴数/hat 存在性，**不查"该序号位置上的实际 keycode 是否
+  就是预期按键"**。当设备键序与 profile 假设不一致（如某手柄 BTN_TL2 排在 BTN_TL 前、
+  或 profile 序号指向错误 keycode）时，aligned 仍判 2，直接套错位 profile ⇒ 肩键错位
+  （L1 位被写成 L2）。
+
+  系统级修复（src/upgrade/evdev_gamepad.c）：
+    · 新增 btn_codes_aligned()：对 profile 每个按键序号位置，校验该位置的实际 keycode
+      必须等于预期 RetroPad keycode（b→BTN_SOUTH、a→BTN_EAST、y→BTN_NORTH、x→BTN_WEST、
+      l→BTN_TL、r→BTN_TR、l2→BTN_TL2、r2→BTN_TR2）。任一不符 ⇒ 该 profile 对该设备
+      错位 ⇒ 降级到按实际 keycode 的兜底映射（aligned=0、match=NULL），不再套错位 profile。
+    · 校验范围：面键+肩键 0-7（其 keycode 序与 profile 典型序号一致，可靠）；
+      select/start（10/11）序号因设备额外键偏移，不在此校验（语义由兜底映射覆盖）。
+
+  测试装置系统级改造（tools/evdev3_test.c）：
+    · 按键注册改为模拟真实设备的 keycode：只注册 profile 引用的键（标准 keycode）+
+      一个高位填充键（BTN_TRIGGER_HAPPY，不干扰 0-7 序号位置），不再用稠密 BTN_MISC+idx。
+    · 探针注入改为注入实际注册的 keycode（与装置注册一致）。
+    · keep-alive 键用已注册的 BTN_TRIGGER_HAPPY（无 RK 位，不污染位域断言）。
+
+  断言同步（tools/evdev3_assert.py）：
+    · 接受 keycode 对齐降级兜底（aligned=0、profile=(兜底映射)）为有效识别——
+      只要位域 0→1→0 正确（兜底映射按实际 keycode 产出正确位）。
+    · 移除过时的 btn_n >= maxidx+1 检查（装置现在只注册引用键，枚举数 < maxidx+1；
+      四段枚举序正确性由位域断言验证）。
+
+  (commit 61fdcc51; CI run 50741670470 三 job 全 success)
+
+二、交付文件（SD 卡 cubegm/ 下，直接覆盖同名文件）
+  rkgame       5,485,992 B  sha256=38238f1f81221bf91f095df60c5680197d5039506e29c6f4bc14a1da05e4a4a1
+  rkgame.diag  5,549,188 B  sha256=57a927df82ce60e8a7cf9825e908d20320e00f15e1b6e5a92e6e7af135dcef3d
+  controller_db.txt        sha256=f14edcfd58f3ad6a8f87278813ac4515026e690a34a722441a0acedb6fbbb8a4
+  _diag/cfg.ini            level = 2  ★务必一起覆盖
+
+三、部署
+  1) 确认 SD 卡 cubegm/ 有 controller_db.txt；没有就拷入
+  2) 覆盖 rkgame / rkgame.diag
+  3) 覆盖 cubegm/_diag/cfg.ini（level = 2）★
+  4) 原厂其余文件一律不动；弹出 SD 卡插回开机
+
+四、验收步骤（T1-T4）
+  T1 开机进主菜单：背景音乐正常，反复进出"类型"分类页，不死机不重启
+  T2 只插 1 只手柄（任意型号）：菜单导航方向键/ABXY 即插即用，P1 键位正确
+     ★重点：确认 L1/R1 键位正确（54 号根因已修）
+  T3 再插第 2 只（不同型号）：1拖2 双人同玩（先插=P1，后插=P2）
+  T4 取日志：rkgame.diag 跑约 1 分钟后关机，取回 cubegm/_diag/ 下
+     trace.log / crash.txt(若有) / env.txt / proc.txt
+
+五、日志判读（trace.log 搜索 IOEV tag=E）
+  a=0x0000000e b=0x000001aa  db 载入 426 条
+  a=0x00000004 b=0xNN        非手柄节点 NOT_PAD
+  a=0x0000000c b=0xXXXXXXXX  每台手柄 vid:pid
+  a=0x0000000d b=0x000000NN  命中 profile 下标（0xffff=兜底）
+  a=0x0000000f                每个 inotify 事件批次（epoch 递增）
+  a=0x00000010 b=0xNN..       logical pad 合并成员数
+  a=0x00000001 SCAN / 0x00000002 SKIP / 0x00000003 RESCAN：
+     scan <= 4*(1+a=0x0f次数)，skip <= rescan
+  [evdev] slotN 打开 ... aligned=2（profile 完整）/1（profile+兜底）/0（keycode 对齐降级兜底）
+  crash.txt 不应存在；trace.log 应可完整复制
+
+六、门禁证据（CI run 50741670470, HEAD 61fdcc51）
+  build-diag / build-upgrade / upgrade-gate 三 job 全 success
+  evdev 主趟: 3 随机手柄识别（profile 匹配或 keycode 对齐降级兜底）、位域 18/18、
+     SYN_DROPPED 恢复、hotplug scan=3 <= 4*(1+5)=24、skip=3 <= rescan=41、0 崩溃
+  ambig 趟(52号): 1拖1 落 slot0、profile/兜底、位域 ok=6/6、0 崩溃
+  nonpad 趟(53号): 键盘 NOT_PAD=25、手柄落 slot0、keycode 对齐降级兜底 aligned=0、
+     位域 ok=6/6、0 崩溃
+  SRAM: TWOPASS 16384/a5 -> staged -> 16384/5b，0 崩溃
+  xref: diag+formal both 10/10 PASS
+================================================================
