@@ -1,0 +1,71 @@
+================================================================
+DELIVERY-R573  (2026-12-21)  53号真机「P1 完全无反应」根因修复版
+================================================================
+
+一、本轮修了什么（53 号真机「两种手柄完全无反应」）
+  53 号铁证：无 crash、rkgame 存活、四 slot 都有 DRAINED（poll 在排空事件），
+  但 K a(slot0/P1) 恒 0、k a(slot2) 有按键 ⇒ 真手柄落在 slot2，P1 无反应。
+
+  根因（R572 四轴重写引入的回归）：pad_discover 把 /dev/input 下**全部** eventN
+  纳入 logical pad，丢失了 is_gamepad 能力过滤。真机 event0 通常是键盘/触摸板
+  （非手柄），按 eventN 升序抢占 slot0 ⇒ 真手柄落到后面槽位 ⇒ P1 恒 0。
+
+  修复（src/upgrade/evdev_gamepad.c）：能力判定前置到发现阶段 —— pad_discover
+  对每个 eventN 打开读 EVIOCGBIT(EV_KEY/EV_ABS) 做 is_gamepad 判定，非手柄打
+  NOT_PAD(0x04) 并跳过，不纳入 logical pad、不占槽。仅在拓扑变化时执行（事件
+  驱动，非每帧）。
+
+  门禁配套：
+    · 新增 EV3_MODE=nonpad：先建 1 个键盘节点（非手柄）再建 1 个手柄；
+      键盘 fd 保持打开（Linux uinput 在 fd 关闭时 uinput_release 调
+      input_dev_put 销毁 input device，节点会消失）。
+    · evdev3_assert.py --nonpad：断言键盘被 NOT_PAD 标记、产品只开 1 个 slot
+      且是手柄落 slot0、位域 0->1->0。
+    · 修正 hotplug 不变量：四轴架构下 SKIP 只在重发现(RESCAN)后对无 pad 的
+      空闲 slot 打，SCAN 只在分配 pad 时打 ⇒ 3 手柄 4 槽时 slot3 恒 SKIP，
+      skip 可大于 scan。机制正确不变量改为 skip <= rescan（SKIP 必随重发现），
+      scan <= 4*(1+epoch) 保留。
+  (commit c1e66d63 + 8b9f65d0; CI run 50721214490 三 job 全 success)
+
+二、交付文件（SD 卡 cubegm/ 下，直接覆盖同名文件）
+  rkgame       5,485,952 B  sha256=63ef3a1d6230c30c1869183ac5183ed2840f5c730c7e862fe776a8fda85f8af5
+  rkgame.diag  5,549,148 B  sha256=4a02ab094903f358b0c1f38dfa038224c7338fac1bcf479a7f49324269793ee8
+  controller_db.txt        sha256=f14edcfd58f3ad6a8f87278813ac4515026e690a34a722441a0acedb6fbbb8a4
+  _diag/cfg.ini            level = 2  ★务必一起覆盖
+
+三、部署
+  1) 确认 SD 卡 cubegm/ 有 controller_db.txt；没有就拷入
+  2) 覆盖 rkgame / rkgame.diag
+  3) 覆盖 cubegm/_diag/cfg.ini（level = 2）★
+  4) 原厂其余文件一律不动；弹出 SD 卡插回开机
+
+四、验收步骤（T1-T4）
+  T1 开机进主菜单：背景音乐正常，反复进出"类型"分类页，不死机不重启
+  T2 只插 1 只手柄（任意型号）：菜单导航方向键/ABXY 即插即用，P1 键位正确
+     ★重点：确认 P1 有反应（此前 53 号 P1 恒 0 的根因已修）
+  T3 再插第 2 只（不同型号）：1拖2 双人同玩（先插=P1，后插=P2）
+  T4 取日志：rkgame.diag 跑约 1 分钟后关机，取回 cubegm/_diag/ 下
+     trace.log / crash.txt(若有) / env.txt / proc.txt
+
+五、日志判读（trace.log 搜索 IOEV tag=E）
+  a=0x0000000e b=0x000001aa  db 载入 426 条
+  a=0x00000004 b=0xNN        非手柄节点被 NOT_PAD 标记（键盘/触摸板不占槽）
+  a=0x0000000c b=0xXXXXXXXX  每台手柄 vid:pid
+  a=0x0000000d b=0x000000NN  命中 profile 下标（0xffff=兜底）
+  a=0x0000000f                每个 inotify 事件批次（epoch 递增）
+  a=0x00000010 b=0xNN..       logical pad 合并成员数
+  a=0x00000001 SCAN / 0x00000002 SKIP / 0x00000003 RESCAN：
+     scan <= 4*(1+a=0x0f次数)，skip <= rescan
+  [evdev] slotN 打开 ... aligned=2（完整 profile）/1（profile+兜底）/0（纯兜底）
+  crash.txt 不应存在；trace.log 应可完整复制
+
+六、门禁证据（CI run 50721214490, HEAD 8b9f65d0）
+  build-diag / build-upgrade / upgrade-gate 三 job 全 success
+  evdev 主趟: 3 随机手柄 profile 逐字匹配、位域 18/18、SYN_DROPPED 恢复、
+     hotplug scan=3 <= 4*(1+5)=24、skip=4 <= rescan=51、0 崩溃
+  ambig 趟(52号): 1拖1 落 slot0、profile=BETOP AX1 BFM、位域 ok=6/6、0 崩溃
+  nonpad 趟(53号): 键盘 NOT_PAD=25、产品只开 1 slot 且手柄落 slot0、
+     位域 ok=6/6、0 崩溃
+  SRAM: TWOPASS 16384/a5 -> staged -> 16384/5b，0 崩溃
+  xref: diag+formal both 10/10 PASS
+================================================================
