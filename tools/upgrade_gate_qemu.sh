@@ -269,6 +269,19 @@ if [ "$MODE" = "evdev" ] || [ "$MODE" = "all" ]; then
         echo "  evdev ambig gate rc=$AMBRC"
         if [ "$EVRC" -eq 0 ] && [ "$AMBRC" -ne 0 ]; then EVRC=$AMBRC; fi
     fi
+    # ★ R573（53 号真机「P1 完全无反应」根因回归）：非手柄不抢占 slot0。
+    #   装置先建 1 个键盘节点（非手柄），再建 1 个手柄。断言：键盘被 NOT_PAD 标记、
+    #   产品只开 1 个 slot 且是手柄落 slot0、位域 0->1->0。
+    if [ "${CGM_GATE_NONPAD:-1}" = "1" ]; then
+        say "5c) evdev gate nonpad (53号: 键盘节点不抢占 slot0)"
+        rm -rf "$V/share"; mkdir -p "$V/share"
+        write_init "" "" 999 "nonpad"
+        run_qemu "${CGM_GATE_NONPAD_SECS:-45}" "$V/boot_evdev_nonpad.log"
+        python3 "$ROOT/tools/evdev3_assert.py" "$V/boot_evdev_nonpad.log" --nonpad
+        NPCRC=$?
+        echo "  evdev nonpad gate rc=$NPCRC"
+        if [ "$EVRC" -eq 0 ] && [ "$NPCRC" -ne 0 ]; then EVRC=$NPCRC; fi
+    fi
     echo "  evdev gate rc=$EVRC"
     [ "$MODE" = "evdev" ] && exit $EVRC
     # ★ R561e：all 模式必须把 evdev 的失败带进最终退出码。

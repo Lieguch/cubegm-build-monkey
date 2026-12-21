@@ -37,6 +37,7 @@ def main():
     require_bits = "--require-bits" in sys.argv[2:]
     require_drop = "--require-drop" in sys.argv[2:]
     require_ambig = "--ambig" in sys.argv[2:]
+    require_nonpad = "--nonpad" in sys.argv[2:]
     raw = open(path, "rb").read().decode("utf-8", "replace")
     lines = [ln.rstrip("\r") for ln in raw.split("\n")]
 
@@ -143,6 +144,72 @@ def main():
             "ok=%d/%d" % (ok_bits, len(exps)))
         for b in bad[:8]:
             print("        MISS " + b)
+        ncrash = sum(1 for ln in lines
+                     if any(re.search(pp, ln) for pp in (r"double free", r"corruption", r"真崩溃",
+                                                          r"Segmentation fault", r"Assertion", r"\babort\b")))
+        chk(ncrash == 0, "no crash markers in serial log", "count=%d" % ncrash)
+        print("== RESULT: %s (%d fail) ==" % ("PASS" if not fails else "FAIL", len(fails)))
+        return 0 if not fails else 1
+
+    # ---- 0a2. (--nonpad, R573) 非手柄不抢占 slot0
+    #   装置先建 1 个键盘节点（非手柄），再建 1 个手柄。判据：
+    #     · 产品只开 1 个 slot 且是手柄（slot0），键盘不占槽
+    #     · 键盘节点被 CGM_EV_NOT_PAD(0x04) 标记（R573 能力判定前置）
+    #     · 手柄 slot0 的 profile 命中（非兜底），位域 0->1->0
+    if require_nonpad:
+        notpad = len(re.findall(r"IOEV tag=E a=0x00000004", raw))
+        chk(notpad >= 1, "nonpad: keyboard node marked NOT_PAD (0x04)", "count=%d" % notpad)
+        cre = None
+        for ln in lines:
+            mm = re.search(r"EV3 CREATE pad0 db_idx=\d+ profile='([^']*)' "
+                           r"vid:pid=([0-9a-fA-F]{4}):([0-9a-fA-F]{4}) event=(/dev/input/event\d+) "
+                           r"sysname=(\S+)(?: maxidx=(\d+))?", ln)
+            if mm:
+                cre = dict(name=mm.group(1), vid=mm.group(2).lower(), pid=mm.group(3).lower(),
+                           event=mm.group(4), maxidx=int(mm.group(6)) if mm.group(6) else None)
+                break
+        chk(cre is not None, "device: 1 EV3 CREATE (single pad after keyboard)")
+        slot_re = re.compile(
+            r"\[evdev\] slot(\d) 打开 (/dev/input/event\d+)\s+name='([^']*)' "
+            r"vid:pid=([0-9a-fA-F]{4}):([0-9a-fA-F]{4}) "
+            r"ver=[0-9a-fA-F]+ btn_n=(\d+) ax_n=(\d+) members=(\d+) aligned=(\d+) profile=(.*)$")
+        opens = []
+        for ln in lines:
+            mm = slot_re.search(ln)
+            if mm:
+                opens.append(dict(slot=int(mm.group(1)), event=mm.group(2), name=mm.group(3),
+                                  vid=mm.group(4).lower(), pid=mm.group(5).lower(),
+                                  btn_n=int(mm.group(6)), ax_n=int(mm.group(7)),
+                                  members=int(mm.group(8)), aligned=int(mm.group(9)),
+                                  profile=mm.group(10).strip()))
+        for o in opens:
+            print("        slot%d %s btn_n=%d aligned=%d name='%s' profile=%s" %
+                  (o["slot"], o["event"], o["btn_n"], o["aligned"], o["name"], o["profile"]))
+        hit = [o for o in opens if cre and o["event"] == cre["event"]]
+        chk(len(opens) == 1 and len(hit) == 1, "nonpad: product opened exactly one slot (keyboard excluded)",
+            "opens=%d hit=%d" % (len(opens), len(hit)))
+        o = hit[0] if hit else None
+        chk(o is not None and o["slot"] == 0, "nonpad: pad lands in slot0 (P1), not displaced by keyboard",
+            "slot=%s" % (o["slot"] if o else "NONE"))
+        chk(o is not None and o["profile"] != "(兜底映射)", "nonpad: pad matched a profile (not fallback)",
+            "profile=%s" % (o["profile"] if o else "NONE"))
+        # 位域 slot0
+        seq0 = []
+        for ln in lines:
+            mm = re.search(r"IOEV tag=K a=0x([0-9a-fA-F]+) b=0x[0-9a-fA-F]+", ln)
+            if mm: seq0.append(int(mm.group(1), 16))
+        presses = [int(mm.group(1), 16) for mm in re.finditer(r"EV3 PRESS pad0 name=\S+ code=0x[0-9a-f]+ kind=\S+ expect=0x([0-9a-f]+)", raw)]
+        exps = sorted(set(e for e in presses if e))
+        chk(len(seq0) > 0 and len(exps) > 0, "diag: K a(slot0) lines and EV3 PRESS present",
+            "kline=%d press=%d" % (len(seq0), len(presses)))
+        bad, ok_bits = [], 0
+        for e in exps:
+            risen = any((seq0[i] & e) == 0 and (seq0[i + 1] & e) == e for i in range(len(seq0) - 1))
+            fallen = any((seq0[i] & e) == e and (seq0[i + 1] & e) == 0 for i in range(len(seq0) - 1))
+            if risen and fallen: ok_bits += 1
+            else: bad.append("expect=0x%04x" % e)
+        chk(not bad, "nonpad bit-field: every injected key 0->1->0 in joy_key slot0 (K a)",
+            "ok=%d/%d" % (ok_bits, len(exps)))
         ncrash = sum(1 for ln in lines
                      if any(re.search(pp, ln) for pp in (r"double free", r"corruption", r"真崩溃",
                                                           r"Segmentation fault", r"Assertion", r"\babort\b")))

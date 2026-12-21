@@ -468,6 +468,31 @@ static void pad_discover(void)
     g_pad_n = 0;
     if (nev < 0) { RARCH_LOG("[evdev] /sys/class/input 打不开\n"); return; }
     for (int i = 0; i < nev && g_pad_n < 8; i++) {
+        /* ★ R573（53 号真机「P1 完全无反应」根因，根治）：能力判定前置到发现阶段。
+         *   真机 /dev/input 的 event0 通常是键盘/触摸板（非手柄）。R572 重写丢失了
+         *   is_gamepad 过滤 ⇒ 非手柄节点按 eventN 升序抢占 slot0，真手柄落到后面槽位
+         *   ⇒ 53 号 K a(slot0/P1) 恒 0、k a(slot2) 有按键（手柄落 slot2）。
+         *   此处在纳入 logical pad 前，对每个 eventN 打开读 EVIOCGBIT 做 is_gamepad
+         *   判定，非手柄直接跳过，不参与合并与分配。仅在拓扑变化时执行（事件驱动，
+         *   非每帧），开销可接受。 */
+        {
+            char pth[128];
+            int tfd;
+            unsigned long keyb[BITS_TO_LONGS(KEY_MAX + 1)];
+            unsigned long absb[BITS_TO_LONGS(ABS_MAX + 1)];
+            snprintf(pth, sizeof pth, "/dev/input/%s", names[i]);
+            tfd = open(pth, O_RDONLY | O_NONBLOCK);
+            if (tfd < 0) continue;
+            memset(keyb, 0, sizeof keyb);
+            memset(absb, 0, sizeof absb);
+            ioctl(tfd, EVIOCGBIT(EV_KEY, sizeof keyb), keyb);
+            ioctl(tfd, EVIOCGBIT(EV_ABS, sizeof absb), absb);
+            close(tfd);
+            if (!is_gamepad(keyb, absb)) {
+                CGM_EV_TRACE(CGM_EV_NOT_PAD, (unsigned)atoi(names[i] + 5));
+                continue;   /* 非手柄：不纳入 pad，不占槽 */
+            }
+        }
         int merged = 1;
         for (int p = 0; p < g_pad_n; p++) {
             /* 仅当 hid 父路径非空且相等才合并（同一物理设备被 HID 拆成多接口）。

@@ -451,6 +451,17 @@ int main(int argc, char **argv)
                rows[0].vid, rows[0].pid, rows[0].name, pick[0], cand[g0].name, cand[g1].name);
         fflush(stdout);
         gaps_s[0] = 0;
+    } else if (mode && !strcmp(mode, "nonpad")) {
+        /* ★ R573：非手柄不抢占 slot0。先建 1 个键盘节点（注册 KEY_A 等，无手柄能力位），
+         *   再建 1 个手柄。断言：产品只开 1 个 slot 且是手柄（slot0），键盘不占槽。 */
+        pick[0] = (int)(xr() % (unsigned)ncand);
+        rows[0] = cand[pick[0]];
+        npads = 1;
+        printf("EV3 PICK pad0 idx=%d profile='%s' vid:pid=%s:%s\n",
+               pick[0], rows[0].name, rows[0].vid, rows[0].pid);
+        printf("EV3 NONPAD: creating keyboard node first, then 1 pad\n");
+        fflush(stdout);
+        gaps_s[0] = 0;
     } else if (mode && !strcmp(mode, "one")) {
         /* R571: 1拖1 正常情形 —— 只建 1 台、名字精确命中 */
         pick[0] = (int)(xr() % (unsigned)ncand);
@@ -483,6 +494,33 @@ int main(int argc, char **argv)
         npads = 3;
     }
 
+    if (mode && !strcmp(mode, "nonpad")) {
+        /* 先建键盘节点（非手柄）：注册 KEY_A/KEY_B，无 BTN_GAMEPAD/ABS_X 等手柄能力位 */
+        {
+            int kfd = open("/dev/uinput", O_WRONLY | O_NONBLOCK);
+            if (kfd < 0) kfd = open("/dev/input/uinput", O_WRONLY | O_NONBLOCK);
+            if (kfd >= 0) {
+                struct uinput_setup usetup;
+                memset(&usetup, 0, sizeof usetup);
+                usetup.id.bustype = BUS_USB;
+                usetup.id.vendor = 0x0001; usetup.id.product = 0x0001;
+                usetup.id.version = 0x0111;
+                strncpy(usetup.name, "R573 Test Keyboard", sizeof usetup.name - 1);
+                ioctl(kfd, UI_SET_EVBIT, EV_KEY);
+                ioctl(kfd, UI_SET_KEYBIT, KEY_A);
+                ioctl(kfd, UI_SET_KEYBIT, KEY_B);
+                ioctl(kfd, UI_DEV_SETUP, &usetup);
+                ioctl(kfd, UI_DEV_CREATE);
+                printf("EV3 CREATE keyboard node (non-gamepad)\n");
+                fflush(stdout);
+                /* ★ R573：键盘 fd 保持打开不 close —— Linux uinput 在 fd 关闭时
+                 *   uinput_release() 调 input_dev_put() 销毁 input device，节点会消失。
+                 *   保持 fd 打开，键盘节点才持续存在于 /dev/input，产品才能在发现阶段
+                 *   用 is_gamepad 判定并打 NOT_PAD(0x04)。 */
+            }
+            usleep(120000);
+        }
+    }
     for (i = 0; i < npads; i++) {
         if (gaps_s[i] > 0) { printf("EV3 WAIT pad%d %lds\n", i, gaps_s[i]); fflush(stdout); sleep((unsigned)gaps_s[i]); }
         if (make_pad(&pads[i], &rows[i], i, pick[i]) != 0) return 3;
