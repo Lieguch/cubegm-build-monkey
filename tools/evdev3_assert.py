@@ -254,8 +254,11 @@ def main():
     chk(scan_n <= scan_bound,
         "hotplug: real scans bounded by product epochs (<=4*(1+epoch))",
         "scan=%d rescan=%d bound=%d epoch=%d" % (scan_n, rescan_n, scan_bound, epoch_n))
-    chk(skip_n <= scan_n, "hotplug: SKIP_BACKOFF only on scan->skip transition (skip<=scan)",
-        "skip=%d scan=%d" % (skip_n, scan_n))
+    # ★ R573：SKIP 只在重发现（RESCAN，含拓扑变化与有界兜底）之后、对无可用 pad 的
+    #   空闲 slot 打一条；SCAN 只在分配到 pad 时打。四轴架构下 3 手柄 4 槽时 slot3
+    #   恒 SKIP ⇒ skip 可大于 scan。机制正确的不变量是 skip <= rescan（SKIP 必随重发现）。
+    chk(skip_n <= rescan_n, "hotplug: SKIP_BACKOFF only after rediscover (skip<=rescan)",
+        "skip=%d rescan=%d scan=%d" % (skip_n, rescan_n, scan_n))
 
     # ---- 1. boot chain skeleton
     for pat in (r"rkgame v1\.42", r"open driver\.so sucess", r"open drm!", r"root_path:/mnt/sdcard"):

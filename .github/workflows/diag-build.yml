@@ -258,6 +258,7 @@ jobs:
           path: |
             ${{ runner.temp }}/cgm_gate/boot_evdev.log
             ${{ runner.temp }}/cgm_gate/boot_evdev_ambig.log
+            ${{ runner.temp }}/cgm_gate/boot_evdev_nonpad.log
             ${{ runner.temp }}/cgm_gate/boot_sram_p1.log
             ${{ runner.temp }}/cgm_gate/boot_sram_p2.log
           if-no-files-found: warn
