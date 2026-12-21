@@ -387,14 +387,16 @@ static const cgm_prof *match_prof(unsigned short vid, unsigned short pid, const 
 /* ---------------- 轴1：sysfs hid 父设备解析与 logical pad 归一 ---------------- */
 static int input_hid_parent(const char *sysname, char *out, size_t cap)
 {
-    char link[512], real[512], dir[512];
+    char link[512], real[512], dir[512], full[512];
     ssize_t n;
     snprintf(link, sizeof link, "/sys/class/input/%s", sysname);
     n = readlink(link, real, sizeof real - 1);
     if (n <= 0) return -1;
     real[n] = 0;
-    snprintf(real, sizeof real, "/sys/class/input/%s", real);
-    if (realpath(real, dir) == NULL) return -1;
+    /* readlink 返回相对路径（如 ../../devices/...），起点是 /sys/class/input。
+     * 拼接为绝对路径后用 realpath 解析（必须用独立缓冲区，禁止源目标同缓冲自引用）。 */
+    snprintf(full, sizeof full, "/sys/class/input/%s", real);
+    if (realpath(full, dir) == NULL) return -1;
     {
         size_t len = strlen(dir);
         while (len > 1) {
