@@ -166,6 +166,15 @@ typedef struct {
     unsigned int rk_by_keycode[1024];   /* ★ R576：keycode 最大到 BTN_TRIGGER_HAPPY(0x2c0=704)，256 越界 */
     struct input_event pending;
     int   has_pending;
+    /* ★ R577（按 kernel.org event-codes.html 官方语义）：SYN_DROPPED 丢弃状态
+     *   必须跨 read() 持久保持。官方原文："Client should ignore all events
+     *   up to and including next SYN_REPORT event and query the device (using
+     *   EVIOCG* ioctls) to obtain its current state."
+     *   旧实现用局部变量 dropped，跨 batch 丢失 ⇒ 要么漏掉 EVIOCG* 重同步
+     *   （SYN_REPORT 同批时），要么在 SYN_REPORT 之前错误重同步（DROPPED
+     *   在批尾时）。现提升为 slot 级状态：SYN_DROPPED 置位，遇 SYN_REPORT
+     *   清零并立即 pad_sync（EVIOCGKEY/EVIOCGABS 查询当前态）。 */
+    int   dropped;
 } slot_t;
 
 static cgm_prof *g_prof;
@@ -587,6 +596,7 @@ static void slot_release(int slot)
     s->aligned = 0;
     s->key = 0;
     s->has_pending = 0;
+    s->dropped = 0;
     s->btn_n = 0;
     s->axis.ax_n = 0;
     memset(s->rk_by_keycode, 0, sizeof s->rk_by_keycode);
@@ -1064,7 +1074,7 @@ unsigned int cgm_evdev_poll(int slot)
     }
     {
         struct input_event batch[32];
-        int dropped = 0, total = 0, ndrop = 0;
+        int total = 0, ndrop = 0, resynced = 0;
         for (;;) {
             ssize_t n;
             if (s->has_pending) {
@@ -1090,13 +1100,26 @@ unsigned int cgm_evdev_poll(int slot)
                 int cnt = (int)(n / (ssize_t)sizeof(struct input_event));
                 for (int i = 0; i < cnt; i++) {
                     const struct input_event *e = &batch[i];
-                    if (e->type == EV_SYN && e->code == SYN_DROPPED) { dropped = 1; ndrop++; total++; continue; }
-                    if (dropped) {
-                        total++;
-                        if (e->type == EV_SYN && e->code == SYN_REPORT) dropped = 0;
+                    total++;
+                    /* ★ R577（官方语义）：SYN_DROPPED ⇒ 忽略至（含）下一 SYN_REPORT，
+                     *   然后 EVIOCG* 查询当前态。丢弃状态为 slot 级持久标志，跨 read 保持。 */
+                    if (e->type == EV_SYN && e->code == SYN_DROPPED) {
+                        s->dropped = 1;
+                        ndrop++;
+                        CGM_EV_TRACE(CGM_EV_DROPPED, (unsigned)slot);
                         continue;
                     }
-                    total++;
+                    if (s->dropped) {
+                        if (e->type == EV_SYN && e->code == SYN_REPORT) {
+                            s->dropped = 0;
+                            /* 官方："...query the device (using EVIOCG* ioctls)
+                             * to obtain its current state." ⇒ 在 SYN_REPORT 之后立即重同步。 */
+                            pad_sync(slot);
+                            resynced = 1;
+                            CGM_EV_TRACE(CGM_EV_DROPPED, (unsigned)((slot << 8) | 0x01u));
+                        }
+                        continue;   /* 丢弃区间内的事件一律不应用 */
+                    }
                     /* ★ R576：DIAG 记录事件内容（type/code/value），真机可见流过的事件 */
                     CGM_EV_TRACE(CGM_EV_KEYEVENT,
                         (unsigned)(((unsigned)e->type << 16) | ((unsigned)e->code << 8)
@@ -1105,8 +1128,9 @@ unsigned int cgm_evdev_poll(int slot)
                 }
             }
         }
-        if (dropped) { CGM_EV_TRACE(CGM_EV_DROPPED, (unsigned)slot); pad_sync(slot); }
-        if (ndrop > 0)
+        if (ndrop > 0 && !resynced)
+            /* 本批未等到 SYN_REPORT：丢弃状态已持久保持，等下一批 SYN_REPORT 再重同步。
+             * 不再在此处提前 pad_sync（旧实现在此提前重同步，违反官方时序）。 */
             CGM_EV_TRACE(CGM_EV_DROPPED, (unsigned)((slot << 8) | (unsigned)(ndrop & 0xff)));
         if (total > 0)
             CGM_EV_TRACE(CGM_EV_DRAINED, (unsigned)((slot << 8) | (unsigned)(total & 0xff)));
