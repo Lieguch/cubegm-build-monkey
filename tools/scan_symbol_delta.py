@@ -16,8 +16,18 @@
   · 工厂多出而我们缺失 ⇒ 报告（可能是我们漏了，也可能是被内联）。
   · 尺寸差异只做报告（同版本不同编译器/优化级别也会差，不能当判据）。
 
-自证（铁律 101）：内置锚点 —— `stbtt_FindSVGDoc` 必须被报为"我们多出"，
-`mxmlLoadFile` 必须两侧都在；不符就拒绝出结论。
+自证（铁律 101）：
+  ★ R577d 根修 —— 旧自证锚点 `stbtt_FindSVGDoc` **已过期**：
+    stb 已按 R277 钉到 v1.22 与工厂对齐，该符号在 `src/upstream/stb/stb_truetype.h`
+    与**两侧 ELF 里都不存在**（实测：源码 grep 0 命中、pyelftools 双 ELF 均无）
+    ⇒ 锚点前提消失，门禁恒报「自证失败」而非检出门禁对象的真缺陷。
+    **反例自证不该依赖被测对象的存在性**（同一符号既当被测物又当尺子）。
+  现改为**构造性自证**（不依赖仓库产物）：
+    1) 造两个内存字典，含已知的「多出/共有/isra 重命名」样本，
+       断言 `public_api()` 的 isra/base 归一确实按预期工作（正例 + 反例）；
+    2) 真实数据侧只保留**存在性前提**（`mxmlLoadFile` 等必须两侧都在，
+       否则说明前缀表/解析器坏了），不做"某符号必须多出"的断言。
+  ⇒ 判据的判别力由构造样本证明，真实数据只负责"输入是否可用"。
 """
 import argparse
 import os
@@ -41,7 +51,9 @@ ALLOW_EXTRA = {
     'stbtt__bridge_placeholder': '本工程自建桥接，非上游 API',
 }
 
-ANCHORS_EXTRA = ['stbtt_FindSVGDoc']
+# ★ R577d：原 ANCHORS_EXTRA = ['stbtt_FindSVGDoc'] 已作废（stb 钉 v1.22 后两侧皆无）。
+#   自证改为构造性（见模块 docstring），此处只留**存在性前提**：这些公有 API 必须两侧都在
+#   —— 它们不属于任何被裁版本，只要有任何一个不在，就说明前缀表/符号解析坏了。
 ANCHORS_BOTH = ['mxmlLoadFile', 'unzLocateFile', 'stbtt_InitFont']
 
 
@@ -122,7 +134,28 @@ def main():
     F = public_api(funcs(a.fa, od))
     O = public_api(funcs(a.ours, od))
 
-    # ---- 自证 ----
+    # ---- 自证（R577d：构造性，不依赖被测对象是否含某符号）----
+    # ① 造样本：验证 isra/base 归一与「多出」判定确实按设计工作（正例 + 反例）
+    sF = {'stbtt_InitFont': 0x100, 'mxmlLoadFile': 0x200,
+          'stbtt__cff_index_get.isra.2': 0x300}          # 工厂带内联重命名
+    sO = {'stbtt_InitFont': 0x110, 'mxmlLoadFile': 0x210,
+          'stbtt__cff_index_get': 0x310,                 # 归一后两侧同 base ⇒ 不算多出
+          'stbtt_FakeExtraApi': 0x320}                   # 真·多出 ⇒ 必须被报
+    f2, o2 = public_api(sF), public_api(sO)
+    if 'stbtt__cff_index_get' not in f2 or 'stbtt__cff_index_get' not in o2:
+        print('  [FATAL] 自证失败：isra 归一未生效（工厂 %s / 我方 %s）'
+              % (sorted(f2), sorted(o2)))
+        return 2
+    if 'stbtt__cff_index_get' in (set(o2) - set(f2)):
+        print('  [FATAL] 自证失败：归一后同 base 仍被当成「我们多出」（假阳）')
+        return 2
+    if 'stbtt_FakeExtraApi' not in (set(o2) - set(f2)):
+        print('  [FATAL] 自证失败：构造的真·多出未被告警（假阴）')
+        return 2
+    if public_api({'random_symbol': 1}):
+        print('  [FATAL] 自证失败：前缀白名单未生效（非上游符号被收录）')
+        return 2
+    # ② 真实数据侧：只查存在性前提（前缀表/解析器可用）
     for n in ANCHORS_BOTH:
         if n not in F or n not in O:
             print('  [FATAL] 自证失败：锚点 %s 未同时出现在两侧（工厂 %s / 我们 %s）'
@@ -139,14 +172,9 @@ def main():
 
     extra = sorted(set(O) - set(F) - set(ALLOW_EXTRA))
     missing = sorted(set(F) - set(O))
-    if ANCHORS_EXTRA:
-        if not all(x in extra for x in ANCHORS_EXTRA):
-            print('  [FATAL] 自证失败：锚点 %s 未被报为"我们多出"（extra=%s）'
-                  % (ANCHORS_EXTRA, extra[:8]))
-            return 2
 
-    print('  自证通过（双侧 API %d 个；锚点 %s 命中）'
-          % (len(api_all), ', '.join(ANCHORS_EXTRA + ANCHORS_BOTH)))
+    print('  自证通过（构造样本 4 项 + 双侧 API %d 个；锚点 %s 命中）'
+          % (len(api_all), ', '.join(ANCHORS_BOTH)))
     print('  工厂 API %d / 我们 API %d' % (len(F), len(O)))
     if a.write_pending:
         with open(a.pending or 'tools/upstream_api_pending.txt', 'w', encoding='utf-8',
