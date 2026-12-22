@@ -60,7 +60,18 @@ HARNESS_HEAD = '''#include <stdio.h>
 #include <string.h>
 #include <stdlib.h>
 #include <sys/types.h>
+/* ★ R577c：抽取块含 `key2log_write()`，它直接调 `syscall(__NR_*)`。
+ *   光有 <sys/syscall.h> 只给 `__NR_*` 常量，**`syscall()` 原型在 <unistd.h>**。
+ *   CI(Ubuntu/glibc) 实测：缺它报
+ *     error: call to undeclared function 'syscall'; ISO C99 and later do not
+ *     support implicit function declarations
+ *   ⇒ 夹具编译失败 ⇒ 门禁恒红（本机 Windows zig 则是 'sys/syscall.h' not found，
+ *   属另一路径；此处一并覆盖，使夹具在任何宿主都自足）。 */
+#include <unistd.h>
 #include <sys/syscall.h>
+#ifndef __NR_openat
+#error "宿主缺 __NR_openat：本夹具要求 Linux/ARM 体系头文件"
+#endif
 
 static char CAP[8192];
 static size_t CAPN;

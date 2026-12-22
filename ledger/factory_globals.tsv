@@ -1,3 +1,4 @@
+name	addr	size	section	bind	type	parent
 ArchivePath	003ae610	00000040	.data.rel.ro.local	l	O	
 ArchivePath	003e18d4	0000001c	.bss	g	O	
 AutoRestoreKey	003cfab0	00000004	.bss	g	O	

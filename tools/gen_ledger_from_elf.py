@@ -115,6 +115,16 @@ def main():
     if os.path.exists(LEDGER):
         with io.open(LEDGER, encoding='utf-8', errors='replace') as fh:
             lines = fh.read().rstrip('\n').split('\n')
+        if not lines or not lines[0].startswith('name\t'):
+            # ★ R577c：账本第 0 行**必须是 header**。所有消费方
+            #   （tools/dup_sym_gate.py:read_ledger_rows / tools/verify_layout.py）
+            #   都按 `i == 0` 跳过第 0 行当表头。旧版新建账本时 lines=[]，
+            #   直接写入数据行 ⇒ 首行 `ArchivePath\t003ae610…` 被当表头吞掉
+            #   ⇒ dup_sym_gate 检查 1 报「ArchivePath@0x3ae610 缺失」、自证 8 条
+            #   RELRO 反例只剩 8 条 ⇒ 1to1-verify s23 恒红。
+            lines = [HEADER] + [l for l in lines if l.strip()]
+    else:
+        lines = [HEADER]
     have = set(led.keys())
     for (name, addr), v in missing:
         lines.append('\t'.join(v))
