@@ -1,0 +1,69 @@
+================================================================
+DELIVERY-R576  (2026-12-22)  55号真机「两种手柄都无反应」方向性重构版
+================================================================
+
+一、本轮做了什么（55号真机「两种手柄都没有反应」的方向性重构）
+  55号铁证：无 crash、slot0/1/2 有 fd 且事件流入（DRAINED），但位域 K/k 恒 0。
+  根因在**映射层**：旧 ev_apply 用「profile 按键序号 → 设备键序位次 → keycode」
+  间接链，真机设备 keycode 与 profile 假设不符时静默失败（事件流入但位域不更新）。
+
+  方向性重构（src/upgrade/evdev_gamepad.c，映射层整体重写为 keycode 驱动）：
+    · 新增 build_keycode_map()：CALIBRATE 时扫描设备**实际 keycode**，按 profile
+      语义直接建立 keycode→RK 位映射表。不依赖 profile 按键序号位次。
+    · ev_apply 的 EV_KEY 事件直接查 rk_by_keycode 表，不再走序号位次间接链。
+    · profile 为 NULL（兜底）时，用标准游戏手柄 keycode 建表（扩展 BTN_GAMEPAD/
+      BTN_JOYSTICK 等常见 keycode）。
+    · 修数组越界：rk_by_keycode[256] 太小，BTN_TR(0x137=311)、BTN_TL2(0x138)、
+      BTN_TRIGGER_HAPPY(0x2c0=704) 均 ≥256，越界写损坏映射表（首版门禁位域 16/18
+      缺 BTN_TR）。KEYMAP 调试跟踪（n=0 但 BTN_TR 位被置）证实越界。扩大到 1024。
+
+  DIAG 可观测（真机可见映射层输入）：
+    · CGM_EV_KEYEVENT(0x11)：记录流过的事件（type/code/value）。
+    · CGM_EV_KEYMAP(0x12)：记录映射表规模（非零条目数）。
+
+  (commit 738b274b; CI run 50952373963 三 job 全 success)
+
+二、交付文件（SD 卡 cubegm/ 下，直接覆盖同名文件）
+  rkgame       5,485,992 B  sha256=5aeaeda4fe2eb81d5ed6a591f6621b83c71163e676964f67d4882fd9c504c7e9
+  rkgame.diag  5,549,188 B  sha256=78308f1f67ef9806ef8caf9aec84c42647561d19dcb522cec9f8cfd6e5f510df
+  controller_db.txt        sha256=f14edcfd58f3ad6a8f87278813ac4515026e690a34a722441a0acedb6fbbb8a4
+  _diag/cfg.ini            level = 2  ★务必一起覆盖
+
+三、部署
+  1) 确认 SD 卡 cubegm/ 有 controller_db.txt；没有就拷入
+  2) 覆盖 rkgame / rkgame.diag
+  3) 覆盖 cubegm/_diag/cfg.ini（level = 2）★
+  4) 原厂其余文件一律不动；弹出 SD 卡插回开机
+
+四、验收步骤（T1-T4）
+  T1 开机进主菜单：背景音乐正常，反复进出"类型"分类页，不死机不重启
+  T2 只插 1 只手柄（任意型号）：菜单导航方向键/ABXY 即插即用，P1 键位正确
+     ★重点：确认手柄有反应（55号根因已修）
+  T3 再插第 2 只（不同型号）：1拖2 双人同玩（先插=P1，后插=P2）
+  T4 取日志：rkgame.diag 跑约 1 分钟后关机，取回 cubegm/_diag/ 下
+     trace.log / crash.txt(若有) / env.txt / proc.txt
+     ★重点看 a=0x11（事件内容）是否出现 EV_KEY 事件，a=0x12（映射表规模）是否非0
+
+五、日志判读（trace.log 搜索 IOEV tag=E）
+  a=0x00000011 b=...        流过的事件（type<<16|code<<8|value），真机可见映射层输入
+  a=0x00000012 b=...        映射表规模（非零条目数 | BTN_TR映射标志位0x100）
+  a=0x0000000e b=0x000001aa  db 载入 426 条
+  a=0x00000004 b=0xNN        非手柄节点 NOT_PAD
+  a=0x0000000c b=0xXXXXXXXX  每台手柄 vid:pid
+  a=0x0000000d b=0x000000NN  命中 profile 下标（0xffff=兜底）
+  a=0x0000000f                每个 inotify 事件批次（epoch 递增）
+  a=0x00000010 b=0xNN..       logical pad 合并成员数
+  a=0x00000001 SCAN / 0x00000002 SKIP / 0x00000003 RESCAN：
+     scan <= 4*(1+a=0x0f次数)，skip <= rescan
+  [evdev] slotN 打开 ... aligned=2（profile 完整）/1（profile+兜底）/0（keycode 对齐降级兜底）
+  crash.txt 不应存在；trace.log 应可完整复制
+
+六、门禁证据（CI run 50952373963, HEAD 738b274b）
+  build-diag / build-upgrade / upgrade-gate 三 job 全 success
+  evdev 主趟: 3 随机手柄识别、位域 18/18、SYN_DROPPED 恢复、
+     hotplug scan=3 <= 4*(1+4)=20、skip=6 <= rescan=60、0 崩溃
+  ambig 趟(52号): 1拖1 落 slot0、位域 ok=6/6、0 崩溃
+  nonpad 趟(53号): 键盘 NOT_PAD、手柄落 slot0、位域 ok=6/6、0 崩溃
+  SRAM: TWOPASS 16384/a5 -> staged -> 16384/5b，0 崩溃
+  xref: diag+formal both 10/10 PASS
+================================================================
