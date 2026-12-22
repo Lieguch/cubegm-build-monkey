@@ -83,6 +83,9 @@ extern void cgm_probe_io(int tag, unsigned a, unsigned b);
 #define CGM_EV_DBCOUNT     0x0eu   /* db 载入条数 */
 #define CGM_EV_HOTPLUG_EPOCH 0x0fu /* inotify 事件批次 => epoch++ */
 #define CGM_EV_PAD_MERGE   0x10u   /* logical pad 合并事件节点数 */
+/* ★ R576：DIAG 事件内容记录 —— 真机可见流过的事件（type/code/value），
+ *   用于定位"事件流入但位域不更新"的映射层问题。仅 diag 构建启用。 */
+#define CGM_EV_KEYEVENT    0x11u   /* 读到的输入事件；val = (type<<16)|(code<<8)|(value&0xff) */
 
 #ifndef LONG_BITS
 #define LONG_BITS (sizeof(long) * 8u)
@@ -155,6 +158,12 @@ typedef struct {
     int   aligned;
     const cgm_prof *match;
     unsigned int key;
+    /* ★ R576（55号方向性重构）：keycode→RK 位直接映射表。
+     *   旧映射依赖"profile 按键序号 → 设备键序位次 → keycode"的间接链，
+     *   真机设备 keycode 与 profile 假设不符时静默失败（55号：事件流入但位域恒0）。
+     *   现 CALIBRATE 时扫描设备实际 keycode，按 profile 语义直接建立
+     *   keycode→RK 位表，ev_apply 查表即可，不依赖序号位次。 */
+    unsigned int rk_by_keycode[1024];   /* ★ R576：keycode 最大到 BTN_TRIGGER_HAPPY(0x2c0=704)，256 越界 */
     struct input_event pending;
     int   has_pending;
 } slot_t;
@@ -580,6 +589,7 @@ static void slot_release(int slot)
     s->has_pending = 0;
     s->btn_n = 0;
     s->axis.ax_n = 0;
+    memset(s->rk_by_keycode, 0, sizeof s->rk_by_keycode);
     s->match = NULL;
     memset(&s->pad, 0, sizeof s->pad);
 }
@@ -646,6 +656,73 @@ static int btn_codes_aligned(const cgm_prof *pr, const int *btn_code, int btn_n)
     return 1;
 }
 
+/* ★ R576（55号方向性重构）：构建 keycode→RK 位直接映射表。
+ *   扫描设备实际 keycode（btn_code[0..btn_n-1]），按 profile 语义把每个
+ *   预期 keycode 映射到对应 RK 位。不依赖 profile 按键序号位次，直接按
+ *   设备实际 keycode 建表 ⇒ 真机设备 keycode 与 profile 假设不符时仍能正确映射。
+ *   profile 为 NULL 时，用标准游戏手柄 keycode 兜底建表（与 map_fallback 一致）。 */
+static void build_keycode_map(slot_t *s, const cgm_prof *pr)
+{
+    int i;
+    memset(s->rk_by_keycode, 0, sizeof s->rk_by_keycode);
+    if (pr != NULL) {
+        /* profile 语义：button index -> 预期 keycode -> RK 位 */
+        static const struct { int bi; int exp; unsigned int rk; } m[] = {
+            { 0, BTN_SOUTH, RK_A }, { 1, BTN_EAST, RK_B },
+            { 2, BTN_NORTH, RK_Y }, { 3, BTN_WEST, RK_X },
+            { 4, BTN_TL, RK_TL1 }, { 5, BTN_TR, RK_TR1 },
+            { 6, BTN_TL2, RK_TL2 }, { 7, BTN_TR2, RK_TR2 },
+            { 10, BTN_SELECT, RK_SELECT }, { 11, BTN_START, RK_START },
+        };
+        for (i = 0; i < (int)(sizeof m / sizeof m[0]); i++) {
+            /* 找到设备键序中 keycode == m[i].exp 的位置，把该 keycode 映射到 RK 位。
+             * 直接按 keycode 匹配，不依赖 profile 的 btn[] 序号位次。 */
+            for (int p = 0; p < s->btn_n; p++) {
+                if (s->btn_code[p] == m[i].exp) {
+                    s->rk_by_keycode[m[i].exp] = m[i].rk;
+                    break;
+                }
+            }
+        }
+        /* dpad 按键序号：按 profile 的 btn_up/dn/lf/rt 序号位置的实际 keycode 映射 */
+        {
+            int dpad_pos[4] = { pr->btn_up, pr->btn_dn, pr->btn_lf, pr->btn_rt };
+            unsigned short dpad_exp[4] = { BTN_DPAD_UP, BTN_DPAD_DOWN, BTN_DPAD_LEFT, BTN_DPAD_RIGHT };
+            unsigned int dpad_rk[4] = { RK_UP, RK_DOWN, RK_LEFT, RK_RIGHT };
+            for (i = 0; i < 4; i++) {
+                int pos = dpad_pos[i];
+                if (pos >= 0 && pos < s->btn_n && s->btn_code[pos] == dpad_exp[i])
+                    s->rk_by_keycode[dpad_exp[i]] = dpad_rk[i];
+            }
+        }
+    } else {
+        /* 兜底：标准游戏手柄 keycode → RK 位（与 map_fallback 一致，扩展更多 keycode） */
+        s->rk_by_keycode[BTN_SOUTH] = RK_A;
+        s->rk_by_keycode[BTN_EAST] = RK_B;
+        s->rk_by_keycode[BTN_NORTH] = RK_Y;
+        s->rk_by_keycode[BTN_WEST] = RK_X;
+        s->rk_by_keycode[BTN_TL] = RK_TL1;
+        s->rk_by_keycode[BTN_TR] = RK_TR1;
+        s->rk_by_keycode[BTN_TL2] = RK_TL2;
+        s->rk_by_keycode[BTN_TR2] = RK_TR2;
+        s->rk_by_keycode[BTN_SELECT] = RK_SELECT;
+        s->rk_by_keycode[BTN_START] = RK_START;
+        s->rk_by_keycode[BTN_DPAD_UP] = RK_UP;
+        s->rk_by_keycode[BTN_DPAD_DOWN] = RK_DOWN;
+        s->rk_by_keycode[BTN_DPAD_LEFT] = RK_LEFT;
+        s->rk_by_keycode[BTN_DPAD_RIGHT] = RK_RIGHT;
+        /* 扩展：常见游戏手柄 keycode */
+        s->rk_by_keycode[BTN_GAMEPAD] = RK_A;   /* BTN_GAMEPAD == BTN_SOUTH 同位 */
+        s->rk_by_keycode[BTN_JOYSTICK] = RK_A;  /* 老式摇杆 trigger 键 */
+    }
+    /* ★ R576 调试：记录映射表规模与 BTN_TR 是否映射（diag 构建） */
+    {
+        int n = 0;
+        for (i = 0; i < 256; i++) if (s->rk_by_keycode[i]) n++;
+        CGM_EV_TRACE(0x12u, (unsigned)(n | (s->rk_by_keycode[BTN_TR] ? 0x100 : 0)));
+    }
+}
+
 static void slot_calibrate(int slot)
 {
     slot_t *s = &g_slots[slot];
@@ -700,6 +777,7 @@ static void slot_calibrate(int slot)
         pr = NULL;
     }
     s->match = pr;
+    build_keycode_map(s, pr);
     s->state = ST_READY;
     CGM_EV_TRACE(CGM_EV_OPENED, (unsigned)((slot << 16) | (unsigned)(atoi(s->pad.evname + 5) << 8)
                                            | (unsigned)s->btn_n));
@@ -809,61 +887,43 @@ static void ev_apply(int slot, const struct input_event *ev)
     const cgm_prof *p = s->match;
     unsigned int hit = 0;
     int ax_direct = 0;
-    if (p != NULL) {
-        int i;
-        for (i = 0; i < 12; i++) {
-            int code = code_of_index(s, p->btn[i]);
-            if (code < 0) continue;
-            if (ev->type == EV_KEY && ev->code == (unsigned short)code) {
-                switch (i) {
-                case 0: hit = RK_A; break; case 1: hit = RK_B; break;
-                case 2: hit = RK_X; break; case 3: hit = RK_Y; break;
-                case 4: hit = RK_TL1; break; case 5: hit = RK_TR1; break;
-                case 6: hit = RK_TL2; break; case 7: hit = RK_TR2; break;
-                case 10: hit = RK_SELECT; break; case 11: hit = RK_START; break;
-                default: break;
-                }
-            }
-        }
-        if (hit == 0 && ev->type == EV_KEY) {
-            int dirs[4][2] = { {p->btn_up, (int)RK_UP}, {p->btn_dn, (int)RK_DOWN},
-                               {p->btn_lf, (int)RK_LEFT}, {p->btn_rt, (int)RK_RIGHT} };
-            for (i = 0; i < 4 && hit == 0; i++) {
-                int code = code_of_index(s, dirs[i][0]);
-                if (code >= 0 && ev->code == (unsigned short)code) hit = (unsigned int)dirs[i][1];
-            }
-        }
-        if (hit == 0 && ev->type == EV_ABS) {
-            if (p->hat_up || p->hat_dn || p->hat_lf || p->hat_rt) {
-                if (ev->code == ABS_HAT0Y)
-                    hit = (ev->value < 0) ? RK_UP
-                        : ((ev->value > 0) ? RK_DOWN : (RK_UP | RK_DOWN));
-                else if (ev->code == ABS_HAT0X)
-                    hit = (ev->value < 0) ? RK_LEFT
-                        : ((ev->value > 0) ? RK_RIGHT : (RK_LEFT | RK_RIGHT));
-            } else {
-                int d = axis_dense(&s->axis, ev->code);
-                if (d >= 0 && s->axis.cal[d][0] >= 0) {
-                    int c = s->axis.cal[d][0];
-                    int f = s->axis.cal[d][1];
-                    long dv = (long)ev->value - c;
-                    unsigned int set = 0, clr = 0;
-                    struct { int spec; unsigned int bit; } axes[6] = {
-                        { p->ax_up, RK_UP }, { p->ax_dn, RK_DOWN },
-                        { p->ax_lf, RK_LEFT }, { p->ax_rt, RK_RIGHT },
-                        { p->ax_l2, RK_TL2 }, { p->ax_r2, RK_TR2 },
-                    };
-                    int has_any = 0, r;
-                    for (i = 0; i < 6; i++) if (axes[i].spec) has_any = 1;
-                    if (has_any) {
-                        for (i = 0; i < 6; i++) {
-                            r = ax_eval(axes[i].spec, d, dv, f);
-                            if (r > 0) set |= axes[i].bit;
-                            else if (r < 0) clr |= axes[i].bit;
-                        }
-                        s->key = (s->key | set) & ~clr;
-                        ax_direct = 1;
+    /* ★ R576：EV_KEY 直接查 keycode→RK 位表，不依赖 profile 序号位次。
+     *   表在 CALIBRATE 时按设备实际 keycode 建立，真机 keycode 与 profile
+     *   假设不符时仍能正确映射（55号根因：旧间接链静默失败）。 */
+    if (ev->type == EV_KEY) {
+        if (ev->code < (unsigned)sizeof s->rk_by_keycode)
+            hit = s->rk_by_keycode[ev->code];
+    }
+    if (p != NULL && hit == 0 && ev->type == EV_ABS) {
+        if (p->hat_up || p->hat_dn || p->hat_lf || p->hat_rt) {
+            if (ev->code == ABS_HAT0Y)
+                hit = (ev->value < 0) ? RK_UP
+                    : ((ev->value > 0) ? RK_DOWN : (RK_UP | RK_DOWN));
+            else if (ev->code == ABS_HAT0X)
+                hit = (ev->value < 0) ? RK_LEFT
+                    : ((ev->value > 0) ? RK_RIGHT : (RK_LEFT | RK_RIGHT));
+        } else {
+            int d = axis_dense(&s->axis, ev->code);
+            if (d >= 0 && s->axis.cal[d][0] >= 0) {
+                int c = s->axis.cal[d][0];
+                int f = s->axis.cal[d][1];
+                long dv = (long)ev->value - c;
+                unsigned int set = 0, clr = 0;
+                struct { int spec; unsigned int bit; } axes[6] = {
+                    { p->ax_up, RK_UP }, { p->ax_dn, RK_DOWN },
+                    { p->ax_lf, RK_LEFT }, { p->ax_rt, RK_RIGHT },
+                    { p->ax_l2, RK_TL2 }, { p->ax_r2, RK_TR2 },
+                };
+                int has_any = 0, r;
+                for (int i = 0; i < 6; i++) if (axes[i].spec) has_any = 1;
+                if (has_any) {
+                    for (int i = 0; i < 6; i++) {
+                        r = ax_eval(axes[i].spec, d, dv, f);
+                        if (r > 0) set |= axes[i].bit;
+                        else if (r < 0) clr |= axes[i].bit;
                     }
+                    s->key = (s->key | set) & ~clr;
+                    ax_direct = 1;
                 }
             }
         }
@@ -1037,6 +1097,10 @@ unsigned int cgm_evdev_poll(int slot)
                         continue;
                     }
                     total++;
+                    /* ★ R576：DIAG 记录事件内容（type/code/value），真机可见流过的事件 */
+                    CGM_EV_TRACE(CGM_EV_KEYEVENT,
+                        (unsigned)(((unsigned)e->type << 16) | ((unsigned)e->code << 8)
+                                   | ((unsigned)(e->value & 0xff))));
                     ev_apply(slot, e);
                 }
             }
