@@ -192,6 +192,12 @@ typedef struct {
      *   按键/轴事件永远丢失（56 号真机根因）。 */
     int   mfd[CGM_PAD_MAX_MEMBERS];
     int   mfd_n;
+    /* ★ R578b：上一轮 EVIOCGKEY 合成的内核态位域（diff 兜底用）。
+     *   pad_sync 改为 diff 合并模式：事件流负责瞬态（press/release 快速
+     *   跳变），EVIOCG* 只修正"事件流错过"的状态变化（新按下置位、已释放
+     *   清位），不清零重建 —— 首版每帧清零重建把同帧内的瞬态按键抹掉
+     *   （QEMU 门禁位域恒 0、SRAM 注入无效，实测复现）。 */
+    unsigned int sync_key;
 } slot_t;
 
 static cgm_prof *g_prof;
@@ -640,6 +646,7 @@ static void slot_release(int slot)
     s->key = 0;
     s->has_pending = 0;
     s->dropped = 0;
+    s->sync_key = 0;
     s->btn_n = 0;
     s->axis.ax_n = 0;
     memset(s->rk_by_keycode, 0, sizeof s->rk_by_keycode);
@@ -891,30 +898,44 @@ static void pad_sync(int slot)
 {
     slot_t *s = &g_slots[slot];
     if (s->fd < 0 || s->state != ST_READY) return;
-    s->key = 0;
-    /* ★ R578（官方语义）：按键状态按 input 接口独立投递/维护，EVIOCGKEY 是
-     *   per-fd 的 ⇒ 必须对**全部成员接口 fd** 查询并合并，只查主 fd 会漏掉
-     *   其他接口上的按键（56 号真机：轴/按键分属 input1/input2 两个接口）。 */
+    /* ★ R578b（diff 合并模式，官方有状态协议语义）：
+     *   "The input protocol is a stateful protocol. Events are emitted only when
+     *    values of event codes have changed. ... Userspace may obtain the current
+     *    state of event code values using the EVIOCG* ioctls."
+     *   职责划分：事件流负责**瞬态**（press→release 在一帧内完成的快速跳变，
+     *   EVIOCGKEY 快照看不到）；EVIOCG* 负责**兜底**事件流错过的状态迁移
+     *   （成员接口 fd 上的按键、竞态丢失的 press/release）。
+     *   合成内核当前态 cur，然后：
+     *     · cur 中新按下的键 ⇒ 置位（事件流可能没送到的 press）
+     *     · 上轮 sync 按下、本轮已不在 cur 的键 ⇒ 清位（错过的 release）
+     *   不清零 s->key —— 事件流的增量保留，两层互不覆盖。 */
     {
+        unsigned int cur = 0;
         int m;
         for (m = 0; m < s->mfd_n && m < CGM_PAD_MAX_MEMBERS; m++) {
             int fd = s->mfd[m];
             unsigned long keyb[BITS_TO_LONGS(KEY_MAX + 1)];
-            struct input_event e;
+            int i;
             if (fd < 0) continue;
             memset(keyb, 0, sizeof keyb);
             if (ioctl(fd, EVIOCGKEY(sizeof keyb), keyb) == 0) {
-                memset(&e, 0, sizeof e);
-                e.type = EV_KEY;
-                for (int i = 0; i <= KEY_MAX; i++)
-                    if (has_bit(keyb, i)) { e.code = (unsigned short)i; e.value = 1; ev_apply(slot, &e); }
+                for (i = 0; i <= KEY_MAX; i++)
+                    if (has_bit(keyb, i)) {
+                        unsigned int hit = 0;
+                        if (i < (int)(sizeof s->rk_by_keycode / sizeof s->rk_by_keycode[0]))
+                            hit = s->rk_by_keycode[i];
+                        cur |= hit;
+                    }
             }
         }
+        s->key |= cur;                          /* 错过的 press */
+        s->key &= ~(s->sync_key & ~cur);        /* 错过的 release（只清上轮 sync 认为按下的） */
+        s->sync_key = cur;
     }
     {
         int a, m;
-        /* ★ R578：轴同样按接口独立投递 ⇒ 对全部成员 fd 查询。
-         *   EVIOCGABS 对该接口不存在的轴返回 <0 ⇒ 自然跳过，安全。 */
+        /* ★ R578：轴按接口独立投递 ⇒ 对全部成员 fd 查询。
+         *   轴的 ev_apply 由 value 直接计算置位/清位（幂等），全量应用无副作用。 */
         for (m = 0; m < s->mfd_n && m < CGM_PAD_MAX_MEMBERS; m++) {
             int fd = s->mfd[m];
             if (fd < 0) continue;
