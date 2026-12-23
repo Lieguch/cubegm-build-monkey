@@ -3478,3 +3478,32 @@ P0-2b（QEMU SRAM 功能验收）闭环，全部在系统态 QEMU（原厂启动
 | CI 复核 | 下一轮推送后确认 s04 转绿（`<unistd.h>` 修复生效），失败步骤 2 → 待减少 | s04 success | 推送 |
 | 专项 | stb 优化档对齐工厂（`-Os` vs 工厂实际档），以收敛 s48 3 项 + s36 2 项为依据 | missing_func_classify 真漏=0 且 diff_exec 不新增发散 | 独立一轮 |
 | 另案 | AudioProcess+0x144 间歇崩溃、RTC（A4） | — | — |
+
+### 2026-12-23（第81轮 · R578/R578b：evdev 多接口机制修正——56号 EV_KEY=0 根因链）
+
+**完成事项**
+
+| 项 | 内容 | 验证 |
+|---|---|---|
+| 56号铁证 | EV_KEY=0（按键一个未达产品）、EV_ABS=8、空包694、readlink 截断路径 ret=-1×6。手柄无问题（用户确认 RetroArch 全键位自动识别） | 56号 trace.log 逐行统计 |
+| **#4 截断根因（最直接）** | `input_hid_parent` 的 `sub` 缓冲区 64 字节：真机 USB HID sysfs 路径 94 字节 > 64 ⇒ snprintf 截断成 63 字节错误路径 ⇒ readlink 恒 ret=-1 ⇒ hid 父解析恒失败 ⇒ 接口不合并。56号日志 readlink 记录的截断路径（恰 63 字节）即铁证；键盘 event0 路径 46 字节 < 64 所以成功 | 路径逐字符吻合 |
+| #1 成员节点名丢失 | 合并时只 members++ 不保存节点名 ⇒ slot 只开主 fd。修：`pad_t.members_list[]` | 代码 |
+| #2 只开主 fd | 修：打开全部成员 fd（mfd[]，先置-1 防 fd=0 误用），poll 全成员排空，release 全关 | 代码 |
+| #3 只查主 fd | 修：pad_sync 对全部成员 fd 查 EVIOCG*；CALIBRATE 位图 OR 合并；build_axis_order 加 append 模式跨 fd 去重 | 代码 |
+| **R578 首版门禁红（红绿双向）** | 首版每帧 pad_sync 用 EVIOCGKEY **清零重建**位域 ⇒ 抹掉同帧瞬态按键（press→release 一帧内完成）⇒ QEMU 三趟位域 MISS + SRAM 注入无效（run 51293605456 FAIL） | QEMU 实测红 |
+| **R578b diff 合并模式** | 事件流负责瞬态、EVIOCG* 只兜底错过的迁移（`s->key \|= cur`；`s->key &= ~(sync_key & ~cur)`），不清零重建 | run 51300420734 **全绿** |
+| 交付 | rkgame=817a2d6c（5,486,060 B）、rkgame.diag=a46d949d（5,549,260 B），cmp 逐字节一致，DELIVERY-R578.txt | 换装复核 |
+
+**新发现与决策**
+
+1. **QEMU 装置的盲区**：uinput 单接口设备无 hid 父 ⇒ 合并路径（members>1）在 QEMU 永远走不到，门禁全绿但真机失效。截断 bug（#4）与成员 fd 缺失（#1/#2）都藏在合并路径里。**多接口场景的 QEMU 复现**需装置伪造 sysfs（guest_shim wrap readlink/realpath）或 uinput 多设备+伪造 hid 链接，待做。
+2. **EVIOCG* 与事件流的职责划分**：EVIOCGKEY 快照看不到一帧内完成的瞬态跳变；事件流看不到其他成员接口的事件（fd 未开）。两层必须共存：事件流管瞬态、EVIOCG* 管兜底，diff 合并、互不覆盖。首版"每帧清零重建"违反了这一点（门禁红暴露）。
+3. **缓冲区截断是"环境放大器"**：同一截断在 QEMU（virtual 路径短）不触发、在真机（USB HID 路径长）恒触发。**凡 snprintf 拼路径的缓冲区必须与源同容量或校验截断**。
+
+**下一步待办**
+
+| 序 | 任务 | 完成判据 | 依赖 |
+|---|---|---|---|
+| 真机 | 用户按 DELIVERY-R578.txt 上机 T1-T4 | K 跳变恢复、members=2 可见（多接口手柄）、无 crash | 已换装 |
+| 装置 | QEMU 复现多接口合并（伪造 hid 父 sysfs），把 members>1 路径纳入门禁 | 合并路径红绿双向 | 独立一轮 |
+| 另案 | 1to1-verify s36/s48（stb 优化档）、AudioProcess+0x144、RTC | — | — |
