@@ -130,10 +130,21 @@ typedef struct {
 /* ---------------- logical pad 与槽位状态机 ---------------- */
 enum { ST_IDLE = 0, ST_ALLOC, ST_OPEN, ST_CALIBRATE, ST_READY, ST_RELEASE };
 
+#define CGM_PAD_MAX_MEMBERS 4
+
 typedef struct {
     char   evname[16];
-    char   hid_devpath[160];
+    /* ★ R578（方向性修正，遵从 kernel.org input 官方语义）：/dev/input/eventN
+     *   是**独立的 evdev 客户端**，事件按 input 接口独立投递。一个 HID 物理设备
+     *   被内核拆成多个 input 接口（56 号真机：0003:0810:0001.0001 → input1+
+     *   input2，轴/按键分属不同接口）时，必须打开**全部**成员接口才能拿到完整
+     *   输入。旧实现合并时只 members++ 计数、不保存成员节点名 ⇒ slot 只开主
+     *   fd，第二个接口的按键事件永远读不到（56 号 EV_KEY=0 而 EV_ABS=8 的根因，
+     *   且 QEMU uinput 单接口装置无法复现 ⇒ 门禁全绿真机失效）。
+     *   保存全部成员节点名，slot 打开全部成员 fd。 */
+    char   members_list[CGM_PAD_MAX_MEMBERS][16];
     int    members;
+    char   hid_devpath[160];
     char   devpath[128];
     unsigned long long rdev;
     unsigned short vid, pid, ver;
@@ -175,6 +186,12 @@ typedef struct {
      *   在批尾时）。现提升为 slot 级状态：SYN_DROPPED 置位，遇 SYN_REPORT
      *   清零并立即 pad_sync（EVIOCGKEY/EVIOCGABS 查询当前态）。 */
     int   dropped;
+    /* ★ R578：logical pad 的全部成员接口 fd。mfd[0] = 主 fd（= fd 字段）。
+     *   事件按 input 接口独立投递（官方语义），poll 必须排空全部成员 fd 的
+     *   事件流，pad_sync 必须对全部成员 fd 查 EVIOCG*，否则另一接口上的
+     *   按键/轴事件永远丢失（56 号真机根因）。 */
+    int   mfd[CGM_PAD_MAX_MEMBERS];
+    int   mfd_n;
 } slot_t;
 
 static cgm_prof *g_prof;
@@ -338,15 +355,21 @@ static int build_btn_order(const unsigned long *keyb, int *out, int cap)
     return k;
 }
 
-static int build_axis_order(int fd, const unsigned long *absb, axis_map_t *am)
+/* ★ R578：append=0 重置后枚举；append=1 在已有轴列表后追加（按 ax_code 去重）。
+ *   轴按 input 接口独立注册（官方语义），logical pad 的轴可能分属多个成员 fd。 */
+static int build_axis_order(int fd, const unsigned long *absb, axis_map_t *am, int append)
 {
-    int i, k = 0;
-    memset(am, 0, sizeof *am);
-    for (i = 0; i < (int)sizeof am->dense; i++) am->dense[i] = 255u;
+    int i, k;
+    if (!append) {
+        memset(am, 0, sizeof *am);
+        for (i = 0; i < (int)sizeof am->dense; i++) am->dense[i] = 255u;
+    }
+    k = am->ax_n;
     for (i = 0; i < ABS_MISC && k < CGM_AX_N; i++) {
         struct input_absinfo ai;
         if (i == ABS_HAT0X) { i = ABS_HAT3Y; continue; }
         if (!has_bit(absb, i)) continue;
+        if (i < (int)sizeof am->dense && am->dense[i] != 255u) continue; /* 已收录（别的成员接口） */
         if (ioctl(fd, EVIOCGABS(i), &ai) < 0) continue;
         if (ai.maximum <= ai.minimum) continue;
         am->ax_code[k] = i;
@@ -418,7 +441,17 @@ static int input_hid_parent(const char *sysname, char *out, size_t cap)
     {
         size_t len = strlen(dir);
         while (len > 1) {
-            char sub[64];
+            /* ★ R578（56 号真机根因 #4）：sub 缓冲区原为 64 字节。真机 USB HID 的
+             *   sysfs 路径（/sys/devices/platform/10180000.usb/usb1/1-1/1-1:1.0/
+             *   0003:0810:0001.0001/input/input1/subsystem）长 94 字节 > 64，
+             *   snprintf 截断成 63 字节的错误路径 ⇒ readlink 恒 ret=-1 ⇒ hid 父
+             *   解析恒失败 ⇒ 同一 HID 设备的多个接口不合并 ⇒ 成员接口的按键
+             *   事件永远读不到（56 号 EV_KEY=0 而 EV_ABS=8 的直接根因；键盘
+             *   event0 路径短 46 字节 < 64 所以成功，形成"键盘能解析手柄不能"的
+             *   假象）。56 号日志中 readlink 记录的截断路径
+             *   "/sys/devices/.../1-1:1.0/0003:0810:0"（恰 63 字节）即铁证。
+             *   与 dir/link 同容量（512），消除截断。 */
+            char sub[512];
             ssize_t sn;
             size_t p = len;
             while (p > 1 && dir[p - 1] == '/') p--;
@@ -519,6 +552,11 @@ static void pad_discover(void)
              * 无 hid 父（QEMU uinput、平台设备）时 hid 路径为空 ⇒ 不合并，
              * 各 eventN 视为独立 pad，避免把多个设备误并成一个。 */
             if (hids[i][0] != 0 && !strcmp(g_pads[p].hid_devpath, hids[i])) {
+                /* ★ R578：保存全部成员节点名（旧实现只 members++，成员节点名
+                 *   丢失 ⇒ slot 只开主 fd，其余接口的事件永远读不到）。 */
+                if (g_pads[p].members < CGM_PAD_MAX_MEMBERS)
+                    snprintf(g_pads[p].members_list[g_pads[p].members],
+                             sizeof g_pads[p].members_list[0], "%s", names[i]);
                 g_pads[p].members++;
                 merged = 0;
                 break;
@@ -528,6 +566,7 @@ static void pad_discover(void)
             pad_t *pd = &g_pads[g_pad_n++];
             memset(pd, 0, sizeof *pd);
             snprintf(pd->evname, sizeof pd->evname, "%s", names[i]);
+            snprintf(pd->members_list[0], sizeof pd->members_list[0], "%s", names[i]);
             snprintf(pd->hid_devpath, sizeof pd->hid_devpath, "%s", hids[i]);
             snprintf(pd->devpath, sizeof pd->devpath, "/dev/input/%s", names[i]);
             pd->members = 1;
@@ -589,6 +628,10 @@ static int topology_changed(void)
 static void slot_release(int slot)
 {
     slot_t *s = &g_slots[slot];
+    /* ★ R578：关闭全部成员接口 fd（mfd[0]==fd，跳过避免双重 close）。 */
+    for (int m = 1; m < s->mfd_n && m < CGM_PAD_MAX_MEMBERS; m++)
+        if (s->mfd[m] >= 0) { close(s->mfd[m]); s->mfd[m] = -1; }
+    s->mfd_n = 0;
     if (s->fd >= 0) close(s->fd);
     if (s->btn_code) { free(s->btn_code); s->btn_code = NULL; }
     s->fd = -1;
@@ -628,6 +671,22 @@ static int slot_alloc(int slot)
         if (fstat(fd, &st) < 0) { close(fd); continue; }
         s->fd = fd;
         s->pad.rdev = (unsigned long long)st.st_rdev;
+        /* ★ R578：打开全部成员接口 fd（官方语义：事件按 input 接口独立投递，
+         *   只开主 fd ⇒ 其余接口的按键/轴事件永远丢失）。mfd[0]=主 fd。
+         *   先全部置 -1（0 是合法 fd 值，未初始化的 0 会被误当成有效 fd）。 */
+        for (int m = 0; m < CGM_PAD_MAX_MEMBERS; m++) s->mfd[m] = -1;
+        s->mfd_n = 0;
+        for (int m = 0; m < s->pad.members && m < CGM_PAD_MAX_MEMBERS; m++) {
+            if (m == 0) { s->mfd[0] = fd; s->mfd_n = 1; continue; }
+            snprintf(path, sizeof path, "/dev/input/%s", s->pad.members_list[m]);
+            int mfd = open(path, O_RDONLY | O_NONBLOCK);
+            if (mfd < 0) {
+                RARCH_LOG("[evdev] slot%d 成员 %s 打开失败 errno=%d\n",
+                          slot, s->pad.members_list[m], errno);
+                continue;
+            }
+            s->mfd[s->mfd_n++] = mfd;
+        }
         s->state = ST_OPEN;
         return fd;
     }
@@ -743,8 +802,24 @@ static void slot_calibrate(int slot)
     memset(absb, 0, sizeof absb);
     memset(&id, 0, sizeof id);
     memset(s->pad.name, 0, sizeof s->pad.name);
-    ioctl(s->fd, EVIOCGBIT(EV_KEY, sizeof keyb), keyb);
-    ioctl(s->fd, EVIOCGBIT(EV_ABS, sizeof absb), absb);
+    /* ★ R578（官方语义）：capabilities 按接口独立 ⇒ 位图必须合并**全部成员 fd**，
+     *   只读主 fd 会把另一接口上的按键/轴判为不存在（btn_n=0 / 轴漏枚举）。 */
+    {
+        int m;
+        for (m = 0; m < s->mfd_n && m < CGM_PAD_MAX_MEMBERS; m++) {
+            int fd = s->mfd[m];
+            unsigned long kb[BITS_TO_LONGS(KEY_MAX + 1)];
+            unsigned long ab[BITS_TO_LONGS(ABS_MAX + 1)];
+            int b;
+            if (fd < 0) continue;
+            memset(kb, 0, sizeof kb);
+            memset(ab, 0, sizeof ab);
+            ioctl(fd, EVIOCGBIT(EV_KEY, sizeof kb), kb);
+            ioctl(fd, EVIOCGBIT(EV_ABS, sizeof ab), ab);
+            for (b = 0; b < (int)(sizeof keyb / sizeof keyb[0]); b++) keyb[b] |= kb[b];
+            for (b = 0; b < (int)(sizeof absb / sizeof absb[0]); b++) absb[b] |= ab[b];
+        }
+    }
     ioctl(s->fd, EVIOCGID, &id);
     if (ioctl(s->fd, EVIOCGNAME(sizeof s->pad.name) - 1, s->pad.name) < 0
         || s->pad.name[0] == 0) {
@@ -767,7 +842,14 @@ static void slot_calibrate(int slot)
         s->btn_code = (int *)calloc(CGM_MAX_BTN, sizeof(int));
     if (s->btn_code == NULL) { s->btn_n = 0; s->state = ST_READY; return; }
     s->btn_n = build_btn_order(keyb, s->btn_code, CGM_MAX_BTN);
-    build_axis_order(s->fd, absb, &s->axis);
+    /* ★ R578：轴按接口独立注册 ⇒ 对全部成员 fd 枚举并去重合并。 */
+    {
+        int m;
+        for (m = 0; m < s->mfd_n && m < CGM_PAD_MAX_MEMBERS; m++) {
+            if (s->mfd[m] < 0) continue;
+            (void)build_axis_order(s->mfd[m], absb, &s->axis, m > 0);
+        }
+    }
     /* 能力对齐（含 R574 keycode 级校验） */
     const cgm_prof *pr = match_prof(id.vendor, id.product, s->pad.name);
     int hat_need = (pr && (pr->hat_up || pr->hat_dn || pr->hat_lf || pr->hat_rt));
@@ -810,35 +892,49 @@ static void pad_sync(int slot)
     slot_t *s = &g_slots[slot];
     if (s->fd < 0 || s->state != ST_READY) return;
     s->key = 0;
+    /* ★ R578（官方语义）：按键状态按 input 接口独立投递/维护，EVIOCGKEY 是
+     *   per-fd 的 ⇒ 必须对**全部成员接口 fd** 查询并合并，只查主 fd 会漏掉
+     *   其他接口上的按键（56 号真机：轴/按键分属 input1/input2 两个接口）。 */
     {
-        unsigned long keyb[BITS_TO_LONGS(KEY_MAX + 1)];
-        struct input_event e;
-        memset(keyb, 0, sizeof keyb);
-        if (ioctl(s->fd, EVIOCGKEY(sizeof keyb), keyb) == 0) {
-            memset(&e, 0, sizeof e);
-            e.type = EV_KEY;
-            for (int i = 0; i <= KEY_MAX; i++)
-                if (has_bit(keyb, i)) { e.code = (unsigned short)i; e.value = 1; ev_apply(slot, &e); }
+        int m;
+        for (m = 0; m < s->mfd_n && m < CGM_PAD_MAX_MEMBERS; m++) {
+            int fd = s->mfd[m];
+            unsigned long keyb[BITS_TO_LONGS(KEY_MAX + 1)];
+            struct input_event e;
+            if (fd < 0) continue;
+            memset(keyb, 0, sizeof keyb);
+            if (ioctl(fd, EVIOCGKEY(sizeof keyb), keyb) == 0) {
+                memset(&e, 0, sizeof e);
+                e.type = EV_KEY;
+                for (int i = 0; i <= KEY_MAX; i++)
+                    if (has_bit(keyb, i)) { e.code = (unsigned short)i; e.value = 1; ev_apply(slot, &e); }
+            }
         }
     }
     {
-        int a;
-        for (a = 0; a < s->axis.ax_n; a++) {
-            struct input_absinfo ai;
-            struct input_event e;
-            if (ioctl(s->fd, EVIOCGABS(s->axis.ax_code[a]), &ai) < 0) continue;
-            memset(&e, 0, sizeof e);
-            e.type = EV_ABS; e.code = (unsigned short)s->axis.ax_code[a]; e.value = ai.value;
-            ev_apply(slot, &e);
-        }
-        {
-            unsigned short hats[2] = { ABS_HAT0X, ABS_HAT0Y };
-            for (int h = 0; h < 2; h++) {
+        int a, m;
+        /* ★ R578：轴同样按接口独立投递 ⇒ 对全部成员 fd 查询。
+         *   EVIOCGABS 对该接口不存在的轴返回 <0 ⇒ 自然跳过，安全。 */
+        for (m = 0; m < s->mfd_n && m < CGM_PAD_MAX_MEMBERS; m++) {
+            int fd = s->mfd[m];
+            if (fd < 0) continue;
+            for (a = 0; a < s->axis.ax_n; a++) {
                 struct input_absinfo ai;
                 struct input_event e;
-                if (ioctl(s->fd, EVIOCGABS(hats[h]), &ai) < 0) continue;
-                memset(&e, 0, sizeof e); e.type = EV_ABS; e.code = hats[h]; e.value = ai.value;
+                if (ioctl(fd, EVIOCGABS(s->axis.ax_code[a]), &ai) < 0) continue;
+                memset(&e, 0, sizeof e);
+                e.type = EV_ABS; e.code = (unsigned short)s->axis.ax_code[a]; e.value = ai.value;
                 ev_apply(slot, &e);
+            }
+            {
+                unsigned short hats[2] = { ABS_HAT0X, ABS_HAT0Y };
+                for (int h = 0; h < 2; h++) {
+                    struct input_absinfo ai;
+                    struct input_event e;
+                    if (ioctl(fd, EVIOCGABS(hats[h]), &ai) < 0) continue;
+                    memset(&e, 0, sizeof e); e.type = EV_ABS; e.code = hats[h]; e.value = ai.value;
+                    ev_apply(slot, &e);
+                }
             }
         }
     }
@@ -1075,56 +1171,64 @@ unsigned int cgm_evdev_poll(int slot)
     {
         struct input_event batch[32];
         int total = 0, ndrop = 0, resynced = 0;
-        for (;;) {
-            ssize_t n;
-            if (s->has_pending) {
-                memcpy(&batch[0], &s->pending, sizeof s->pending);
-                s->has_pending = 0;
-                n = (ssize_t)sizeof s->pending;
-            } else {
-                n = read(s->fd, batch, sizeof batch);
-            }
-            if (n < 0) {
-                if (errno == ENODEV || errno == EIO) {
-                    CGM_EV_TRACE(CGM_EV_REMOVED, (unsigned)(slot | 0x200));
-                    slot_release(slot);
-                    g_discovered_epoch = 0;
-                    (void)cgm_evdev_open(slot);
-                    return (int)s->key;
+        /* ★ R578（官方语义）：事件按 input 接口独立投递 ⇒ 事件流必须对**全部
+         *   成员接口 fd** 逐一排空，只排主 fd 会漏掉其他接口的按键/轴事件
+         *   （56 号真机根因）。SYN_DROPPED 丢弃状态为 slot 级，跨 fd/批保持。 */
+        for (int m = 0; m < s->mfd_n && m < CGM_PAD_MAX_MEMBERS; m++) {
+            int cur = s->mfd[m];
+            if (cur < 0) continue;
+            for (;;) {
+                ssize_t n;
+                /* pending 是主 fd 的单事件预探（removal 检测产物），只随主 fd 消费 */
+                if (cur == s->fd && s->has_pending) {
+                    memcpy(&batch[0], &s->pending, sizeof s->pending);
+                    s->has_pending = 0;
+                    n = (ssize_t)sizeof s->pending;
+                } else {
+                    n = read(cur, batch, sizeof batch);
                 }
-                break;
-            }
-            if (n == 0) break;
-            if (n % (ssize_t)sizeof(struct input_event) != 0) break;
-            {
-                int cnt = (int)(n / (ssize_t)sizeof(struct input_event));
-                for (int i = 0; i < cnt; i++) {
-                    const struct input_event *e = &batch[i];
-                    total++;
-                    /* ★ R577（官方语义）：SYN_DROPPED ⇒ 忽略至（含）下一 SYN_REPORT，
-                     *   然后 EVIOCG* 查询当前态。丢弃状态为 slot 级持久标志，跨 read 保持。 */
-                    if (e->type == EV_SYN && e->code == SYN_DROPPED) {
-                        s->dropped = 1;
-                        ndrop++;
-                        CGM_EV_TRACE(CGM_EV_DROPPED, (unsigned)slot);
-                        continue;
+                if (n < 0) {
+                    if (errno == ENODEV || errno == EIO) {
+                        CGM_EV_TRACE(CGM_EV_REMOVED, (unsigned)(slot | 0x200));
+                        slot_release(slot);
+                        g_discovered_epoch = 0;
+                        (void)cgm_evdev_open(slot);
+                        return (int)s->key;
                     }
-                    if (s->dropped) {
-                        if (e->type == EV_SYN && e->code == SYN_REPORT) {
-                            s->dropped = 0;
-                            /* 官方："...query the device (using EVIOCG* ioctls)
-                             * to obtain its current state." ⇒ 在 SYN_REPORT 之后立即重同步。 */
-                            pad_sync(slot);
-                            resynced = 1;
-                            CGM_EV_TRACE(CGM_EV_DROPPED, (unsigned)((slot << 8) | 0x01u));
+                    break;
+                }
+                if (n == 0) break;
+                if (n % (ssize_t)sizeof(struct input_event) != 0) break;
+                {
+                    int cnt = (int)(n / (ssize_t)sizeof(struct input_event));
+                    for (int i = 0; i < cnt; i++) {
+                        const struct input_event *e = &batch[i];
+                        total++;
+                        /* ★ R577（官方语义）：SYN_DROPPED ⇒ 忽略至（含）下一 SYN_REPORT，
+                         *   然后 EVIOCG* 查询当前态。丢弃状态为 slot 级持久标志，跨 read 保持。 */
+                        if (e->type == EV_SYN && e->code == SYN_DROPPED) {
+                            s->dropped = 1;
+                            ndrop++;
+                            CGM_EV_TRACE(CGM_EV_DROPPED, (unsigned)slot);
+                            continue;
                         }
-                        continue;   /* 丢弃区间内的事件一律不应用 */
+                        if (s->dropped) {
+                            if (e->type == EV_SYN && e->code == SYN_REPORT) {
+                                s->dropped = 0;
+                                /* 官方："...query the device (using EVIOCG* ioctls)
+                                 * to obtain its current state." ⇒ 在 SYN_REPORT 之后立即重同步。 */
+                                pad_sync(slot);
+                                resynced = 1;
+                                CGM_EV_TRACE(CGM_EV_DROPPED, (unsigned)((slot << 8) | 0x01u));
+                            }
+                            continue;   /* 丢弃区间内的事件一律不应用 */
+                        }
+                        /* ★ R576：DIAG 记录事件内容（type/code/value），真机可见流过的事件 */
+                        CGM_EV_TRACE(CGM_EV_KEYEVENT,
+                            (unsigned)(((unsigned)e->type << 16) | ((unsigned)e->code << 8)
+                                       | ((unsigned)(e->value & 0xff))));
+                        ev_apply(slot, e);
                     }
-                    /* ★ R576：DIAG 记录事件内容（type/code/value），真机可见流过的事件 */
-                    CGM_EV_TRACE(CGM_EV_KEYEVENT,
-                        (unsigned)(((unsigned)e->type << 16) | ((unsigned)e->code << 8)
-                                   | ((unsigned)(e->value & 0xff))));
-                    ev_apply(slot, e);
                 }
             }
         }
@@ -1135,5 +1239,19 @@ unsigned int cgm_evdev_poll(int slot)
         if (total > 0)
             CGM_EV_TRACE(CGM_EV_DRAINED, (unsigned)((slot << 8) | (unsigned)(total & 0xff)));
     }
+    /* ★ R578（方向性修正，遵从 kernel.org event-codes.html 官方有状态协议语义）：
+     *   "The input protocol is a stateful protocol. Events are emitted only when
+     *    values of event codes have changed. ... Userspace may obtain the current
+     *    state of event code values using the EVIOCG* ioctls defined in linux/input.h."
+     *   此前实现把 pad_sync()（EVIOCGKEY/EVIOCGABS 查询内核当前态）仅当 SYN_DROPPED
+     *   之后的兜底，正常流程完全依赖事件流。56 号真机铁证：事件流里 EV_KEY=0
+     *   （按键事件未投递到客户端），但手柄在 RetroArch 等模拟器全键位自动识别
+     *   ⇒ 内核 evdev 层面按键状态是**可查的**。
+     *   方向性修正：每帧主动用 EVIOCG* 查询内核当前态重建位域，作为**权威当前态**，
+     *   不依赖事件流是否完整投递按键事件。这是有状态协议的标准用法：
+     *   事件流负责增量、EVIOCG* 负责当前态，两者以内核态为准（EVIOCGKEY 返回的
+     *   就是内核维护的当前按下状态，最权威）。
+     *   不针对任何个别手柄，不设阈值、不做屏蔽。 */
+    pad_sync(slot);
     return (int)s->key;
 }
