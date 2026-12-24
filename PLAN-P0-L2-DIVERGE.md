@@ -3507,3 +3507,58 @@ P0-2b（QEMU SRAM 功能验收）闭环，全部在系统态 QEMU（原厂启动
 | 真机 | 用户按 DELIVERY-R578.txt 上机 T1-T4 | K 跳变恢复、members=2 可见（多接口手柄）、无 crash | 已换装 |
 | 装置 | QEMU 复现多接口合并（伪造 hid 父 sysfs），把 members>1 路径纳入门禁 | 合并路径红绿双向 | 独立一轮 |
 | 另案 | 1to1-verify s36/s48（stb 优化档）、AudioProcess+0x144、RTC | — | — |
+
+### 2026-12-24（第82轮 · 57号分析：R578b 菜单首现反应 + 游戏内输入通道死亡）
+
+**完成事项**
+
+| 项 | 内容 | 证据 |
+|---|---|---|
+| 57号窗口定性 | 全窗口为游戏运行阶段（samsh5sp 的 .raw 存档索引 + WaitNMI 1ms 循环），**零 IOEV**（56号同阶段 1898 条）、零 [evdev]、pthread_create SUMMARY=0、无真实 crash（9 条 "crash" 全是 ROM 文件名 fcrash/madcrash） | trace.log 逐行统计 |
+| 产物指纹 | 56/57 maps 布局逐条一致但 ZIPNAME caller 差 0x438（0x61dce8→0x61e120）⇒ 57 号是 R578b 新二进制（代码布局偏移）；57 号 DIAG 框架在跑（IO/TM/snapshot 有） | 两号对照 |
+| 反汇编验证 | ReadUSBJoy（size=1264）两轮完全同尺寸，替换一致性无差异；R578b 未触碰调用链 | capstone + symtab |
+| **用户观测** | **菜单阶段 1拖1 手柄首次有反应**（56 号及之前完全无反应）→ 声音初始化后全灭 | 用户自述 |
+
+**新发现与决策（分层标注）**
+
+1. 【已实测】57 号游戏运行阶段输入通道完全静默（连 RESCAN/NOFREE 打点都没有 ⇒ cgm_evdev_open 从未执行 ⇒ ReadUSBJoy/ReadJoystickThread 链路在游戏阶段不活动）。
+2. 【已实测】用户首次观测到菜单阶段手柄反应 ⇒ R578 机制修复至少部分生效（菜单输入路径活了）。
+3. 【推断，未实测】"声音出来后全灭"与 R571 已记录的 **AudioProcess+0x144 间歇崩溃（另案）** 时刻吻合：假说 = 声音初始化的既有越界破坏输入线程状态（R578 代码变大改变堆布局 ⇒ 间歇性这次砸中输入线程）⇒ 输入线程死/卡 ⇒ 零 IOEV 且无 crash 记录。与 QEMU 全绿（snd-dummy 路径不同）不矛盾。
+4. 【无证据】57 号卡上文件版本无法从日志确认（rotated 丢失 banner）⇒ 流程缺陷：DIAG banner 未打印 CGM_BUILD_SHA ⇒ 无法一眼核对卡上版本。
+
+**下一步待办**
+
+| 序 | 任务 | 完成判据 | 依赖 |
+|---|---|---|---|
+| A | DIAG banner 强制打印 CGM_BUILD_SHA + trace 旋转保留 banner；换装包加 VERSION 文件 | 任意 trace 一眼核对卡上产物 | 立即 |
+| B | ReadJoystickThread 心跳探针（每轮一条计数）⇒ 区分"线程死"vs"evdev 挂" | 57 号复测可见线程存活性 | 立即 |
+| C | **AudioProcess+0x144 另案升级主线**（它现在伤及输入通道）：Ghidra 定位 +0x144 越界写 | 根因定位 | 独立 |
+| D | QEMU 多接口装置（guest_shim 伪造 hid 父 sysfs）把合并路径纳入门禁 | 合并路径红绿双向 | 独立 |
+
+### 2026-12-24（第83轮 · R579：按官方语义先行仪器化，58号日志可机械定位）
+
+**完成事项**
+
+| 项 | 内容 | 证据 |
+|---|---|---|
+| **重要更正（SOUL 纪律）** | 上轮"R578b ReadUSBJoy 替换失效"推断**错误**，公开收回：反汇编用错模式（THUMB 解 ARM 函数）。ARM 模式重解：R577 与 R578b 的 ReadUSBJoy **都正确 bl cgm_evdev_ready**（0x5085f0→0x5078f0 / 0x5081bc→0x50761c） | capstone 反汇编 |
+| 官方文档取证 | kernel.org input core driver-api："open 的意义是开始向输入核心提供事件；close 当最后一个用户关闭时调用，停止提供事件"。joydev 官方 API：队列满丢事件后**驱动自动重发 JS_EVENT_INIT 全状态**（自愈）；evdev 对应机制 = SYN_DROPPED + EVIOCG*（R577 已实现） | 官方原文 |
+| 57号忠实结论 | 游戏+声音阶段零 IOEV + rotate 丢弃启动/菜单阶段证据窗口 ⇒ **现有日志不足以机械定位**（线程死/evdev挂/产物版本无法区分）——继续定位即推理（用户纪律禁止） | 57号逐行统计 |
+| **仪器 1：心跳** | ReadUSBJoy 每 64 次调用打 `IOEV tag=E a=0x13 val=ticks`（≈每秒4条）。58号判读：心跳持续 ⇒ 线程活着问题在 evdev 内部；心跳停止 ⇒ ReadJoystickThread 链路死亡（转向 AudioProcess+0x144 既有另案） | readusbjoy_evdev.c |
+| **仪器 2：指纹** | snapshot 行（5s 周期）常驻 `sha=%s upg=%s`（R550d 横幅会被 rotate 丢弃——57号无法确认卡上产物版本）。任意窗口 trace 可机械核对卡上产物 | cgm_diag.c |
+| CI | run 51498935450（946e3c3a）diag-build 三 job **全 success**（含 QEMU evdev 3手柄 + SRAM TWOPASS） | Actions |
+| 交付 | rkgame.diag=c132265e（5,549,300 B）换装 cmp 一致；rkgame 交付版与 R578b 相同（817a2d6c，本轮零逻辑改动） | cmp |
+
+**新发现与决策**
+
+1. **"忠实日志"的边界**：rotate 导致的关键证据缺失是仪器缺陷（57 号无法回答"跑的哪版""线程活着吗"）。根治 = 让任意窗口的 trace 自带指纹与心跳，而不是对残缺日志做推理。
+2. **官方语义对照**：joydev 有队列满自愈（INIT 重发），evdev 的自愈 = SYN_DROPPED + EVIOCG*——R577 的实现正是官方对应机制，方向正确。
+3. **input core open/close 语义**：HID 驱动只在有用户 fd 时提交事件（URB）。我们的 slot 持有 fd 架构满足"保持事件流"的前提。
+
+**下一步待办**
+
+| 序 | 任务 | 完成判据 | 依赖 |
+|---|---|---|---|
+| 真机 | 用户按 58 号复测（插拔/1拖2/按键，游戏内保持 1 分钟再拷日志） | snapshot sha=c132265e 确认版本；心跳 a=0x13 持续性判读线程存活；K 跳变 | 已换装 |
+| C | AudioProcess+0x144 另案升级主线（若 58 号心跳停止） | Ghidra 定位越界写 | 依 58 号 |
+| D | QEMU 多接口装置（伪造 hid 父） | 合并路径红绿双向 | 独立 |
