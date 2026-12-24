@@ -115,6 +115,22 @@ gh_uint ReadUSBJoy(int param_1)
 #define rj_ev_type   (*(unsigned char *)(void *)(ev_buf + 6))
 #define rj_ev_number (*(unsigned char *)(void *)(ev_buf + 7))
     char acStack_38[36];
+    /* ★ R579（57号观测仪器）：输入线程心跳。57 号日志在游戏运行阶段零 IOEV，
+     *   但 rotate 丢弃了启动/菜单阶段的首次 RESCAN/OPENED 打点 ⇒ 无法机械区分
+     *   「输入线程死了」vs「evdev 挂了」。本计数每 64 次调用打一条
+     *   IOEV tag=E a=0x13 val=ticks低16位（15ms 轮询下 ≈ 每秒 4 条）：
+     *     · 计数持续增长 ⇒ 线程活着，问题在 evdev 内部；
+     *     · 计数停止   ⇒ ReadJoystickThread/ReadUSBJoy 链路死亡（线程被杀/卡死），
+     *                    定位转向线程存活（AudioProcess+0x144 既有另案方向）。
+     *   纯观测，不参与任何逻辑分支。仅 -DCGM_DIAG_TRACE_INPUT 下编译（交付版零成本）。 */
+#ifdef CGM_DIAG_TRACE_INPUT
+    extern void cgm_probe_io(int tag, unsigned a, unsigned b);
+    {
+        static volatile unsigned cgm_joy_ticks;
+        unsigned t = ++cgm_joy_ticks;
+        if ((t & 0x3fu) == 0) cgm_probe_io('E', 0x13u, t & 0xffffu);
+    }
+#endif
 
     if (param_1 < 0 || param_1 > 3) {
         return 0;

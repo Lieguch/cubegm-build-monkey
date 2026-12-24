@@ -561,8 +561,12 @@ static void cgm_do_snap(void)
     g_nsnap++;
     char b[512]; int n = 0;
     n += vfmt(b + n, (int)sizeof(b) - n,
-              "  ## snapshot n=%u werr=%u errno=%d frames=%u",
-              g_nsnap, g_werr, g_werr_no, g_rpos);
+              "  ## snapshot n=%u werr=%u errno=%d frames=%u sha=%s upg=%s",
+              g_nsnap, g_werr, g_werr_no, g_rpos,
+              CGM_STR(CGM_BUILD_SHA), CGM_STR(CGM_BUILD_UPG));
+    /* ★ R579：snapshot 行携带构建指纹（R550d 横幅已带 sha/upg，但 trace rotate
+     *   会丢弃横幅——57 号日志无法确认卡上产物版本）。每 5s 一条 snapshot
+     *   常驻指纹 ⇒ 任意窗口的 trace 都能机械核对卡上产物。 */
     /* ★ R323（2026-11-05）：内存预算观测——真机第 16/17/18 轮出现
      *   "UI 图块只加载几块（满屏一整块 UI、其余黑屏）+ 宕机"，
      *   而文件层 trace 全绿、QEMU 不复现 ⇒ 怀疑地址空间/分配约束，
