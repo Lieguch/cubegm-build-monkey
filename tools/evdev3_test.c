@@ -162,6 +162,14 @@ typedef struct {
     unsigned short ka_code;   /* R560: 已注册+未映射+不在fallback 的保活/burst键 */
 } pad_t;
 
+#ifndef BITS_TO_LONGS
+#define BITS_TO_LONGS(nr) (((nr) + 32u) / 32u)
+#endif
+static int cap_has_bit(const unsigned long *bits, int b)
+{
+    return (bits[b / 32] >> (b % 32)) & 1u;
+}
+
 static int make_pad(pad_t *p, const db_row_t *r, int idx, int db_idx)
 {
     int fd, i, maxidx = -1;
@@ -194,6 +202,16 @@ static int make_pad(pad_t *p, const db_row_t *r, int idx, int db_idx)
     if (fd < 0) fd = open("/dev/input/uinput", O_WRONLY | O_NONBLOCK);
     if (fd < 0) { printf("EV3 FAIL pad%d open uinput: %s\n", idx, strerror(errno)); return -1; }
 
+    /* ★ R580/E（57号定位仪器）：写入集记录。CREATE 后对 devnode 回读
+     *   EVIOCGBIT 与写集对拍（InstaBox QEMU：产品视角 NOT_PAD×158 =
+     *   is_gamepad 全否 = 产品读到的 capabilities 空/缺判据键）。 */
+    {
+        static unsigned short cap_keys[256]; static int cap_keyn;
+        static unsigned short cap_abs[64];  static int cap_absn;
+        cap_keyn = 0; cap_absn = 0;
+#define CAP_REC_KEY(c) do { if (cap_keyn < 256) cap_keys[cap_keyn++] = (unsigned short)(c); } while (0)
+#define CAP_REC_ABS(c) do { if (cap_absn < 64)  cap_abs[cap_absn++]  = (unsigned short)(c); } while (0)
+
     if (ioctl(fd, UI_SET_EVBIT, EV_KEY) < 0
         || ioctl(fd, UI_SET_EVBIT, EV_ABS) < 0
         || ioctl(fd, UI_SET_EVBIT, EV_SYN) < 0) {
@@ -215,7 +233,7 @@ static int make_pad(pad_t *p, const db_row_t *r, int idx, int db_idx)
         for (int bi = 0; bi < 12; bi++) {
             int pos = r->btn[bi];
             if (pos < 0 || exp_key[bi] == 0) continue;
-            ioctl(fd, UI_SET_KEYBIT, exp_key[bi]);
+            ioctl(fd, UI_SET_KEYBIT, exp_key[bi]); CAP_REC_KEY(exp_key[bi]);
         }
         /* dpad 按键序号位置注册标准 dpad keycode */
         {
@@ -223,18 +241,18 @@ static int make_pad(pad_t *p, const db_row_t *r, int idx, int db_idx)
             const int *dpad_idx[4] = { &r->btn_up, &r->btn_dn, &r->btn_lf, &r->btn_rt };
             for (int d = 0; d < 4; d++) {
                 int pos = dpad_idx[d][0];
-                if (pos >= 0) ioctl(fd, UI_SET_KEYBIT, dpad_exp[d]);
+                if (pos >= 0) { ioctl(fd, UI_SET_KEYBIT, dpad_exp[d]); CAP_REC_KEY(dpad_exp[d]); }
             }
         }
         /* 高位填充键（keep-alive 用，不干扰序号） */
-        ioctl(fd, UI_SET_KEYBIT, BTN_TRIGGER_HAPPY);
+        ioctl(fd, UI_SET_KEYBIT, BTN_TRIGGER_HAPPY); CAP_REC_KEY(BTN_TRIGGER_HAPPY);
     }
     if (maxidx < 0x3c)
-        ioctl(fd, UI_SET_KEYBIT, BTN_GAMEPAD);          /* is_gamepad 判定用（=BTN_SOUTH 同位） */
+        ioctl(fd, UI_SET_KEYBIT, BTN_GAMEPAD); CAP_REC_KEY(BTN_GAMEPAD);          /* is_gamepad 判定用 */
     if (r->hat_up || r->hat_dn || r->hat_lf || r->hat_rt) {
         struct uinput_abs_setup as;
-        ioctl(fd, UI_SET_ABSBIT, ABS_HAT0X);
-        ioctl(fd, UI_SET_ABSBIT, ABS_HAT0Y);
+        ioctl(fd, UI_SET_ABSBIT, ABS_HAT0X); CAP_REC_ABS(ABS_HAT0X);
+        ioctl(fd, UI_SET_ABSBIT, ABS_HAT0Y); CAP_REC_ABS(ABS_HAT0Y);
         memset(&as, 0, sizeof as);
         as.absinfo.minimum = -1; as.absinfo.maximum = 1;
         as.code = ABS_HAT0X; ioctl(fd, UI_ABS_SETUP, &as);
@@ -254,7 +272,7 @@ static int make_pad(pad_t *p, const db_row_t *r, int idx, int db_idx)
         }
         for (ai = 0; ai <= maxd; ai++) {
             struct uinput_abs_setup as;
-            ioctl(fd, UI_SET_ABSBIT, ai);
+            ioctl(fd, UI_SET_ABSBIT, ai); CAP_REC_ABS(ai);
             memset(&as, 0, sizeof as);
             as.absinfo.minimum = -32768; as.absinfo.maximum = 32767;
             as.absinfo.flat = 1024; as.absinfo.fuzz = 16;
@@ -319,6 +337,41 @@ static int make_pad(pad_t *p, const db_row_t *r, int idx, int db_idx)
         ioctl(fd, UI_DEV_DESTROY); close(fd); return -1;
     }
     p->fd = fd;
+    /* ★ R580/E：capabilities 回读对拍——产品视角（devnode 的 EVIOCGBIT）vs 写入集。
+     *   lost>0 ⇒ 内核侧 capabilities 丢位（is_gamepad 判据键缺失的直接证据）。 */
+    {
+        int cfd = open(p->devnode, O_RDONLY | O_NONBLOCK);
+        if (cfd >= 0) {
+            unsigned long kb[BITS_TO_LONGS(KEY_MAX + 1)];
+            unsigned long ab[BITS_TO_LONGS(ABS_MAX + 1)];
+            int lost_k = 0, lost_a = 0, got_k = 0;
+            unsigned short lost_sample[8]; int ls_n = 0;
+            memset(kb, 0, sizeof kb); memset(ab, 0, sizeof ab);
+            if (ioctl(cfd, EVIOCGBIT(EV_KEY, sizeof kb), kb) >= 0) {
+                int q;
+                for (q = 0; q < cap_keyn; q++) {
+                    if (cap_has_bit(kb, cap_keys[q])) got_k++;
+                    else { lost_k++; if (ls_n < 8) lost_sample[ls_n++] = cap_keys[q]; }
+                }
+            } else { lost_k = cap_keyn; }
+            if (ioctl(cfd, EVIOCGBIT(EV_ABS, sizeof ab), ab) >= 0) {
+                int q;
+                for (q = 0; q < cap_absn; q++) if (!cap_has_bit(ab, cap_abs[q])) lost_a++;
+            } else { lost_a = cap_absn; }
+            printf("EV3 CAPCHECK pad%d key set=%d got=%d lost=%d abs set=%d lost=%d devnode=%s",
+                   idx, cap_keyn, got_k, lost_k, cap_absn, lost_a, p->devnode);
+            { int q; for (q = 0; q < ls_n; q++) printf(" %s0x%04x", q ? "," : "", lost_sample[q]); }
+            printf("\n");
+            fflush(stdout);
+            close(cfd);
+        } else {
+            printf("EV3 CAPCHECK pad%d devnode reopen FAIL: %s\n", idx, strerror(errno));
+            fflush(stdout);
+        }
+    }
+#undef CAP_REC_KEY
+#undef CAP_REC_ABS
+    } /* cap 记录块闭合（R580/E） */
     /* ★ R560：保活/burst 键选型 —— 必须**已注册**（input core 才放行）、**profile 不引用**
      *   （无 RK 位）、**代码 < BTN_SOUTH(0x130)**（不在 map_fallback 表）。注册段
      *   BTN_MISC..+maxidx（maxidx<=31 ⇒ 代码 <0x120）里选 profile 未引用的 dense 序号。

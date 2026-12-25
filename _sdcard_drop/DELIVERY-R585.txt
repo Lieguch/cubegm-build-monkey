@@ -1,0 +1,102 @@
+================================================================
+DELIVERY-R585  (2026-12-25)  60号真机根因链闭合：evdev 状态机三处源码级缺陷修复
+================================================================
+
+一、本轮修了什么（三处缺陷，均有源码 + 真机日志 / 内核官方源码双证）
+
+  【F1】EAGAIN 幽灵事件（60号"手柄不受控/方向被清"的主因）
+    现象证据：60号 trace 里 `IO read fd=9 req=16 ret=-1` 之后**立即**出现
+              `IOEV tag=E a=0x11 b=0x6b2a4255`（栈垃圾，65 次）、`0xe6fecd68`(15)、
+              `0x20202020`(1)，且每帧 DRAINED total=1。
+    根因：主 fd 预探 `read(s->fd,&one,16)` 在非阻塞 fd 上空队列返回 -1/EAGAIN；
+          旧 if/else 只处理 `errno==ENODEV||EIO`，**EAGAIN 落进 else 分支**
+          ⇒ 把**未初始化的栈变量**当有效事件写进 pending 并 ev_apply。
+    修复：删除预探 + pending 通道，事件只来自 read 成功返回的整事件流；
+          移除检测保留 fstat(st_rdev) + read 的 ENODEV/EIO。每 slot 每帧少一次 read。
+
+  【F2】EVIOCGKEY 成功判据写错（内核当前态兜底从未生效）
+    证据：kernel v4.4 drivers/input/evdev.c `bits_to_user()` 成功返回**字节数 len**，
+          EVIOCGKEY 直接 return 它；60号 trace 实测 **4082 次 EVIOCGKEY 全部 ret=96**，
+          而源码写 `== 0` ⇒ 分支一次都没进过。
+    修复：判据改 `>= 0`；键码→RK 位两路（事件流 / 内核当前态）共用同一函数
+          `keycode_rk()`（表命中 + `map_fallback_key` 兜底）。
+
+  【F3】每帧 EVIOCGABS 回写把方向位当帧抹掉
+    证据：60号 slot1 hat 按下持续 150–400ms（93 个真实 hat 事件，且事件确实进了
+          ev_apply），但 K 行方向位（0x10–0x80）**0 次**；唯一剩余清除路径就是随后
+          pad_sync 的 hat 回写（hat value==0 时清该轴两位，且所有来源共用一个 s->key）。
+    修复：位域按来源分组（key_key / key_hat / key_ax / key_stick），最终取并集，
+          **跨来源互不覆盖**；轴/hat 的 EVIOCGABS 回写只在 SYN_DROPPED 重同步时做
+          （严格对齐 kernel.org event-codes 官方时序），日常 poll 不再每帧回写
+          （顺带每 slot 每帧省 ~8–16 次 ioctl）。
+
+  附带（同源，一并修）
+  - `l2_ax/r2_ax` 轴扳机在 profile 声明 hat 时被 if/else 挡在门外
+    ⇒ 60号 slot1（profile=0xed `045e 028e Microsoft X-Box 360 pad`, l2_ax=+2 r2_ax=+5）
+      的 ABS_Z/ABS_RZ 事件从未产生 L2/R2 位。现 hat 与轴扳机并存生效。
+  - 事件流只有 ABS_X/ABS_Y 的设备（60号 slot0 0810 形态）无方向：
+    新增兜底摇杆方向（按 axis 校准中心/阈值，独立 key_stick 组）。
+  - `y/x` 位口径按项目头注释与门禁对齐：BTN_NORTH→0x1000、BTN_WEST→0x8000（旧写反）。
+  - diag 层 `cgm_wrap.c` 的 read/ioctl wrap 保存并恢复 errno（旧实现被 LOG 内部调用覆盖）。
+
+二、交付文件（覆盖 SD 卡 cubegm/ 下同名文件；原厂其余文件一律不动）
+
+  rkgame       5,480,828 B  sha256=87b446983aef3dd8894ff2b03c0ea23d6c43c680c876dc7129886a7dd2f94b51
+  rkgame.diag  5,544,172 B  sha256=1f0d92e8a9227a9de0c0a6ec5c53c93c0d7c88ae3ebc503f285b6070f101d641
+  controller_db.txt 不变（sha256=f14edcfd58f3ad6a8f87278813ac4515026e690a34a722441a0acedb6fbbb8a4）
+
+  ★ 两个文件的 evdev/SRAM 逻辑**同源同构**，唯一差别是 diag 版带观测探针与
+    -finstrument-functions。抓日志用 rkgame.diag，日常玩用 rkgame。
+
+三、部署
+  1) SD 卡插入电脑，打开 cubegm/ 目录
+  2) 覆盖 rkgame 与 rkgame.diag
+  3) 弹出 SD，插回机器开机
+
+四、真机验收（判据全部机械可查，不需要主观判断）
+
+  T1 插 1 个手柄：菜单方向（上/下/左/右）连续按 10 次，每次都应移动一格且不卡住。
+  T2 面键 + 肩键：A/B/X/Y、L1/R1、L2/R2、SELECT/START 逐个按，菜单/游戏内均应有反应。
+  T3 摇杆：把左摇杆推到四个方向，菜单方向应跟随（不再"只有十字键能动"）。
+  T4 双人（1拖2 或两只手柄）：两只手柄同时按不同键，互不串扰（旧版会互相覆盖位域）。
+  T5 取日志：用 rkgame.diag 启动，按上面 T1–T4 操作一遍，关机，SD 卡
+     cubegm/_diag/ 下取回 trace.log（有 crash.txt 一并给），交回。
+
+  ★ 本轮 trace.log 新增无损探针，可直接判读（本地跑）：
+      python tools/read_r585_probes.py <trace.log>
+    关键判据：
+      a) `a=0x00001e01 b=0x00000585` 必须出现（=跑的确实是 R585 构建）
+      b) `0x1b00|type` 事件行：按键应为 BTN_SOUTH(0x130)/EAST(0x131)/NORTH(0x133)/
+         WEST(0x134)/TL(0x136)/TR(0x137)/TL2(0x138)/TR2(0x139)/SEL(0x13a)/ST(0x13b)，
+         hat 为 ABS_HAT0X(0x10)/ABS_HAT0Y(0x11) 值 -1/0/+1
+      c) `0x1c00|wq` / `0x1c80|wq`：设备真实键位/轴位图（含 BTN_DPAD 0x220–0x223）
+      d) `0x1d00|wq`：内核认为当前按下的键（与 b 对照可分辨"事件丢了"还是"映射错了"）
+      e) `0x1e00|slot`：evdev 最终位域；与 K 行对照可定位断点在哪一层
+      f) 不应再出现 `read ... ret=-1` 紧跟事件行的模式（F1 已消除）
+
+五、本轮验证证据（全部可复核）
+
+  | 项目 | 结果 |
+  |---|---|
+  | 离线机制单测 tools/test_evdev_60.c | x86_64 **41 PASS/0 FAIL**；ARM32(qemu-arm) **41 PASS/0 FAIL** |
+  | 双向自证（变异必须转红） | EVIOCGKEY `==0` 回退→2 FAIL；跨组互清→FAIL；轴扳机被 hat 吞→2 FAIL；禁用摇杆方向→6 FAIL；复刻 EAGAIN 幽灵→17 FAIL |
+  | 60号真实事件流 A/B 回放 tools/replay_60.c | 旧码：两槽均只有 SEL/ST/TL1/TR1（**与 60号 K 行完全一致**，方向 0 次）；新码：slot1 出现 UP/RT/DN/LF，slot2 出现 SEL/ST/UP/RT/DN/LF/TL1/TR1 |
+  | InstaBox QEMU evdev 门禁（diag 产物，最终版 r585d） | **三趟全 PASS，rc=0**：主趟随机三手柄（NVIDIA Controller / Bliss-Box 4-Play NES / THRUSTMASTER Top Gun Fox 2）全部识别并落 slot0/1/2、位域 **17/17 ok**；ambig PASS(0 fail)；nonpad PASS(0 fail) |
+  | InstaBox QEMU evdev 门禁（正式产物 r585d） | **主趟 PASS(0 fail)**：随机三手柄（8Bitdo SNES30 / Bliss-Box 4-Play GEN_6 / 8Bitdo SN30 Pro）识别并落 slot0/1/2、`btn_n>0`、无崩溃标记、进程存活；ambig/nonpad 的失败项**全部依赖 diag 探针**（正式版无探针 ⇒ `kline=0`、`NOT_PAD=0`、位域断言不可判），非行为差异 |
+  | 构建源一致性 | 本轮把 InstaBox 构建树与本地工作树逐文件 sha256 对齐（同步 63 个陈旧文件：台账/sram_persist/多个专有函数），两版产物均从**同一份**树构建；收据 `CGM_UPGRADE=both` |
+  | 构建自检 | diag：abi_check PASS(0 失败)、9 个诊断符号全落产物；正式版：abi_check PASS、单侧未建模符号门禁 OK |
+
+六、正式产物门禁结果
+  正式版 r585d 主趟 PASS(0 fail)：三只手柄（8Bitdo SNES30 GamePad 2dc8:2840、
+  Bliss-Box 4-Play GEN_6 16d0:0d07、8Bitdo SN30 Pro 2dc8:6001）分别落 slot0/slot1/slot2，
+  evdev db 426 条载入、每槽 btn_n>0、无崩溃标记、进程存活。
+  ambig / nonpad 两趟在正式版上 FAIL，全部是被断言项依赖 diag 探针所致
+  （`K 行数=0`、`NOT_PAD=0`、`位域 ok=0/6`）——正式版无 -DCGM_DIAG_TRACE_INPUT，
+  这些断言无法观测，不是行为差异；同逻辑已在 diag 产物上 3/3 全绿。
+
+七、已知边界（不隐瞒）
+  1) SRAM 趴（TWOPASS）在 InstaBox TCG 下仍因菜单索引循环过慢无法完成（第 99/100 轮结论），
+     本轮未改 SRAM 代码，真机表现由真机实测判定。
+  2) 正式版无法用探针断言（设计如此），所以 ambig/nonpad 只能用 diag 产物判定。
+  3) 60号 slot0（0810:0001）方向在真机是否来自 ABS_X/ABS_Y 还是 hat，由第四节 c)/d)/e)
+     三组探针直接给出，不需再猜。

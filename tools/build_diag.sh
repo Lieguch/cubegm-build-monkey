@@ -178,7 +178,7 @@ DIAG_EXTRA="$SELFOBJS" \
 DIAG_LDFLAGS="$LDF" \
 CGM_SKIP_MODEL_GATE=1 \
 CC="$CC" PY="$PY" GLIBC_VER="${GLIBC_VER:-2.7}" \
-sh "$ROOT/tools/link_full.sh" "$OUT" || { echo "!!! 链接失败，详见 report/link_full_err.txt" >&2; exit 8; }
+bash "$ROOT/tools/link_full.sh" "$OUT" || { echo "!!! 链接失败，详见 report/link_full_err.txt" >&2; exit 8; }
 
 echo
 echo "================ 诊断产物自检 ================"

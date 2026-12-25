@@ -198,6 +198,20 @@ typedef struct {
      *   清位），不清零重建 —— 首版每帧清零重建把同帧内的瞬态按键抹掉
      *   （QEMU 门禁位域恒 0、SRAM 注入无效，实测复现）。 */
     unsigned int sync_key;
+    /* ★ R585：位域按**来源**分离，最后合并成 s->key，禁止跨来源清除。
+     *   60号教训：pad_sync 每帧用 EVIOCGABS 回写 hat（value==0 时清掉该轴两位），
+     *   把事件流/其它来源刚置上的方向位抹掉 ⇒ 方向位永远出不来。
+     *   key_key   = EV_KEY 事件 + EVIOCGKEY 当前态
+     *   key_hat   = ABS_HAT0X/Y（事件流 + EVIOCGABS）
+     *   key_ax    = profile 轴映射（ax_up/dn/lf/rt 或 hat 分支、l2_ax/r2_ax 轴扳机）
+     *   key_stick = 兜底左摇杆方向（profile 未声明方向来源时的 ABS_X/ABS_Y） */
+    unsigned int key_key, key_hat, key_ax, key_stick;
+    /* 仅 diag 探针的边沿状态（不参与逻辑） */
+    unsigned int last_kb[16];
+    int      last_axv[64];
+    int      last_axv_init;
+    unsigned int last_key;
+    int      last_key_init;
 } slot_t;
 
 static cgm_prof *g_prof;
@@ -270,13 +284,18 @@ static int cgm_ax_enc(const char *txt)
 
 static const char *db_path_resolve(void)
 {
+    /* ★ R580d（58号卡顿证据）：每次调用 2 次 fopen 探测（每 15ms 轮询 × 2 slot
+     *   ⇒ 每秒 ~130 次 SD 访问 = 用户可感知卡顿）。结果缓存：env 优先，探测
+     *   成功即定格（文件在会话内不会消失；失败不缓存，保留下次重试）。 */
+    static const char *s_resolved;
     const char *env = getenv("CGM_CTRL_DB");
     const char *cands[] = { CGM_DB_PATH_CANDIDATES, NULL };
     int i;
     if (env && env[0]) return env;
+    if (s_resolved) return s_resolved;
     for (i = 0; cands[i]; i++) {
         FILE *probe = fopen(cands[i], "r");
-        if (probe) { fclose(probe); return cands[i]; }
+        if (probe) { fclose(probe); s_resolved = cands[i]; return s_resolved; }
     }
     return NULL;
 }
@@ -395,15 +414,61 @@ static int axis_dense(const axis_map_t *am, unsigned short code)
     return (am->dense[code] == 255u) ? -1 : (int)am->dense[code];
 }
 
+/* ★ R581（官方对齐，遵从 systemd udev input_id builtin——ID_INPUT_JOYSTICK 属性的
+ *   权威判定实现，github.com/systemd/systemd src/udev/udev-builtin-input_id.c）：
+ *   旧判据"BTN_* 三单点 || 单 ABS_X"与官方存在三处偏差，实测后果：
+ *     · 单 ABS_X 即判手柄 ⇒ 单轴设备/带 ABS_X 杂散位的键盘误判（58/59 号真机
+ *       "键盘占 slot0、手柄顺延 slot1"的机制根因候选）；
+ *     · 无键盘 un-detection ⇒ 带杂散 joystick 位的键盘误判（官方专门处理）。
+ *   官方逻辑（逐条对应 systemd test_pointers()）：
+ *     has_abs_coordinates = ABS_X && ABS_Y（单位置不构成坐标）
+ *     num_joystick_buttons = BTN_JOYSTICK..BTN_DIGI-1 + BTN_TRIGGER_HAPPY1..40 +
+ *                            BTN_DPAD_UP..BTN_DPAD_RIGHT 的 keybit 计数
+ *       （仅当 keybit 无 BTN_JOYSTICK-1=BTN_MOUSE 尾位时才计——跳过落入
+ *         joystick 区的多键鼠标，官方注释同源）
+ *     num_joystick_axes = ABS_RX..ABS_PRESSURE-1 的 absbit 计数
+ *     has_abs_coordinates ⇒ 需 buttons>0 或 axes>0 才 is_joystick（且排除
+ *       stylus/pen/touch/mouse 分支）
+ *     无 abs_coordinates ⇒ buttons>0 或 axes>0 即 is_joystick
+ *     un-detection：well-known 键盘键（CTRL/CAPSLOCK/NUMLOCK/INSERT/MUTE/CALC/
+ *       FILE/MAIL/PLAYPAUSE/BRIGHTNESSDOWN）≥4 个，或 buttons+axes<2 ⇒ 非 joystick
+ *       （官方："Some keyboards have random joystick bits set."）*/
 static int is_gamepad(const unsigned long *keyb, const unsigned long *absb)
 {
-    if (has_bit(keyb, BTN_JOYSTICK)) return 1;
-    if (has_bit(keyb, BTN_GAMEPAD)) return 1;
-    if (has_bit(keyb, BTN_TRIGGER_HAPPY)) return 1;
-    if (has_bit(absb, ABS_X)) return 1;
-    if (has_bit(absb, ABS_WHEEL)) return 1;
-    if (has_bit(absb, ABS_THROTTLE)) return 1;
-    return 0;
+    int num_buttons = 0, num_axes = 0, num_well_known = 0, i;
+    /* num_joystick_buttons：仅当 BTN_JOYSTICK 前一位（BTN_MOUSE 尾）不在 keybit
+     *   时才计（官方：多键鼠标落入 joystick 区的排除）。 */
+    if (!has_bit(keyb, BTN_JOYSTICK - 1)) {
+        for (i = BTN_JOYSTICK; i < BTN_DIGI; i++)
+            if (has_bit(keyb, i)) num_buttons++;
+        for (i = BTN_TRIGGER_HAPPY1; i <= BTN_TRIGGER_HAPPY40; i++)
+            if (has_bit(keyb, i)) num_buttons++;
+        for (i = BTN_DPAD_UP; i <= BTN_DPAD_RIGHT; i++)
+            if (has_bit(keyb, i)) num_buttons++;
+    }
+    for (i = ABS_RX; i < ABS_PRESSURE; i++)
+        if (has_bit(absb, i)) num_axes++;
+    {
+        int has_abs_xy = has_bit(absb, ABS_X) && has_bit(absb, ABS_Y);
+        if (has_abs_xy) {
+            if (num_buttons > 0 || num_axes > 0) return 1;   /* is_joystick */
+        } else if (num_buttons > 0 || num_axes > 0) {
+            return 1;
+        }
+    }
+    /* un-detection（官方原文）："Some keyboards have random joystick bits set." */
+    {
+        static const int well_known[] = {
+            KEY_LEFTCTRL, KEY_CAPSLOCK, KEY_NUMLOCK, KEY_INSERT, KEY_MUTE,
+            KEY_CALC, KEY_FILE, KEY_MAIL, KEY_PLAYPAUSE, KEY_BRIGHTNESSDOWN,
+        };
+        (void)num_well_known;
+        for (i = 0; i < (int)(sizeof well_known / sizeof well_known[0]); i++)
+            if (has_bit(keyb, well_known[i])) num_well_known++;
+        if (num_well_known >= 4) return 0;
+        if (num_buttons + num_axes < 2) return 0;
+    }
+    return 1;
 }
 
 int cgm_evdev_init(int slot)
@@ -544,8 +609,58 @@ static void pad_discover(void)
             if (tfd < 0) continue;
             memset(keyb, 0, sizeof keyb);
             memset(absb, 0, sizeof absb);
-            ioctl(tfd, EVIOCGBIT(EV_KEY, sizeof keyb), keyb);
-            ioctl(tfd, EVIOCGBIT(EV_ABS, sizeof absb), absb);
+            {
+                int rk = ioctl(tfd, EVIOCGBIT(EV_KEY, sizeof keyb), keyb);
+                int ra = ioctl(tfd, EVIOCGBIT(EV_ABS, sizeof absb), absb);
+                /* ★ R580c（ENOTTY 定位仪器）：open 后读 /proc/self/fd/N 的内核真实
+                 *   指向——InstaBox QEMU：产品 EVIOCGBIT 返回 -1/ENOTTY（fd 未指向
+                 *   input 设备），同节点探针成功。readlink 内核权威解析 fd 真实
+                 *   指向，一行见改写者。RARCH_LOG 含 "slot" 可过串口 grep 管道。 */
+                {
+                    char lp[48], rl[256];
+                    ssize_t ln;
+                    snprintf(lp, sizeof lp, "/proc/self/fd/%d", tfd);
+                    memset(rl, 0, sizeof rl);
+                    ln = readlink(lp, rl, sizeof rl - 1);
+                    if (ln > 0) rl[ln] = 0; else snprintf(rl, sizeof rl, "readlink_fail_e%d", errno);
+                    RARCH_LOG("[evdev] slot0-probe path=%s fd=%d rk=%d ra=%d errno=%d -> %s\n",
+                              pth, tfd, rk, ra, errno, rl);
+                }
+                /* ★ R580b（InstaBox 复现定位仪器）：产品视角的 capabilities 真值。
+                 *   InstaBox QEMU：同 guest 同节点，探针（CAPSCAN）读 BTN_SOUTH=1
+                 *   全程稳定，产品却判 NOT_PAD ⇒ 打出产品 EVIOCGBIT 读回的判据
+                 *   word 与返回值，一条日志见真值：
+                 *     a=0x14 b=(rk<<24)|(ra<<16)|(kb[9]&0xffff)   —— BTN_SOUTH/
+                 *       BTN_GAMEPAD 所在 word9（0x130=304 → word9 bit16）
+                 *     a=0x14 b=(kb[0]&0xffff)|(kb[1]<<16)         —— 低 64 键
+                 *     a=0x14 b=ab[0]                              —— ABS_X/HAT0X/Y */
+                RARCH_LOG("[evdev] slot%d-probe2 path=%s fd=%d rk=%d ra=%d errno=%d "
+                          "kb[0..9]=%08x %08x %08x %08x %08x %08x %08x %08x %08x %08x "
+                          "ab0=%08x ab1=%08x\n",
+                          atoi(names[i] + 5), pth, tfd, rk, ra, (rk < 0 || ra < 0) ? errno : 0,
+                          keyb[0], keyb[1], keyb[2], keyb[3], keyb[4],
+                          keyb[5], keyb[6], keyb[7], keyb[8], keyb[9],
+                          absb[0], absb[1]);
+                if (rk < 0 || ra < 0)
+                    RARCH_LOG("[evdev] slot%d-probe2 EVIOCGBIT FAIL errno=%d\n",
+                              atoi(names[i] + 5), errno);
+                /* ★ R580e：keybit 全 word 抽样（KEY_* 区定位 0810 的键码全集）：
+                 *   b=word2..7（KEY 区 0x40-0xFF）与 word10..12（0x140-0x180）。
+                 *   tag 复用 0x14，序号打在低 4 位（多次观察可拼全图）。 */
+                /* ★ R585：旧 0xA0/0xB0 编码把 word 左移 8 位 ⇒ 只留低 24 位，且漏采
+                 *   word 8/9（0x100-0x13f 正是全部 BTN_*，60号 pad 位图因此"全零"）。
+                 *   改：a = 0x1400|wq，b = 完整 32 位 keyb[wq]（覆盖 word0..31 中非零字）。 */
+                for (int wq = 0; wq < (int)BITS_TO_LONGS(KEY_MAX + 1); wq++) {
+                    if (keyb[wq])
+                        CGM_EV_TRACE(0x1400u | (unsigned)wq, (unsigned)(keyb[wq] & 0xfffffffful));
+                }
+                for (int wq = 0; wq < (int)BITS_TO_LONGS(ABS_MAX + 1); wq++) {
+                    if (absb[wq])
+                        CGM_EV_TRACE(0x1580u | (unsigned)wq, (unsigned)(absb[wq] & 0xfffffffful));
+                }
+                if (rk < 0 || ra < 0)
+                    CGM_EV_TRACE(0x15f0u, (unsigned)errno & 0xffffu);
+            }
             close(tfd);
             if (!is_gamepad(keyb, absb)) {
                 CGM_EV_TRACE(CGM_EV_NOT_PAD, (unsigned)atoi(names[i] + 5));
@@ -644,6 +759,7 @@ static void slot_release(int slot)
     s->state = ST_IDLE;
     s->aligned = 0;
     s->key = 0;
+    s->key_key = s->key_hat = s->key_ax = s->key_stick = 0;
     s->has_pending = 0;
     s->dropped = 0;
     s->sync_key = 0;
@@ -745,7 +861,7 @@ static void build_keycode_map(slot_t *s, const cgm_prof *pr)
         /* profile 语义：button index -> 预期 keycode -> RK 位 */
         static const struct { int bi; int exp; unsigned int rk; } m[] = {
             { 0, BTN_SOUTH, RK_A }, { 1, BTN_EAST, RK_B },
-            { 2, BTN_NORTH, RK_Y }, { 3, BTN_WEST, RK_X },
+            { 2, BTN_NORTH, RK_X }, { 3, BTN_WEST, RK_Y },
             { 4, BTN_TL, RK_TL1 }, { 5, BTN_TR, RK_TR1 },
             { 6, BTN_TL2, RK_TL2 }, { 7, BTN_TR2, RK_TR2 },
             { 10, BTN_SELECT, RK_SELECT }, { 11, BTN_START, RK_START },
@@ -762,21 +878,22 @@ static void build_keycode_map(slot_t *s, const cgm_prof *pr)
         }
         /* dpad 按键序号：按 profile 的 btn_up/dn/lf/rt 序号位置的实际 keycode 映射 */
         {
-            int dpad_pos[4] = { pr->btn_up, pr->btn_dn, pr->btn_lf, pr->btn_rt };
+            /* ★ R585：BTN_DPAD_* 在 kernel input-event-codes.h 里语义唯一（0x220..0x223），
+             *   与 profile 的 btn_up 序号声明方式无关。旧实现仅当 profile 用序号声明 dpad
+             *   且位置 keycode 匹配时才映射 ⇒ 对 hat 型 profile（up=h0up）设备若同时上报
+             *   BTN_DPAD_*，事件/EVIOCGKEY 都拿不到方向（兜底 map_fallback_key 现在会兜住，
+             *   此处仍同步建表，保证查询接口 cgm_evdev_* 一致性）。 */
             unsigned short dpad_exp[4] = { BTN_DPAD_UP, BTN_DPAD_DOWN, BTN_DPAD_LEFT, BTN_DPAD_RIGHT };
             unsigned int dpad_rk[4] = { RK_UP, RK_DOWN, RK_LEFT, RK_RIGHT };
-            for (i = 0; i < 4; i++) {
-                int pos = dpad_pos[i];
-                if (pos >= 0 && pos < s->btn_n && s->btn_code[pos] == dpad_exp[i])
-                    s->rk_by_keycode[dpad_exp[i]] = dpad_rk[i];
-            }
+            for (i = 0; i < 4; i++)
+                s->rk_by_keycode[dpad_exp[i]] = dpad_rk[i];
         }
     } else {
         /* 兜底：标准游戏手柄 keycode → RK 位（与 map_fallback 一致，扩展更多 keycode） */
         s->rk_by_keycode[BTN_SOUTH] = RK_A;
         s->rk_by_keycode[BTN_EAST] = RK_B;
-        s->rk_by_keycode[BTN_NORTH] = RK_Y;
-        s->rk_by_keycode[BTN_WEST] = RK_X;
+        s->rk_by_keycode[BTN_NORTH] = RK_X;
+        s->rk_by_keycode[BTN_WEST] = RK_Y;
         s->rk_by_keycode[BTN_TL] = RK_TL1;
         s->rk_by_keycode[BTN_TR] = RK_TR1;
         s->rk_by_keycode[BTN_TL2] = RK_TL2;
@@ -794,8 +911,9 @@ static void build_keycode_map(slot_t *s, const cgm_prof *pr)
     /* ★ R576 调试：记录映射表规模与 BTN_TR 是否映射（diag 构建） */
     {
         int n = 0;
-        for (i = 0; i < 256; i++) if (s->rk_by_keycode[i]) n++;
-        CGM_EV_TRACE(0x12u, (unsigned)(n | (s->rk_by_keycode[BTN_TR] ? 0x100 : 0)));
+        for (i = 0; i < (int)(sizeof s->rk_by_keycode / sizeof s->rk_by_keycode[0]); i++)
+            if (s->rk_by_keycode[i]) n++;
+        CGM_EV_TRACE(0x12u, (unsigned)(n | (s->rk_by_keycode[BTN_TR] ? 0x10000u : 0)));
     }
 }
 
@@ -857,6 +975,16 @@ static void slot_calibrate(int slot)
             (void)build_axis_order(s->mfd[m], absb, &s->axis, m > 0);
         }
     }
+#ifdef CGM_DIAG_TRACE_INPUT
+    /* ★ R585 探针：slot 级合并后的 keyb / absb 全 32 位字（旧 0x14 探针漏了 word8/9，
+     *   而 BTN_SOUTH..BTN_TR2 在 word8 末、BTN_* 主体在 word9 ⇒ 真机位图采样全零假象）。
+     *   a = 0x1c00|wq（keyb 第 wq 字，wq<32），b = 完整 32 位字；仅打非零字。
+     *   a = 0x1c80|wq（absb 第 wq 字），b = 完整 32 位字；仅打非零字。 */
+    for (int wq = 0; wq < (int)BITS_TO_LONGS(KEY_MAX + 1) && wq < 32; wq++)
+        if (keyb[wq]) CGM_EV_TRACE(0x1c00u | (unsigned)wq, (unsigned)keyb[wq]);
+    for (int wq = 0; wq < (int)BITS_TO_LONGS(ABS_MAX + 1) && wq < 32; wq++)
+        if (absb[wq]) CGM_EV_TRACE(0x1c80u | (unsigned)wq, (unsigned)absb[wq]);
+#endif
     /* 能力对齐（含 R574 keycode 级校验） */
     const cgm_prof *pr = match_prof(id.vendor, id.product, s->pad.name);
     int hat_need = (pr && (pr->hat_up || pr->hat_dn || pr->hat_lf || pr->hat_rt));
@@ -878,6 +1006,7 @@ static void slot_calibrate(int slot)
     s->match = pr;
     build_keycode_map(s, pr);
     s->state = ST_READY;
+    CGM_EV_TRACE(0x1e01u, 0x585u);   /* R585 构建标识：真机 trace 机械核对 */
     CGM_EV_TRACE(CGM_EV_OPENED, (unsigned)((slot << 16) | (unsigned)(atoi(s->pad.evname + 5) << 8)
                                            | (unsigned)s->btn_n));
     CGM_EV_TRACE(CGM_EV_VER, (unsigned)id.version);
@@ -894,48 +1023,68 @@ static void slot_calibrate(int slot)
 
 /* ---------------- 轴4b：统一状态同步 ---------------- */
 static void ev_apply(int slot, const struct input_event *ev);
-static void pad_sync(int slot)
+static unsigned int keycode_rk(const slot_t *s, int code);
+static void recompute_key(slot_t *s);
+static void pad_sync(int slot, int with_axes);
+static void pad_sync(int slot, int with_axes)
 {
     slot_t *s = &g_slots[slot];
     if (s->fd < 0 || s->state != ST_READY) return;
-    /* ★ R578b（diff 合并模式，官方有状态协议语义）：
-     *   "The input protocol is a stateful protocol. Events are emitted only when
-     *    values of event codes have changed. ... Userspace may obtain the current
-     *    state of event code values using the EVIOCG* ioctls."
-     *   职责划分：事件流负责**瞬态**（press→release 在一帧内完成的快速跳变，
-     *   EVIOCGKEY 快照看不到）；EVIOCG* 负责**兜底**事件流错过的状态迁移
-     *   （成员接口 fd 上的按键、竞态丢失的 press/release）。
-     *   合成内核当前态 cur，然后：
-     *     · cur 中新按下的键 ⇒ 置位（事件流可能没送到的 press）
-     *     · 上轮 sync 按下、本轮已不在 cur 的键 ⇒ 清位（错过的 release）
-     *   不清零 s->key —— 事件流的增量保留，两层互不覆盖。 */
+    /* ★ R585：保持 R578b diff 合并语义（错过的 press 置位、错过的 release 清位），
+     *   但只作用于 key_key 组，且键码 -> RK 位与事件流完全同一函数 keycode_rk
+     *   （旧实现 EVIOCGKEY 只查 rk_by_keycode，不查兜底 ⇒ 命中 profile 但 BTN_DPAD_*
+     *    不在 profile 序号表时，内核态查询这一路也拿不到方向位）。 */
     {
         unsigned int cur = 0;
+        unsigned long merged[BITS_TO_LONGS(KEY_MAX + 1)];
         int m;
+        memset(merged, 0, sizeof merged);
         for (m = 0; m < s->mfd_n && m < CGM_PAD_MAX_MEMBERS; m++) {
             int fd = s->mfd[m];
             unsigned long keyb[BITS_TO_LONGS(KEY_MAX + 1)];
-            int i;
+            int i, w;
             if (fd < 0) continue;
             memset(keyb, 0, sizeof keyb);
-            if (ioctl(fd, EVIOCGKEY(sizeof keyb), keyb) == 0) {
+            /* ★ R585b（60号真机 + kernel v4.4 drivers/input/evdev.c 官方源码双证）：
+             *   EVIOCGKEY 成功经 bits_to_user() 返回**字节数 len**（真机实测 ret=96），
+             *   旧写 `== 0` ⇒ 本段在真机 4082 次调用里**一次都没执行过**，EVIOCGKEY
+             *   当前态校准完全失效（漏按/漏松/瞬态全靠事件流，丢事件即卡键或丢键）。
+             *   判据改 ret >= 0（负数才是 -EFAULT/-ENOMEM 失败）。 */
+            if (ioctl(fd, EVIOCGKEY(sizeof keyb), keyb) >= 0) {
                 for (i = 0; i <= KEY_MAX; i++)
-                    if (has_bit(keyb, i)) {
-                        unsigned int hit = 0;
-                        if (i < (int)(sizeof s->rk_by_keycode / sizeof s->rk_by_keycode[0]))
-                            hit = s->rk_by_keycode[i];
-                        cur |= hit;
-                    }
+                    if (has_bit(keyb, i))
+                        cur |= keycode_rk(s, i);
+                for (w = 0; w < (int)BITS_TO_LONGS(KEY_MAX + 1) && w < 32; w++)
+                    merged[w] |= keyb[w];
             }
         }
-        s->key |= cur;                          /* 错过的 press */
-        s->key &= ~(s->sync_key & ~cur);        /* 错过的 release（只清上轮 sync 认为按下的） */
+#ifdef CGM_DIAG_TRACE_INPUT
+        /* 内核当前按下键位（全 32 位字，按字变化才打）：a = 0x1d00|wq, b = keyb[wq]。
+         * 直接回答"面键/方向键在 EVIOCGKEY 里到底有没有位"。 */
+        for (int wq = 0; wq < (int)BITS_TO_LONGS(KEY_MAX + 1) && wq < 16; wq++) {
+            unsigned int v32 = (unsigned int)merged[wq];
+            if (!s->last_key_init || v32 != s->last_kb[wq]) {
+                s->last_kb[wq] = v32;
+                if (v32) CGM_EV_TRACE(0x1d00u | (unsigned)wq, v32);
+            }
+        }
+#endif
+        s->key_key |= cur;
+        s->key_key &= ~(s->sync_key & ~cur);
         s->sync_key = cur;
+        recompute_key(s);
     }
-    {
+    /* ★ R585b：轴 / hat 当前态回写**只在 SYN_DROPPED 重同步（with_axes=1）时执行**。
+     *   依据 kernel.org 官方 event-codes.html：
+     *     "The input protocol is a stateful protocol. Events are emitted only when
+     *      values of event codes have changed." —— 方向（hat/轴）由事件流按值维护；
+     *     SYN_DROPPED 的官方处理才是 "...query the device (using EVIOCG* ioctls)
+     *     to obtain its current state"。
+     *   60号根因：每帧对轴/hat 做 EVIOCGABS 回写，hat value==0 会把刚置上的方向位清掉，
+     *   方向位在到达 ReadJoystickProc 之前就没了（60号 K 位域方向位 0 次、而 hat 事件
+     *   大量流入）。改掉每帧回写同时每 slot 每帧省掉 ~8 次 ioctl（含成员 fd 重复查询）。 */
+    if (with_axes) {
         int a, m;
-        /* ★ R578：轴按接口独立投递 ⇒ 对全部成员 fd 查询。
-         *   轴的 ev_apply 由 value 直接计算置位/清位（幂等），全量应用无副作用。 */
         for (m = 0; m < s->mfd_n && m < CGM_PAD_MAX_MEMBERS; m++) {
             int fd = s->mfd[m];
             if (fd < 0) continue;
@@ -943,6 +1092,16 @@ static void pad_sync(int slot)
                 struct input_absinfo ai;
                 struct input_event e;
                 if (ioctl(fd, EVIOCGABS(s->axis.ax_code[a]), &ai) < 0) continue;
+#ifdef CGM_DIAG_TRACE_INPUT
+                {
+                    unsigned int idx = (unsigned)s->axis.ax_code[a] & 0x3fu;
+                    if (!s->last_axv_init || s->last_axv[idx] != ai.value) {
+                        s->last_axv[idx] = ai.value;
+                        CGM_EV_TRACE(0x1f00u | (unsigned)s->axis.ax_code[a],
+                                     (unsigned)(ai.value & 0xffff));
+                    }
+                }
+#endif
                 memset(&e, 0, sizeof e);
                 e.type = EV_ABS; e.code = (unsigned short)s->axis.ax_code[a]; e.value = ai.value;
                 ev_apply(slot, &e);
@@ -959,37 +1118,83 @@ static void pad_sync(int slot)
             }
         }
     }
+#ifdef CGM_DIAG_TRACE_INPUT
+    /* 探针：evdev 最终位域变化即报（tag a=0x1e00|slot 低4位, b=s->key），
+     * 与 ReadJoystickProc 的 K 行对照，直接区分"evdev 算出没算出"与"上游是否传上去"。 */
+    if (!s->last_key_init || s->key != s->last_key) {
+        CGM_EV_TRACE(0x1e00u | (unsigned)(slot & 0xful), (unsigned)s->key);
+        s->last_key = s->key; s->last_key_init = 1;
+    }
+    if (!s->last_axv_init) s->last_axv_init = 1;
+    /* 纯观测（不写回）：每 64 次 poll 查一次 hat 当前态值，验证内核快照值与事件值的关系 */
+    {
+        static unsigned poll_ticks[4];
+        unsigned tk = ++poll_ticks[slot & 3];
+        if ((tk & 0x3fu) == 1u) {
+            unsigned short hc[2] = { ABS_HAT0X, ABS_HAT0Y };
+            for (int h = 0; h < 2; h++) {
+                struct input_absinfo ai;
+                memset(&ai, 0, sizeof ai);
+                if (ioctl(s->fd, EVIOCGABS(hc[h]), &ai) >= 0)
+                    CGM_EV_TRACE(0x1e80u | (unsigned)hc[h] | ((unsigned)(slot & 3u) << 8),
+                                 (unsigned)(ai.value & 0xffffu));
+            }
+        }
+    }
+#endif
 }
 
 /* ---------------- 事件应用 ---------------- */
-static unsigned int map_fallback(const struct input_event *ev)
+static unsigned int map_fallback_key(int code)
 {
-    unsigned int bit = 0;
-    if (ev->type == EV_KEY) {
-        switch (ev->code) {
-        case BTN_SOUTH: bit = RK_A; break;
-        case BTN_EAST:  bit = RK_B; break;
-        case BTN_NORTH: bit = RK_Y; break;
-        case BTN_WEST:  bit = RK_X; break;
-        case BTN_TL:    bit = RK_TL1; break;
-        case BTN_TR:    bit = RK_TR1; break;
-        case BTN_TL2:   bit = RK_TL2; break;
-        case BTN_TR2:   bit = RK_TR2; break;
-        case BTN_SELECT:bit = RK_SELECT; break;
-        case BTN_START: bit = RK_START; break;
-        case BTN_DPAD_UP:    bit = RK_UP; break;
-        case BTN_DPAD_DOWN:  bit = RK_DOWN; break;
-        case BTN_DPAD_LEFT:  bit = RK_LEFT; break;
-        case BTN_DPAD_RIGHT: bit = RK_RIGHT; break;
-        default: break;
-        }
-    } else if (ev->type == EV_ABS) {
-        if (ev->code == ABS_HAT0Y)
-            bit = (ev->value < 0) ? RK_UP : ((ev->value > 0) ? RK_DOWN : (RK_UP | RK_DOWN));
-        else if (ev->code == ABS_HAT0X)
-            bit = (ev->value < 0) ? RK_LEFT : ((ev->value > 0) ? RK_RIGHT : (RK_LEFT | RK_RIGHT));
+    switch (code) {
+    case BTN_SOUTH:      return RK_A;
+    case BTN_EAST:       return RK_B;
+    case BTN_NORTH:      return RK_X;   /* R585c 修正：项目口径 y(slot2=BTN_NORTH)->0x1000 */
+    case BTN_WEST:       return RK_Y;   /*          x(slot3=BTN_WEST) ->0x8000（见文件头注释与门禁） */
+    case BTN_TL:         return RK_TL1;
+    case BTN_TR:         return RK_TR1;
+    case BTN_TL2:        return RK_TL2;
+    case BTN_TR2:        return RK_TR2;
+    case BTN_SELECT:     return RK_SELECT;
+    case BTN_START:      return RK_START;
+    case BTN_DPAD_UP:    return RK_UP;
+    case BTN_DPAD_DOWN:  return RK_DOWN;
+    case BTN_DPAD_LEFT:  return RK_LEFT;
+    case BTN_DPAD_RIGHT: return RK_RIGHT;
+    default:             return 0;
     }
-    return bit;
+}
+
+/* 键码 -> RK 位（两路同一函数：事件流 EV_KEY 与 pad_sync 的 EVIOCGKEY 当前态共用） */
+static unsigned int keycode_rk(const slot_t *s, int code)
+{
+    unsigned int hit = 0;
+    if (code >= 0 && code < (int)(sizeof s->rk_by_keycode / sizeof s->rk_by_keycode[0]))
+        hit = s->rk_by_keycode[code];
+    if (!hit) hit = map_fallback_key(code);
+    return hit;
+}
+
+/* hat 位计算：返回 set / clr（互斥清两位，value==0 同时清该轴两位） */
+static void hat_bits(unsigned short code, int value, unsigned int *setp, unsigned int *clrp)
+{
+    unsigned int set = 0, clr = 0;
+    if (code == ABS_HAT0Y) {
+        clr = RK_UP | RK_DOWN;
+        if (value < 0) set = RK_UP;
+        else if (value > 0) set = RK_DOWN;
+    } else if (code == ABS_HAT0X) {
+        clr = RK_LEFT | RK_RIGHT;
+        if (value < 0) set = RK_LEFT;
+        else if (value > 0) set = RK_RIGHT;
+    }
+    *setp = set; *clrp = clr;
+}
+
+static void recompute_key(slot_t *s)
+{
+    s->key = s->key_key | s->key_hat | s->key_ax | s->key_stick;
 }
 
 static int code_of_index(slot_t *s, int idx)
@@ -1013,53 +1218,101 @@ static void ev_apply(int slot, const struct input_event *ev)
     slot_t *s = &g_slots[slot];
     const cgm_prof *p = s->match;
     unsigned int hit = 0;
-    int ax_direct = 0;
-    /* ★ R576：EV_KEY 直接查 keycode→RK 位表，不依赖 profile 序号位次。
-     *   表在 CALIBRATE 时按设备实际 keycode 建立，真机 keycode 与 profile
-     *   假设不符时仍能正确映射（55号根因：旧间接链静默失败）。 */
+
     if (ev->type == EV_KEY) {
-        if (ev->code < (unsigned)sizeof s->rk_by_keycode)
-            hit = s->rk_by_keycode[ev->code];
+        hit = keycode_rk(s, (int)ev->code);
+        if (hit) {
+            if (ev->value != 0) s->key_key |= hit;
+            else                s->key_key &= ~hit;
+            recompute_key(s);
+        }
+        return;
     }
-    if (p != NULL && hit == 0 && ev->type == EV_ABS) {
-        if (p->hat_up || p->hat_dn || p->hat_lf || p->hat_rt) {
-            if (ev->code == ABS_HAT0Y)
-                hit = (ev->value < 0) ? RK_UP
-                    : ((ev->value > 0) ? RK_DOWN : (RK_UP | RK_DOWN));
-            else if (ev->code == ABS_HAT0X)
-                hit = (ev->value < 0) ? RK_LEFT
-                    : ((ev->value > 0) ? RK_RIGHT : (RK_LEFT | RK_RIGHT));
-        } else {
+    if (ev->type != EV_ABS) return;
+
+    /* hat 一律走独立来源 key_hat（官方值域 -1/0/+1，kernel.org event-codes）。
+     * 旧实现在 value==0 时把两位都清，会把其它来源（按键/轴）的方向位一起清掉。 */
+    if (ev->code == ABS_HAT0X || ev->code == ABS_HAT0Y) {
+        unsigned int set = 0, clr = 0;
+        hat_bits(ev->code, ev->value, &set, &clr);
+        s->key_hat = (s->key_hat & ~clr) | set;
+        recompute_key(s);
+        return;
+    }
+
+    /* 轴扳机 l2_ax/r2_ax：无论 profile 是否声明 hat 都生效（60号 slot1 的 ABS_Z/RZ 即此，
+     * 旧实现被 hat 分支挡在门外 ⇒ L2/R2 位恒 0）。 */
+    {
+        int trig_done = 0;
+        if (p != NULL && (p->ax_l2 || p->ax_r2)) {
             int d = axis_dense(&s->axis, ev->code);
             if (d >= 0 && s->axis.cal[d][0] >= 0) {
+                long dv = (long)ev->value - s->axis.cal[d][0];
+                int f = s->axis.cal[d][1];
+                int r2 = ax_eval(p->ax_r2, d, dv, f);
+                int l2 = ax_eval(p->ax_l2, d, dv, f);
+                unsigned int set = 0, clr = 0;
+                if (r2 > 0) set |= RK_TR2; else if (r2 < 0) clr |= RK_TR2;
+                if (l2 > 0) set |= RK_TL2; else if (l2 < 0) clr |= RK_TL2;
+                if (set || clr) {
+                    s->key_ax = (s->key_ax | set) & ~clr;
+                    recompute_key(s);
+                    trig_done = 1;
+                }
+            }
+        }
+        /* profile 方向轴映射（仅当 profile 不用 hat 作方向）：写 key_ax 组 */
+        if (p != NULL && !(p->hat_up || p->hat_dn || p->hat_lf || p->hat_rt)) {
+            int d = axis_dense(&s->axis, ev->code);
+            if (d >= 0 && s->axis.cal[d][0] >= 0 &&
+                (p->ax_up || p->ax_dn || p->ax_lf || p->ax_rt)) {
                 int c = s->axis.cal[d][0];
                 int f = s->axis.cal[d][1];
                 long dv = (long)ev->value - c;
                 unsigned int set = 0, clr = 0;
-                struct { int spec; unsigned int bit; } axes[6] = {
+                struct { int spec; unsigned int bit; } axes[4] = {
                     { p->ax_up, RK_UP }, { p->ax_dn, RK_DOWN },
                     { p->ax_lf, RK_LEFT }, { p->ax_rt, RK_RIGHT },
-                    { p->ax_l2, RK_TL2 }, { p->ax_r2, RK_TR2 },
                 };
-                int has_any = 0, r;
-                for (int i = 0; i < 6; i++) if (axes[i].spec) has_any = 1;
-                if (has_any) {
-                    for (int i = 0; i < 6; i++) {
-                        r = ax_eval(axes[i].spec, d, dv, f);
-                        if (r > 0) set |= axes[i].bit;
-                        else if (r < 0) clr |= axes[i].bit;
-                    }
-                    s->key = (s->key | set) & ~clr;
-                    ax_direct = 1;
+                for (int i = 0; i < 4; i++) {
+                    int r = ax_eval(axes[i].spec, d, dv, f);
+                    if (r > 0) set |= axes[i].bit;
+                    else if (r < 0) clr |= axes[i].bit;
                 }
+                s->key_ax = (s->key_ax | set) & ~clr;
+                recompute_key(s);
+                return;
             }
         }
-    }
-    if (!ax_direct) {
-        if (hit == 0) hit = map_fallback(ev);
-        if (hit != 0) {
-            if (ev->value != 0) s->key |= hit;
-            else s->key &= ~hit;
+        (void)trig_done;
+        /* 兜底左摇杆方向：设备无 hat 方向、也无 profile 方向轴映射时，ABS_X/ABS_Y 决定
+         * 方向位（仅写自己的 key_stick 组，不触碰 key_hat/key_key，多源互不覆盖）。
+         * 依据：60号真机 slot0 唯一流入的事件就是 ABS_X/ABS_Y（值 0/127/255 满量程摆动），
+         * 而旧 map_fallback 完全不含轴方向 ⇒ 该设备方向恒 0。 */
+        if (ev->code == ABS_X || ev->code == ABS_Y) {
+            /* 各方向来源组互不覆盖（key_stick 独立组，最终取并集），故摇杆方向兜底
+             * 不因 profile 声明 hat 而让位；摇杆自身回中只清自己组内的位。 */
+            if (1) {
+                int d = axis_dense(&s->axis, ev->code);
+                if (d >= 0) {
+                    int c = s->axis.cal[d][0];
+                    long dv = (long)ev->value - c;
+                    long th = (long)s->axis.cal[d][1] * 4;
+                    if (th < 1) th = 1;
+                    unsigned int set = 0, clr = 0;
+                    if (ev->code == ABS_X) {
+                        clr = RK_LEFT | RK_RIGHT;
+                        if (dv < -th) set = RK_LEFT;
+                        else if (dv > th) set = RK_RIGHT;
+                    } else {
+                        clr = RK_UP | RK_DOWN;
+                        if (dv < -th) set = RK_UP;
+                        else if (dv > th) set = RK_DOWN;
+                    }
+                    s->key_stick = (s->key_stick & ~clr) | set;
+                    recompute_key(s);
+                }
+            }
         }
     }
 }
@@ -1105,7 +1358,16 @@ int cgm_evdev_open(int slot)
                 /* SKIP 只在本次确实做过发现/扫描后仍无可用 pad 时打一条；
                  * 空闲 slot 从未扫描则不打，保持 skip <= scan 的机制不变量。 */
                 if (did_scan && !g_skip_logged[slot]) { g_skip_logged[slot] = 1; CGM_EV_TRACE(CGM_EV_SKIP_BACKOFF, slot); }
-                CGM_EV_TRACE(CGM_EV_NOFREE, slot);
+                {
+                    /* ★ R580d（58号写盘量）：NOFREE 每次 open 失败都打（slot2/3
+                     *   空闲循环 ⇒ 每秒 ~130 条）⇒ 每槽每秒 1 条节流。 */
+                    static time_t g_nofree_last[4];
+                    time_t now2 = time(NULL);
+                    if (g_nofree_last[slot] == 0 || (now2 - g_nofree_last[slot]) >= 1) {
+                        g_nofree_last[slot] = now2;
+                        CGM_EV_TRACE(CGM_EV_NOFREE, slot);
+                    }
+                }
                 return -1;
             }
             CGM_EV_TRACE(CGM_EV_SCAN, (unsigned)slot);
@@ -1168,17 +1430,16 @@ unsigned int cgm_evdev_poll(int slot)
             || (unsigned long long)st_now.st_rdev != s->pad.rdev) {
             removed = 1;
         }
+        /* ★ R585：删除"主 fd 预探 read(16) + pending"段。
+         *   根因（60号真机 + 源码逐行核实）：fd 为 O_NONBLOCK，队列无数据时 read 返回 -1
+         *   且 errno=EAGAIN；旧 if/else 链对 `n<0` 只判 ENODEV/EIO，EAGAIN 落进 else ⇒
+         *   把**未初始化的栈变量 one** 当有效事件写进 s->pending 并置 has_pending=1，
+         *   随后在批量循环里被当作真实事件 ev_apply 并打 KEYEVENT —— 于是出现
+         *   `read ret=-1` 后紧跟 KEYEVENT（0x6b2a4255 等栈垃圾）、同一值反复重放。
+         *   移除检测保留 fstat（st_rdev 变化/EBADF 即设备已释放），read 的 ENODEV/EIO
+         *   仍在下方批量循环内处理。 */
         if (!removed) {
-            struct input_event one;
-            ssize_t n = read(s->fd, &one, sizeof one);
-            if (n < 0 && (errno == ENODEV || errno == EIO)) removed = 1;
-            else if (n == 0) {
-                g_zero_cnt[slot]++;
-                if (g_zero_cnt[slot] >= 3) { removed = 1; g_zero_cnt[slot] = 0; }
-            } else {
-                g_zero_cnt[slot] = 0;
-                s->pending = one; s->has_pending = 1;
-            }
+            if (fstat(s->fd, &st_now) < 0) removed = 1;
         }
         if (removed) {
             RARCH_LOG("[evdev] slot%d 设备已移除 ⇒ 释放并重发现\n", slot);
@@ -1200,14 +1461,7 @@ unsigned int cgm_evdev_poll(int slot)
             if (cur < 0) continue;
             for (;;) {
                 ssize_t n;
-                /* pending 是主 fd 的单事件预探（removal 检测产物），只随主 fd 消费 */
-                if (cur == s->fd && s->has_pending) {
-                    memcpy(&batch[0], &s->pending, sizeof s->pending);
-                    s->has_pending = 0;
-                    n = (ssize_t)sizeof s->pending;
-                } else {
-                    n = read(cur, batch, sizeof batch);
-                }
+                n = read(cur, batch, sizeof batch);
                 if (n < 0) {
                     if (errno == ENODEV || errno == EIO) {
                         CGM_EV_TRACE(CGM_EV_REMOVED, (unsigned)(slot | 0x200));
@@ -1238,16 +1492,19 @@ unsigned int cgm_evdev_poll(int slot)
                                 s->dropped = 0;
                                 /* 官方："...query the device (using EVIOCG* ioctls)
                                  * to obtain its current state." ⇒ 在 SYN_REPORT 之后立即重同步。 */
-                                pad_sync(slot);
+                                pad_sync(slot, 1);
                                 resynced = 1;
                                 CGM_EV_TRACE(CGM_EV_DROPPED, (unsigned)((slot << 8) | 0x01u));
                             }
                             continue;   /* 丢弃区间内的事件一律不应用 */
                         }
                         /* ★ R576：DIAG 记录事件内容（type/code/value），真机可见流过的事件 */
-                        CGM_EV_TRACE(CGM_EV_KEYEVENT,
-                            (unsigned)(((unsigned)e->type << 16) | ((unsigned)e->code << 8)
-                                       | ((unsigned)(e->value & 0xff))));
+                        /* ★ R585：旧编码 (type<<16)|(code<<8)|(value&0xff) 对 code>=0x100 的
+                         *   bit8 与 type 的 bit0 碰撞（BTN_TL 0x136 被解成 0x36=54 键盘键）。
+                         *   改：a = 0x1b00 | type（低 8 位为 type），
+                         *       b = (code & 0xffff)<<16 | (value & 0xffff)（value 取低 16 位符号数） */
+                        CGM_EV_TRACE(0x1b00u | ((unsigned)e->type & 0xffu),
+                            (((unsigned)e->code & 0xffffu) << 16) | ((unsigned)e->value & 0xffffu));
                         ev_apply(slot, e);
                     }
                 }
@@ -1273,6 +1530,6 @@ unsigned int cgm_evdev_poll(int slot)
      *   事件流负责增量、EVIOCG* 负责当前态，两者以内核态为准（EVIOCGKEY 返回的
      *   就是内核维护的当前按下状态，最权威）。
      *   不针对任何个别手柄，不设阈值、不做屏蔽。 */
-    pad_sync(slot);
+    pad_sync(slot, 0);
     return (int)s->key;
 }

@@ -26,6 +26,7 @@
 #include "cgm_diag.h"
 
 #include <stdarg.h>
+#include <errno.h>
 #include <stdio.h>
 #include <fcntl.h>
 #include <dlfcn.h>
@@ -164,9 +165,13 @@ int __wrap_close(int fd)
 ssize_t __real_read(int, void *, size_t);
 ssize_t __wrap_read(int fd, void *b, size_t n)
 {
+    /* ★ R585：LOG/cgm_bump 内部调用会改 errno，旧实现把真实 read 的 errno 覆盖掉
+     *   ⇒ 产品 `errno == EAGAIN/ENODEV` 判据在 diag 下失真。保存并恢复 errno。 */
     ssize_t r = __real_read(fd, b, n);
+    int saved_errno = errno;
     if (cgm_want(CGM_LVL_IO)) { LOG("IO", "read  fd=%d req=%u ret=%d", fd, (unsigned)n, (int)r); cgm_bump("read"); }
     TICK();
+    errno = saved_errno;
     return r;
 }
 ssize_t __real_write(int, const void *, size_t);
@@ -304,8 +309,10 @@ int __wrap_ioctl(int fd, unsigned long req, ...)
         cgm_bump("ioctl");
     }
     int r = __real_ioctl(fd, req, a);
+    int saved_errno = errno;
     if (cgm_want(CGM_LVL_CORE)) LOG("IO", "ioctl fd=%d req=0x%08lx ret=%d", fd, req, r);
     TICK();
+    errno = saved_errno;
     return r;
 }
 int __real_fcntl(int, int, ...);

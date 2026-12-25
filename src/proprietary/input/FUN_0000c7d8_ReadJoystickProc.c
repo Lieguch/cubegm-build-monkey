@@ -45,6 +45,7 @@ void ReadJoystickProc(void)
     gh_u4   k3 = joy_key_blob._12_4_;
     if (!s_kinit || k0 != s_k0 || k1 != s_k1 || k2 != s_k2 || k3 != s_k3) {
       cgm_probe_io('K', (unsigned)k0, (unsigned)k1);
+      cgm_probe_io('J', 0x300u, (unsigned)uVar4);   /* R585：uVar4=ReadUSBJoy(1) 直接值 */
       cgm_probe_io('k', (unsigned)k2, (unsigned)k3);
       s_k0 = k0; s_k1 = k1; s_k2 = k2; s_k3 = k3; s_kinit = 1;
     }

@@ -285,13 +285,17 @@ void cgm_putline(const char *tag, const char *fmt, ...)
     n += vfmt_ap(buf + n, (int)sizeof(buf) - n - 4, fmt, ap);   /* ★ 用 vfmt_ap 转发 va_list */
     va_end(ap);
     buf[n++] = '\n';
-    if (g_logbytes > CGM_LOG_MAX_BYTES) {          /* 轮转一次 */
-        cgm_log_flush();
-        sys_close(g_logfd);
-        sys_open(CGM_DIAG_ROOT "/trace.1.log", 0x0001 | 0x0040 | 0x0200, 0644);
-        g_logfd = sys_open(CGM_DIAG_ROOT "/trace.log", 0x0001 | 0x0040 | 0x0400 | 0x0200, 0644);
-        g_logbytes = 0; g_rot++; g_logbuf_len = 0;
-        wstr(g_logfd, "  ## rotated\n");
+    /* ★ R584（58/59 号启动段被删的根因修复）：原实现名曰"轮转"实为"删旧日志"：
+     *     sys_open(trace.1.log, 0x0200=O_TRUNC) → 生成 0 字节空孤儿文件（句柄泄漏）；
+     *     sys_open(trace.log, ...0x0200=O_TRUNC) → 把 trace.log 清空重写。
+     *   结果：启动段（evdev open/NOT_PAD/0x14 观测）每次都被真正删除，三轮定位受阻。
+     *   修复：上限提到 128MB（cgm_diag.h），并取消截断式轮转——达到上限只写一次
+     *   "## cap-reached (kept)" 标记后继续追加，永不删除已写内容。SD FAT32 单文件
+     *   上限 4GB，128MB 远低于阈值；一次上机测试（分钟级）约 10-30MB，全程完整保留。 */
+    if (g_logbytes > CGM_LOG_MAX_BYTES && g_rot == 0) {
+        g_rot = 1;
+        wstr(g_logfd, "  ## cap-reached (kept, appending)\n");
+        g_logbuf_len = 0;
     }
     cgm_log_put(buf, (unsigned)n);
     /* 同上：IO 事件也不再算"UI 有进展"（声音线程/驱动线程也会产生 IO） */

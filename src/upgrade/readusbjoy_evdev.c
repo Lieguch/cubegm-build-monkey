@@ -137,7 +137,13 @@ gh_uint ReadUSBJoy(int param_1)
     }
     /* ---- ① evdev 主通道 ---- */
     if (cgm_evdev_ready(param_1)) {
-        return cgm_evdev_poll(param_1);
+        gh_uint rj_ret = cgm_evdev_poll(param_1);
+#ifdef CGM_DIAG_TRACE_INPUT
+        { static gh_uint s_last[4]; static int s_init;   /* R585 探针：ReadUSBJoy 主通道返回值 */
+          unsigned u = (unsigned)param_1 & 3u;
+          if (!s_init || s_last[u] != rj_ret) { s_last[u] = rj_ret; cgm_probe_io('J', 0x100u | u, (unsigned)rj_ret); s_init = 1; } }
+#endif
+        return rj_ret;
     }
     /* ---- ② 已让位 ⇒ jsN 节点仍在则静默（evdev 主通道接管） ----
      * ★ R557（审计 E7）：旧版 g_js_gave_up 只置 1 永不复位 ⇒ 该槽的 jsN 路径永久
@@ -211,6 +217,34 @@ gh_uint ReadUSBJoy(int param_1)
     sVar2 = read(iVar1, ev_buf, 8);
     if (sVar2 != 8) {
         return *(gh_uint *)(&joy_key_tmp + param_1 * 4);
+    }
+    /* ★ R583（59号真机实测根因）：jsN 兜底"表载入非零但键序不匹配"的自愈。
+     *   59 号实测：jsN read 成功 158 次（真收到手柄事件），但 K=0（位域恒 0）
+     *   ⇒ USB_Table 已载入（非零，逃过了上面"全零表让位"检查），但表内序号
+     *   与设备实际键序不匹配 ⇒ 解码全 0 ⇒ 手柄完全无反应（连按键声音都无）。
+     *   机制修复：读到非零事件（排除 SYN/INIT 空包）但解码后 joy_key_tmp 连续
+     *   48 次无任何位域变化 ⇒ 判"表与实际键序不匹配" ⇒ 关 fd/清键位/清表首字/
+     *   置让位 ⇒ goto cgm_js_fallback_to_evdev 立即回落 evdev 重扫接管。
+     *   纯运行时证据驱动（不针对具体型号、不改键位表），匹配官方"输入通道
+     *   必须实际交付状态"原则。 */
+    if (sVar2 == 8 && rj_ev_type != '\x00' && rj_ev_type != '\x81') {
+        static unsigned cgm_js_dead_cnt[4];
+        static gh_uint  cgm_js_last_val[4];
+        gh_uint cur = *(gh_uint *)(&joy_key_tmp + param_1 * 4);
+        if (cur != cgm_js_last_val[param_1]) {
+            cgm_js_last_val[param_1] = cur;
+            cgm_js_dead_cnt[param_1] = 0;
+        } else if (param_1 >= 0 && param_1 < 4 && ++cgm_js_dead_cnt[param_1] >= 48) {
+            cgm_js_dead_cnt[param_1] = 0;
+            RARCH_LOG("[evdev] slot%d jsN dead-input (%u events, key unchanged) -> evdev fallback\n",
+                      param_1, 48u);
+            close(iVar1);
+            *(int *)(&joystick_fd + param_1 * 4) = -1;
+            *(gh_u4 *)(&joy_key_tmp + param_1 * 4) = 0;
+            *(gh_u4 *)(USB_Table + param_1 * 0x60) = 0;   /* 清表首字，防后续再入 */
+            g_js_gave_up[param_1] = 1;
+            goto cgm_js_fallback_to_evdev;
+        }
     }
     if (USBJoy_debug != 0) {
         spi_printf("JS%d value %6hd, type: %2u, axis/button: %u\n", param_1 + 1,
@@ -294,7 +328,11 @@ gh_uint ReadUSBJoy(int param_1)
     return *(gh_uint *)(&joy_key_tmp + param_1 * 4);
 cgm_js_fallback_to_evdev:
     if (cgm_evdev_ready(param_1)) {
-        return cgm_evdev_poll(param_1);
+        gh_uint rj_ret = cgm_evdev_poll(param_1);
+#ifdef CGM_DIAG_TRACE_INPUT
+        cgm_probe_io('J', 0x200u | ((unsigned)param_1 & 3u), (unsigned)rj_ret);
+#endif
+        return rj_ret;
     }
     return *(gh_uint *)(&joy_key_tmp + param_1 * 4);
 #undef rj_ev_value
