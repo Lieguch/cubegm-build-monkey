@@ -1,0 +1,93 @@
+================================================================
+DELIVERY-R586  (2026-12-25)  61号真机根因：键码坐标系 + 菜单只读 P1
+================================================================
+
+一、61 号全量分析结论（两台手柄、两个独立根因，均有日志数据可复核）
+
+  【G1 · 1拖2 LR 缺失】键码坐标系：只用 BTN_SOUTH 命名空间，其它命名空间全灭
+    - 61号铁证：slot0（0810:0001，1拖2 接收器，双接口 event1+event2 合并 P1）的能力位图
+      word9 = 0xfff = 键码 **0x120..0x12b（BTN_JOYSTICK/BTN_TRIGGER 命名空间，12 键）**，
+      而非 0x130 区。实测用户按下的两个键 = `0x124`（按 8 次，配 MSC_SCAN=5）与
+      `0x126`（按 4 次，配 MSC_SCAN=7）—— 内核对通用 joystick 的按钮 N →
+      `BTN_JOYSTICK + N-1` 命名规则（Button5→0x124、Button7→0x126，与 MSC_SCAN 完全吻合）。
+    - 旧实现映射表只认 `BTN_SOUTH(0x130)..BTN_START(0x13b)` + BTN_DPAD_* ⇒
+      **这两个键（以及该设备全部 12 键）零映射** → K 行 slot0 只有方向位（摇杆轴有映射），
+      按键全无反应。另外：该设备在官方 db（426 条）里**有精确 profile**
+      `0810 0001 Twin USB Joystick`（b=2 a=1 y=3 x=0 l=6 r=7 l2=4 r2=5 l3=10 r3=11 sel=8 st=9），
+      但 R574 的"位置 keycode 必须 == BTN_SOUTH"校验把 profile 判成错位而丢弃
+      （PROFILE=0xffff）⇒ 按键坐标系错了两层。
+    - 官方依据：docs.libretro.com/guides/controller-autoconfiguration ——
+      **profile 的 `input_*_btn` 的 N 是"设备按键序号"（按键枚举位次），不是 keycode**。
+      RetroArch 能"自动全键位识别"靠的就是这套序号语义，与设备用什么 keycode 命名空间无关。
+
+  【G2 · 1拖1 没反应】主菜单只读 P1（joy_key[0]），落在 P2 的手柄整只在菜单里不存在
+    - 61号铁证：slot1（045e:028e，1拖1）按键事件真实流入且位域映射正确
+      （J 探针 a=0x101 与 a=0x300：ReadUSBJoy(1) 与 ReadJoystickProc 的 uVar4 完全一致，
+      K b 列有 SELECT/UP/RIGHT/DOWN/LEFT/TL1/TR1/TL2/TR2/X/A）。
+      但菜单源码（mui_ReadJoystick → ReadJoystick → mui_menu）**全部只读 joy_key[0]**，
+      不读 joy_key[1] ⇒ P2 手柄在菜单里按什么都不响应。
+    - 而 P1 被先枚举的 1拖2（0810）占用 ⇒ 用户手里握着的 1拖1（045e）怎么按都是"没反应"。
+    - 61号全程无 tag=f（未进游戏）⇒ 用户全部操作都在菜单，与描述吻合。
+
+二、R586 修复（机制级，不针对型号）
+
+  1. 键位映射改**官方 RetroArch 序号位置语义**：
+     - profile 命中（通用前提：profile 声明的最大按键序号 < 设备实际按键数）即采用，
+       `rk_by_keycode[btn_code[profile序号]] = 槽位RK位` —— 与设备 keycode 命名空间无关。
+     - 无 profile：标准 keycode 直映（只写给设备实际拥有的键码）+ **位置兜底补空**
+       （仍未映射的按键按槽位顺序 b,a,y,x,l,r,l2,r2,sel,st 补位 —— 覆盖 BTN_0../BTN_JOYSTICK
+       等任意命名空间）。
+     - 标准 keycode 直映只做"补空"，绝不覆盖位置映射结果。
+     - 槽位→RK 位与项目头注释/门禁逐位一致：b→0x2000 a→0x4000 y→0x1000 x→0x8000
+       l→0x400 r→0x800 l2→0x100 r2→0x200 sel→0x1 st→0x8（l3/r3 无 rkgame 位不映射）。
+     - profile 已声明方向源（hat 或方向轴）时，摇杆方向兜底不叠加（菜单按 == 单值判断，
+       多源叠加会产生组合位使菜单失灵）。
+  2. 菜单输入 P2 回退（ReadJoystick）：**P1 当前无按键时读 P2；P1 有输入时 P1 绝对优先**
+     （单值选择，不合并，不产生跨手柄组合位）。游戏主循环读 joy_key blob 的 P1/P2
+     分量，不经此函数 ⇒ 双人游戏通道不变。
+  3. 新增菜单层探针 'N'（a=菜单收到的输入值，b=Joy1_Delay）——下轮若菜单仍无反应，
+     K 行与 N 行对照即可直接定位断点在"joy_key 层"还是"菜单读取层"。
+
+三、交付文件（覆盖 SD 卡 cubegm/ 下同名文件；原厂其余文件一律不动）
+
+  rkgame       5,480,940 B  sha256=d728233b3f92d9f2b1f57c0dc074b5cb0bc16828edbaddaf78ef535aaa35966b
+  rkgame.diag  5,544,360 B  sha256=fdec5dd36da3182756f1a10eea3de59573b88827195062871fbd10183efe88a3
+  controller_db.txt 不变（f14edcfd58f3ad6a8f87278813ac4515026e690a34a722441a0acedb6fbbb8a4）
+
+四、真机验收（62 号判据，全部机械可查）
+
+  先核对版本：trace.log 含 `IOEV tag=E a=0x00001e01 b=0x00000586`（R586 构建标识）。
+
+  T1（1拖2，LR 复验）：插 1拖2 接收器，按手柄 L 键 —— 菜单应有反应（0x126 在官方
+     profile `Twin USB Joystick` 里是 l 槽 → L1 位 0x400，菜单 `==0x400` 分支翻页）。
+     R 键为 0x127（r 槽 → 0x800）。L2/R2 扳机为 0x124/0x125（l2/r2 槽 → 0x100/0x200）。
+  T2（1拖1，菜单可操作）：插 1拖1（045e），在菜单里按 A/START/方向 —— 应有反应
+     （菜单 P2 回退；日志 N 探针应出现 a=非零）。
+  T3（双人）：1拖2 两只手柄同时用（游戏内 P1/P2 各自独立，菜单 P1 优先）。
+  T4 取日志：用 rkgame.diag 跑一遍 T1–T3，关机取回 trace.log；本地跑
+     `python tools/read_r585_probes.py trace.log`，关注：
+     · `R585/R586 标记` = True
+     · `[菜单层 ReadJoystick 输出 N 探针]` —— 菜单收到的位域与放行的键
+     · `[ReadUSBJoy 返回值 J 探针]` —— 每槽位域
+     · `[事件流 KEYEVENT]` —— 每次按键的原始 keycode
+     · `[能力] slot 合并 keyb` —— 设备真实键位全集
+
+五、本轮验证证据
+
+  | 项 | 结果 |
+  |---|---|
+  | 离线单测 test_evdev_60.c（新增 C7/C8 用例） | x86_64 **52/52 PASS**；ARM32(qemu-arm) **52/52 PASS** |
+  |   C7 | 0810:0001 + 0x120 区键码：profile 不再被丢弃（旧 PROFILE=0xffff→现命中 Twin USB Joystick）；0x126→L1 位、0x124→L2 位、profile 轴方向生效 |
+  |   C8 | 无 profile + 非标准键码：位置兜底出位；hat 回中事件不清摇杆方向（跨组不互清） |
+  | 菜单回退单测 test_menu_p1p2.c | **6/6 PASS**（P1 优先、P2 回退、不合并、去抖不变、mui 掩码） |
+  | 变异自证（注入旧缺陷必红） | 丢 profile→C7 3 红；禁位置兜底→C8 红；跨组互清→C8 红；禁菜单回退→1 红 |
+  | 61号真实事件流 A/B 回放 replay_61.c | R585 上机码输出 slot0=0xf0/slot1=0x3cf1（**与 61号 K 行逐位一致**）；R586 码 slot0 增 L1/L2（0x5f0） |
+  | InstaBox QEMU 门禁 | diag r586 **三趟全 PASS rc=0**（主趟位域 18/18、ambig 6/6、nonpad）；正式版**主趟 PASS**（三手柄 slot0/1/2、无崩溃、存活；ambig/nonpad 红项全部依赖 diag 探针，非行为差异） |
+  | 构建收据 | CGM_UPGRADE=both；diag abi_check PASS、正式版链接门禁 PASS |
+
+六、说明（不隐瞒）
+  1. 位置兜底的默认槽位表（pos0..7=b,a,y,x,l,r,l2,r2、pos8/9→sel,st）是**无 profile 时**
+     的通用默认。若某手柄的 L/R 物理键不在这些位置，映射可能仍偏 —— 但现在有 J/N 探针，
+     一次按键即可从日志读出"按键码→槽位→位域"全链，任何偏差下轮一次修正。
+  2. 菜单 P2 回退仅作用于菜单读取路径；若原厂游戏逻辑依赖"P1 恒为 joy_key[0]"，
+     本改动不改 blob 存储，游戏通道零影响。

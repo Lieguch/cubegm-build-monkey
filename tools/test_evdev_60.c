@@ -256,11 +256,11 @@ int main(int argc, char **argv)
     /* ---------------- C1: 0810 形态 —— 无 profile，事件流只有 ABS_X/ABS_Y ---------------- */
     printf("== C1 stick-only generic pad (60号 slot0 形态) ==\n");
     reset_fd_sim();
-    fdsim[2].vid = 0x0810; fdsim[2].pid = 0x0001; snprintf(fdsim[2].name, 128, "Generic 0810 Pad");
+    fdsim[2].vid = 0x9999; fdsim[2].pid = 0x9999; snprintf(fdsim[2].name, 128, "Test StickOnly NoDB Pad");
     cap_abs(2, ABS_X, 0, 255, 0); cap_abs(2, ABS_Y, 0, 255, 0);
     fdsim[2].absval[ABS_X] = 127; fdsim[2].absval[ABS_Y] = 127;
     { int mf[1] = { 2 }; setup_slot(1, mf, 1, "event1"); }
-    chk(g_slots[1].match == NULL, "C1 device matches no profile (fallback mapping, like 60号 PROFILE=0xffff)");
+    chk(g_slots[1].match == NULL, "C1 device matches no profile (fallback mapping)");
     /* 静置 + EAGAIN 空转：不应有任何方向/按键位，也不应有 KEYEVENT 探针 */
     unsigned int k0 = poll_key(1);
     for (int i = 0; i < 50; i++) (void)poll_key(1);
@@ -365,7 +365,8 @@ int main(int argc, char **argv)
     feed_ev(3, EV_ABS, ABS_X, 32767); feed_ev(3, EV_SYN, SYN_REPORT, 0);
     chk((poll_key(1) & RK_RIGHT) != 0, "C3 摇杆推右 -> RIGHT（本机 ABS_X 方向轴未被 profile 占用时的兜底）");
     feed_ev(3, EV_ABS, ABS_HAT0X, 0); feed_ev(3, EV_SYN, SYN_REPORT, 0);
-    chk((poll_key(1) & RK_RIGHT) != 0, "C3 hat 回中事件后摇杆推右仍在（key_stick 不被 key_hat 清除）");
+    /* R586 契约：profile 已声明 hat 方向源时 key_stick 不叠加（菜单按 == 单值判，避免组合位） */
+    chk((poll_key(1) & RK_RIGHT) == 0, "C3 profile 有 hat 方向源时不叠加摇杆方向位（避免菜单组合位）");
     fdsim[3].absval[ABS_X] = 0;
     feed_ev(3, EV_ABS, ABS_X, 0); feed_ev(3, EV_SYN, SYN_REPORT, 0);
     chk((poll_key(1) & RK_RIGHT) == 0, "C3 摇杆回中后 RIGHT 清");
@@ -437,6 +438,57 @@ int main(int argc, char **argv)
     feed_ev_nostate(3, EV_SYN, SYN_REPORT, 0);
     unsigned int kr2 = poll_key(1);
     chk((kr2 & (RK_LEFT | RK_RIGHT)) == 0, "C6 丢弃区 hat=-1 被忽略，重同步后方向严格取自 EVIOCGABS 当前态（0）");
+
+    /* ---------------- C7: 61号 1拖2（0810:0001 官方 profile + BTN_JOYSTICK 区 keycode） ---------------- */
+    printf("== C7 61号 0810:0001 with 0x120-keycodes must use profile Twin USB Joystick by POSITION ==\n");
+    reset_fd_sim();
+    fdsim[7].vid = 0x0810; fdsim[7].pid = 0x0001; snprintf(fdsim[7].name, 128, "Twin USB Joystick");
+    for (int c = 0x120; c <= 0x12b; c++) cap_key(7, c);
+    cap_abs(7, ABS_X, 0, 255, 0); cap_abs(7, ABS_Y, 0, 255, 0);
+    fdsim[7].absval[ABS_X] = 127; fdsim[7].absval[ABS_Y] = 127;
+    { int mf[1] = { 7 }; setup_slot(1, mf, 1, "event1"); }
+    chk(g_slots[1].match != NULL, "C7 profile NOT discarded when keycodes are 0x120-space (61号: 旧 PROFILE=0xffff)");
+    /* 官方 profile Twin USB Joystick: l=6 r=7 l2=4 r2=5 b=2 a=1 y=3 x=0
+     * btn_code 升序 0x120..0x12b => pos6 = 0x126 -> L1(TL1=0x400), pos4 = 0x124 -> L2(TL2=0x100),
+     * pos2 = 0x122 -> b 槽 -> A(0x2000) */
+    feed_ev(7, EV_KEY, 0x126, 1); feed_ev(7, EV_SYN, SYN_REPORT, 0);
+    chk((poll_key(1) & 0x0400u) != 0, "C7 按 0x126 (pos6 = profile l) -> TL1/L 位 0x400（旧版 0）");
+    press_key(7, 0x126, 0);
+    feed_ev(7, EV_KEY, 0x126, 0); feed_ev(7, EV_SYN, SYN_REPORT, 0);
+    chk((poll_key(1) & 0x0400u) == 0, "C7 松开 0x126 -> L 位清");
+    feed_ev(7, EV_KEY, 0x124, 1); feed_ev(7, EV_SYN, SYN_REPORT, 0);
+    chk((poll_key(1) & 0x0100u) != 0, "C7 按 0x124 (pos4 = profile l2) -> L2 位 0x100（旧版 0）");
+    press_key(7, 0x124, 0);
+    feed_ev(7, EV_KEY, 0x124, 0); feed_ev(7, EV_SYN, SYN_REPORT, 0);
+    chk((poll_key(1) & 0x0100u) == 0, "C7 松开 0x124 -> L2 位清");
+    /* profile 方向为轴（up_ax=-1 等），方向位走 key_ax，key_stick 不叠加 */
+    feed_ev(7, EV_ABS, ABS_Y, 0); feed_ev(7, EV_SYN, SYN_REPORT, 0);
+    unsigned int kdir = poll_key(1);
+    chk((kdir & 0xf0u) != 0, "C7 profile 轴方向生效（ABS_Y=0 出方向位）");
+    feed_ev(7, EV_ABS, ABS_Y, 127); feed_ev(7, EV_SYN, SYN_REPORT, 0);
+    chk((poll_key(1) & 0xf0u) == 0, "C7 轴回中后方向清（无多源残留组合）");
+
+    /* ---------------- C8: 无 profile + BTN_0 区 keycode -> 位置兜底补空 ---------------- */
+    printf("== C8 fallback position fill for non-standard keycode space ==\n");
+    reset_fd_sim();
+    fdsim[8].vid = 0x8888; fdsim[8].pid = 0x8888; snprintf(fdsim[8].name, 128, "NoProfile Generic Stick");
+    for (int c = 0x120; c <= 0x12b; c++) cap_key(8, c);
+    { int mf[1] = { 8 }; setup_slot(1, mf, 1, "event1"); }
+    chk(g_slots[1].match == NULL, "C8 no profile");
+    feed_ev(8, EV_KEY, 0x120, 1); feed_ev(8, EV_SYN, SYN_REPORT, 0);
+    chk(poll_key(1) != 0, "C8 0x120 (pos0) 有映射（旧版 keycode 兜底完全不认识 0x120 区）");
+    press_key(8, 0x120, 0); feed_ev(8, EV_KEY, 0x120, 0); feed_ev(8, EV_SYN, SYN_REPORT, 0);
+    poll_key(1);
+    /* 跨组不互清（key_stick vs key_hat）：摇杆右推 + hat 回中事件，摇杆方向仍在 */
+    cap_abs(8, ABS_HAT0X, -1, 1, 0); cap_abs(8, ABS_HAT0Y, -1, 1, 0);
+    cap_abs(8, ABS_X, 0, 255, 0); cap_abs(8, ABS_Y, 0, 255, 0);
+    fdsim[8].absval[ABS_X] = 127; fdsim[8].absval[ABS_Y] = 127;
+    slot_calibrate(1);   /* 重新合并能力 */
+    fdsim[8].absval[ABS_X] = 255;
+    feed_ev(8, EV_ABS, ABS_X, 255); feed_ev(8, EV_SYN, SYN_REPORT, 0);
+    chk((poll_key(1) & RK_RIGHT) != 0, "C8 无 profile 摇杆推右出 RIGHT（key_stick 组）");
+    feed_ev(8, EV_ABS, ABS_HAT0X, 0); feed_ev(8, EV_SYN, SYN_REPORT, 0);
+    chk((poll_key(1) & RK_RIGHT) != 0, "C8 hat 回中事件不清摇杆 RIGHT（跨组不互清）");
 
     printf("== SUMMARY: pass=%d fail=%d ==\n", passes, fails);
     return fails ? 1 : 0;

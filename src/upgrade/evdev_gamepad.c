@@ -853,66 +853,119 @@ static int btn_codes_aligned(const cgm_prof *pr, const int *btn_code, int btn_n)
  *   预期 keycode 映射到对应 RK 位。不依赖 profile 按键序号位次，直接按
  *   设备实际 keycode 建表 ⇒ 真机设备 keycode 与 profile 假设不符时仍能正确映射。
  *   profile 为 NULL 时，用标准游戏手柄 keycode 兜底建表（与 map_fallback 一致）。 */
+/* profile 槽位序号（key_slot 口径：0 b,1 a,2 y,3 x,4 l,5 r,6 l2,7 r2,8 l3,9 r3,10 sel,11 st）-> RK 位。
+ * 与测试装置 keymap 及文件头注释逐位一致（y 槽=0x1000，x 槽=0x8000）。l3/r3 rkgame 无对应位。 */
+static const unsigned int slot_rk[12] = {
+    0x2000u, 0x4000u, 0x1000u, 0x8000u, 0x0400u, 0x0800u,
+    0x0100u, 0x0200u, 0x0000u, 0x0000u, 0x0001u, 0x0008u
+};
+
+static int btn_has(const slot_t *s, int code)
+{
+    for (int i = 0; i < s->btn_n; i++) if (s->btn_code[i] == code) return 1;
+    return 0;
+}
+
+static int pr_max_pos(const cgm_prof *pr)
+{
+    int mx = -1;
+    for (int i = 0; i < 12; i++) if (pr->btn[i] > mx) mx = pr->btn[i];
+    if (pr->btn_up > mx) mx = pr->btn_up;
+    if (pr->btn_dn > mx) mx = pr->btn_dn;
+    if (pr->btn_lf > mx) mx = pr->btn_lf;
+    if (pr->btn_rt > mx) mx = pr->btn_rt;
+    return mx;
+}
+
+static int code_already_in_map(const slot_t *s, int code)
+{
+    return (code >= 0 && code < (int)(sizeof s->rk_by_keycode / sizeof s->rk_by_keycode[0])
+            && s->rk_by_keycode[code] != 0);
+}
+
+static void map_at(slot_t *s, int code, unsigned int rk)
+{
+    if (code >= 0 && code < (int)(sizeof s->rk_by_keycode / sizeof s->rk_by_keycode[0]) && rk)
+        s->rk_by_keycode[code] = rk;
+}
+
 static void build_keycode_map(slot_t *s, const cgm_prof *pr)
 {
     int i;
     memset(s->rk_by_keycode, 0, sizeof s->rk_by_keycode);
     if (pr != NULL) {
-        /* profile 语义：button index -> 预期 keycode -> RK 位 */
-        static const struct { int bi; int exp; unsigned int rk; } m[] = {
-            { 0, BTN_SOUTH, RK_A }, { 1, BTN_EAST, RK_B },
-            { 2, BTN_NORTH, RK_X }, { 3, BTN_WEST, RK_Y },
-            { 4, BTN_TL, RK_TL1 }, { 5, BTN_TR, RK_TR1 },
-            { 6, BTN_TL2, RK_TL2 }, { 7, BTN_TR2, RK_TR2 },
-            { 10, BTN_SELECT, RK_SELECT }, { 11, BTN_START, RK_START },
-        };
-        for (i = 0; i < (int)(sizeof m / sizeof m[0]); i++) {
-            /* 找到设备键序中 keycode == m[i].exp 的位置，把该 keycode 映射到 RK 位。
-             * 直接按 keycode 匹配，不依赖 profile 的 btn[] 序号位次。 */
-            for (int p = 0; p < s->btn_n; p++) {
-                if (s->btn_code[p] == m[i].exp) {
-                    s->rk_by_keycode[m[i].exp] = m[i].rk;
-                    break;
-                }
+        /* ★ R586（官方 RetroArch autoconfig 语义：input_*_btn 的 N 是"设备按键序号"，
+         *   不是 keycode —— docs.libretro.com/guides/controller-autoconfiguration 已核实）。
+         *   61号铁证：0810:0001 被内核 hid-input 归为通用 joystick，12 个键的 keycode 是
+         *   0x120..0x12b（BTN_JOYSTICK 命名空间）而非 0x130 区；官方 profile `Twin USB Joystick`
+         *   （idx 366）b=2 a=1 y=3 x=0 l=6 r=7 l2=4 r2=5 描述的正是按键序号位置。
+         *   旧实现用"位置 keycode 必须 == BTN_SOUTH"去校验 profile ⇒ 这类设备全部误判错位丢弃。 */
+        for (int slot = 0; slot < 12; slot++) {
+            unsigned int rk = slot_rk[slot];
+            int pos = pr->btn[slot];
+            if (!rk || pos < 0 || pos >= s->btn_n) continue;
+            int code = s->btn_code[pos];
+            /* 位置已被其它槽占用时不重复写（保留先者）；直接写目标 keycode */
+            map_at(s, code, rk);
+        }
+        /* dpad 按键序号（profile 用按钮声明方向时） */
+        {
+            int dpad_pos[4] = { pr->btn_up, pr->btn_dn, pr->btn_lf, pr->btn_rt };
+            unsigned int dpad_rk[4] = { RK_UP, RK_DOWN, RK_LEFT, RK_RIGHT };
+            for (i = 0; i < 4; i++) {
+                int pos = dpad_pos[i];
+                if (pos >= 0 && pos < s->btn_n) map_at(s, s->btn_code[pos], dpad_rk[i]);
             }
         }
-        /* dpad 按键序号：按 profile 的 btn_up/dn/lf/rt 序号位置的实际 keycode 映射 */
-        {
-            /* ★ R585：BTN_DPAD_* 在 kernel input-event-codes.h 里语义唯一（0x220..0x223），
-             *   与 profile 的 btn_up 序号声明方式无关。旧实现仅当 profile 用序号声明 dpad
-             *   且位置 keycode 匹配时才映射 ⇒ 对 hat 型 profile（up=h0up）设备若同时上报
-             *   BTN_DPAD_*，事件/EVIOCGKEY 都拿不到方向（兜底 map_fallback_key 现在会兜住，
-             *   此处仍同步建表，保证查询接口 cgm_evdev_* 一致性）。 */
-            unsigned short dpad_exp[4] = { BTN_DPAD_UP, BTN_DPAD_DOWN, BTN_DPAD_LEFT, BTN_DPAD_RIGHT };
-            unsigned int dpad_rk[4] = { RK_UP, RK_DOWN, RK_LEFT, RK_RIGHT };
-            for (i = 0; i < 4; i++)
-                s->rk_by_keycode[dpad_exp[i]] = dpad_rk[i];
-        }
     } else {
-        /* 兜底：标准游戏手柄 keycode → RK 位（与 map_fallback 一致，扩展更多 keycode） */
-        s->rk_by_keycode[BTN_SOUTH] = RK_A;
-        s->rk_by_keycode[BTN_EAST] = RK_B;
-        s->rk_by_keycode[BTN_NORTH] = RK_X;
-        s->rk_by_keycode[BTN_WEST] = RK_Y;
-        s->rk_by_keycode[BTN_TL] = RK_TL1;
-        s->rk_by_keycode[BTN_TR] = RK_TR1;
-        s->rk_by_keycode[BTN_TL2] = RK_TL2;
-        s->rk_by_keycode[BTN_TR2] = RK_TR2;
-        s->rk_by_keycode[BTN_SELECT] = RK_SELECT;
-        s->rk_by_keycode[BTN_START] = RK_START;
-        s->rk_by_keycode[BTN_DPAD_UP] = RK_UP;
-        s->rk_by_keycode[BTN_DPAD_DOWN] = RK_DOWN;
-        s->rk_by_keycode[BTN_DPAD_LEFT] = RK_LEFT;
-        s->rk_by_keycode[BTN_DPAD_RIGHT] = RK_RIGHT;
-        /* 扩展：常见游戏手柄 keycode */
-        s->rk_by_keycode[BTN_GAMEPAD] = RK_A;   /* BTN_GAMEPAD == BTN_SOUTH 同位 */
-        s->rk_by_keycode[BTN_JOYSTICK] = RK_A;  /* 老式摇杆 trigger 键 */
+        /* 无 profile：标准 keycode 直映（只写给设备**实际拥有**的 keycode，避免把不存在的
+         * 键码计入槽位占用而阻断位置兜底）。 */
+        static const struct { int code; unsigned int rk; } d[] = {
+            { BTN_SOUTH, RK_A }, { BTN_EAST, RK_B }, { BTN_NORTH, RK_X }, { BTN_WEST, RK_Y },
+            { BTN_TL, RK_TL1 }, { BTN_TR, RK_TR1 }, { BTN_TL2, RK_TL2 }, { BTN_TR2, RK_TR2 },
+            { BTN_SELECT, RK_SELECT }, { BTN_START, RK_START },
+        };
+        for (unsigned u = 0; u < sizeof d / sizeof d[0]; u++)
+            if (btn_has(s, d[u].code)) map_at(s, d[u].code, d[u].rk);
     }
-    /* ★ R576 调试：记录映射表规模与 BTN_TR 是否映射（diag 构建） */
+    /* 位置兜底补空：仍未映射的按键（如 BTN_0../BTN_JOYSTICK 命名空间且无 profile 的键）按槽位顺序补位。
+     * 槽位顺序与标准手柄一致：b,a,y,x,l,r,l2,r2,sel,st；已被标准 keycode 占用的槽位跳过。 */
+    {
+        static const int default_slots[10] = { 0, 1, 2, 3, 4, 5, 6, 7, 10, 11 };
+        int occupied[12] = { 0 };
+        for (int k = 0; k < (int)(sizeof s->rk_by_keycode / sizeof s->rk_by_keycode[0]); k++) {
+            unsigned int rk = s->rk_by_keycode[k];
+            for (int sl = 0; sl < 12; sl++) if (slot_rk[sl] && slot_rk[sl] == rk) occupied[sl] = 1;
+        }
+        int di = 0;
+        for (int p = 0; p < s->btn_n; p++) {
+            int code = s->btn_code[p];
+            if (code_already_in_map(s, code)) continue;   /* 已有位置/直映映射 */
+            while (di < 10 && occupied[default_slots[di]]) di++;
+            if (di >= 10) break;
+            map_at(s, code, slot_rk[default_slots[di]]);
+            occupied[default_slots[di]] = 1;
+            di++;
+        }
+    }
+    /* 标准 keycode 直映补空（绝不覆盖上面的位置映射结果） */
+    {
+        static const struct { int code; unsigned int rk; } fill[] = {
+            { BTN_SOUTH, RK_A }, { BTN_EAST, RK_B }, { BTN_NORTH, RK_X }, { BTN_WEST, RK_Y },
+            { BTN_TL, RK_TL1 }, { BTN_TR, RK_TR1 }, { BTN_TL2, RK_TL2 }, { BTN_TR2, RK_TR2 },
+            { BTN_SELECT, RK_SELECT }, { BTN_START, RK_START },
+            { BTN_DPAD_UP, RK_UP }, { BTN_DPAD_DOWN, RK_DOWN },
+            { BTN_DPAD_LEFT, RK_LEFT }, { BTN_DPAD_RIGHT, RK_RIGHT },
+        };
+        for (unsigned u = 0; u < sizeof fill / sizeof fill[0]; u++)
+            if (btn_has(s, fill[u].code) && !code_already_in_map(s, fill[u].code))
+                map_at(s, fill[u].code, fill[u].rk);
+    }
     {
         int n = 0;
         for (i = 0; i < (int)(sizeof s->rk_by_keycode / sizeof s->rk_by_keycode[0]); i++)
             if (s->rk_by_keycode[i]) n++;
+        /* a=0x12 保留 n，bit16 表示 BTN_TR 有映射（供门禁/人工核对） */
         CGM_EV_TRACE(0x12u, (unsigned)(n | (s->rk_by_keycode[BTN_TR] ? 0x10000u : 0)));
     }
 }
@@ -993,20 +1046,26 @@ static void slot_calibrate(int slot)
     int ax_have = s->axis.ax_n > 0;
     int btn_have = s->btn_n > 0;
     int keycode_ok = (pr == NULL) || btn_codes_aligned(pr, s->btn_code, s->btn_n);
-    if (pr && btn_have && keycode_ok && (!hat_need || hat_have) && (!ax_need || ax_have)) {
-        s->aligned = 2;
-    } else if (pr && btn_have && keycode_ok) {
-        s->aligned = 1;
-    } else {
-        /* R574：profile 的按键序号与设备实际 keycode 不符 ⇒ 该 profile 对该设备错位，
-         * 不套用 profile 映射，改走按实际 keycode 的兜底映射（避免 L1→L2 类错位）。 */
-        s->aligned = 0;
+    /* ★ R586：profile 命中即采用（序号位置映射本身不依赖 keycode 命名空间）。
+     *   aligned 仅作观测记录：2=能力齐全且 keycode 序也吻合，1=可用，0=keycode 命名空间不符
+     *   但序号位置映射仍按官方语义生效（61号 0810:0001 Twin USB Joystick 即此）。 */
+    /* ★ R586b：采用 profile 的通用前提（非型号判据）—— profile 声明的最大按键序号
+     *   必须小于设备实际按键数（序号位置存在）。满足即按官方序号位置语义映射，
+     *   与设备 keycode 命名空间无关（61号 0810:0001 12 键、Twin USB profile max=11 满足）。
+     *   若序号越界（设备键数少于 profile 声明的序号）说明布局规模不符 ⇒ 不套用其键位序号，
+     *   退回 keycode 直映 + 位置兜底（其 hat/轴语义也不套用，防半张表错配）。 */
+    if (pr && (!btn_have || pr_max_pos(pr) >= s->btn_n))
         pr = NULL;
-    }
+    if (pr && keycode_ok && (!hat_need || hat_have) && (!ax_need || ax_have))
+        s->aligned = 2;
+    else if (pr)
+        s->aligned = 1;
+    else
+        s->aligned = 0;
     s->match = pr;
     build_keycode_map(s, pr);
     s->state = ST_READY;
-    CGM_EV_TRACE(0x1e01u, 0x585u);   /* R585 构建标识：真机 trace 机械核对 */
+    CGM_EV_TRACE(0x1e01u, 0x586u);   /* R586 构建标识：真机 trace 机械核对 */
     CGM_EV_TRACE(CGM_EV_OPENED, (unsigned)((slot << 16) | (unsigned)(atoi(s->pad.evname + 5) << 8)
                                            | (unsigned)s->btn_n));
     CGM_EV_TRACE(CGM_EV_VER, (unsigned)id.version);
@@ -1290,9 +1349,12 @@ static void ev_apply(int slot, const struct input_event *ev)
          * 依据：60号真机 slot0 唯一流入的事件就是 ABS_X/ABS_Y（值 0/127/255 满量程摆动），
          * 而旧 map_fallback 完全不含轴方向 ⇒ 该设备方向恒 0。 */
         if (ev->code == ABS_X || ev->code == ABS_Y) {
-            /* 各方向来源组互不覆盖（key_stick 独立组，最终取并集），故摇杆方向兜底
-             * 不因 profile 声明 hat 而让位；摇杆自身回中只清自己组内的位。 */
-            if (1) {
+            /* ★ R586：profile 已声明方向源（hat 或方向轴）时，方向由 profile 路径管，
+             *   不再叠加 key_stick（菜单用 == 单值判断，多源叠加会产生组合位使菜单失灵）。
+             *   无 profile（或 profile 无方向声明）时才启用摇杆方向兜底。 */
+            int prof_has_dir = (p != NULL) && (p->hat_up || p->hat_dn || p->hat_lf || p->hat_rt
+                                              || p->ax_up || p->ax_dn || p->ax_lf || p->ax_rt);
+            if (!prof_has_dir) {
                 int d = axis_dense(&s->axis, ev->code);
                 if (d >= 0) {
                     int c = s->axis.cal[d][0];

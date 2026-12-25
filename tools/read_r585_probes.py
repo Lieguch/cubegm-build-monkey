@@ -39,7 +39,7 @@ def words_to_codes(wmap):
     return sorted(codes)
 
 def main(path):
-    kev = Counter(); kev_vals = Counter()
+    kev = Counter(); kev_vals = Counter(); n_menu = Counter(); jret = {}
     keyb_probe = Counter(); kb_w = {}; slot_kb = {}; slot_abs = {}
     eviocg = {}; s_key = Counter(); k_rows = []; hat_snap = Counter()
     tags = Counter(); banner = None; r585 = False; t_first = t_last = None
@@ -51,16 +51,22 @@ def main(path):
             continue
         t = line.split()[0]
         if t.isdigit():
-            t_first = t if t_first is None else min(t_first, int(t))
-            t_last = t if t_last is None else max(t_last, int(t))
+            ti = int(t); t_first = ti if t_first is None else min(t_first, ti)
+            t_last = ti if t_last is None else max(t_last, ti)
         tag, a, b = m.group(1), int(m.group(2), 16), int(m.group(3), 16)
         tags[tag] += 1
         if tag == 'K':
             k_rows.append((line.split()[0], a, b))
             continue
+        if tag == 'N':
+            n_menu[tuple(rk_names(a))] += 1
+            continue
+        if tag == 'J':
+            jret.setdefault(a, Counter())[tuple(rk_names(b))] += 1
+            continue
         if tag != 'E':
             continue
-        if a == 0x1e01 and b == 0x585:
+        if a == 0x1e01 and (b == 0x585 or b == 0x586):
             r585 = True
         elif 0x1b00 <= a < 0x1c00:
             typ = a & 0xff
@@ -90,7 +96,7 @@ def main(path):
             v = b - (0x10000 if b & 0x8000 else 0)
             hat_snap[(w, code, v)] += 1
     print("banner:", banner)
-    print("R585 标记 (a=0x1e01 b=0x585):", r585, " IOEV tag 统计:", dict(tags), " 时间窗:", t_first, "..", t_last)
+    print("R585/R586 标记 (a=0x1e01):", r585, " IOEV tag 统计:", dict(tags), " 时间窗:", t_first, "..", t_last)
     print("\n[事件流 KEYEVENT] 非零按键按下计数（code=数值 名称）:")
     for (c, v), n in kev_vals.most_common():
         print(f"  {c} ({code_name(c)}) val={v}: {n}")
@@ -113,6 +119,12 @@ def main(path):
     kc = Counter((tuple(rk_names(a)), tuple(rk_names(b))) for _, a, b in k_rows if a or b)
     for k, n in kc.most_common(30):
         print("  slot0=", list(k[0]), " slot1=", list(k[1]), ":", n)
+    print("\n[菜单层 ReadJoystick 输出 N 探针]:")
+    for k, n in n_menu.most_common(20):
+        print("  菜单收到位:", list(k), ":", n)
+    print("\n[ReadUSBJoy 返回值 J 探针]:")
+    for a, c in sorted(jret.items()):
+        print(f"  a=0x{a:x}:", [(list(k), n) for k, n in c.most_common(8)])
     print("\n[hat EVIOCGABS 低频快照 (slot,code,value)]:", dict(hat_snap))
 
 if __name__ == '__main__':

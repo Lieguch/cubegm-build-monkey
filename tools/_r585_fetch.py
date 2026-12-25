@@ -19,7 +19,7 @@ def sh(cmd, timeout=120):
     d = run(cmd, timeout)
     return (d.get('stdout') or ''), (d.get('stderr') or ''), d.get('exitCode')
 
-def _get_chunk(remote, chunk, i, retries=6):
+def _get_chunk(remote, chunk, i, retries=10):
     import base64, time
     for att in range(retries):
         out, err, rc = sh(f'dd if={remote} bs={chunk} skip={i} count=1 2>/dev/null | base64 -w0')
@@ -32,7 +32,7 @@ def _get_chunk(remote, chunk, i, retries=6):
         time.sleep(0.4)
     raise SystemExit(f'chunk {i} failed')
 
-def download(remote, local, chunk=24000, workers=6):
+def download(remote, local, chunk=24000, workers=1):
     import concurrent.futures
     out, err, rc = sh(f'stat -c %s {remote}')
     size = int(out.strip().splitlines()[0])
