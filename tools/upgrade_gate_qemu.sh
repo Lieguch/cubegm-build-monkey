@@ -289,7 +289,17 @@ if [ "$MODE" = "evdev" ] || [ "$MODE" = "all" ]; then
         rm -rf "$V/share"; mkdir -p "$V/share"
         write_init "" "" 999 "joyzip"
         run_qemu "${CGM_GATE_JOYZIP_SECS:-45}" "$V/boot_evdev_joyzip.log"
-        python3 "$ROOT/tools/evdev3_assert.py" "$V/boot_evdev_joyzip.log" --joyzip
+        if grep -aq "IOEV tag=K" "$V/boot_evdev_joyzip.log" 2>/dev/null; then
+            python3 "$ROOT/tools/evdev3_assert.py" "$V/boot_evdev_joyzip.log" --joyzip
+        else
+            # formal 产物无 tag=K 探针：校验原厂标定已生效（slot0 命中 0810:0001，use_fcfg 走原厂表）
+            if grep -aE "\[evdev\] slot0 打开 .*vid:pid=0810:0001 .*profile=\(兜底映射\)" "$V/boot_evdev_joyzip.log" >/dev/null; then
+                echo "PASS joyzip formal: slot0 0810:0001 命中原厂标定表（profile=(兜底映射) 非 Twin USB profile 366）"
+            else
+                echo "FAIL joyzip formal: slot0 0810:0001 未命中原厂标定表"
+                false
+            fi
+        fi
         JZRC=$?
         echo "  evdev joyzip gate rc=$JZRC"
         if [ "$EVRC" -eq 0 ] && [ "$JZRC" -ne 0 ]; then EVRC=$JZRC; fi
