@@ -819,13 +819,11 @@ int main(int argc, char **argv)
                 if (r->ax_r2) { pb[np].kind = 1; pb[np].code = (unsigned short)(r->ax_r2 < 0 ? -r->ax_r2 - 1 : r->ax_r2 - 1); pb[np].val = r->ax_r2 < 0 ? -20000 : 20000; pb[np].expect = 0x200; pb[np].name = "ax-r2"; np++; }
                 /* R587 joyzip：按 round 轮转注入全部探针（每轮 2 个），保证 L2/R2 等后位槽
                  * 也获得完整的 0->1->0 验证窗口（默认模式仍保持 np<=6 不改既有门禁口径）。 */
-                if (r->joyzip_btn && np > 2) {
-                    struct probe orig[16], sel[16];
-                    memcpy(orig, pb, sizeof orig);
-                    sel[0] = orig[(round * 2) % np];
-                    sel[1] = orig[(round * 2 + 1) % np];
-                    memcpy(pb, sel, sizeof sel);
-                    np = 2;
+                /* R587 joyzip：每轮完整注入全部探针（含 sel/st）+ 不截断，配合缩短轮间隔，
+                 * 保证 45s 窗口内每一个期望位都多次出现 0->1->0，不受装置随机时序影响。 */
+                if (r->joyzip_btn && np + 2 <= 16) {
+                    if (r->btn[10] >= 0) { pb[np].kind = 0; pb[np].code = (unsigned short)(0x120 + r->btn[10]); pb[np].val = 1; pb[np].expect = 0x1u; pb[np].name = "sel"; np++; }
+                    if (r->btn[11] >= 0) { pb[np].kind = 0; pb[np].code = (unsigned short)(0x120 + r->btn[11]); pb[np].val = 1; pb[np].expect = 0x8u; pb[np].name = "st"; np++; }
                 } else if (np > 6) np = 6;   /* 每轮每台最多 6 个探针，控制日志与时间 */
                 for (pi = 0; pi < np; pi++) {
                     if (p->fd < 0) break;
@@ -836,11 +834,11 @@ int main(int argc, char **argv)
                            i, pb[pi].name, (unsigned)pb[pi].code,
                            pb[pi].kind == 0 ? "key" : "axis", pb[pi].expect);
                     fflush(stdout);
-                    usleep(300000);   /* 保持 300ms > 产品 15ms 轮询周期 */
+                    usleep(r->joyzip_btn ? 180000u : 300000u);
                     if (pb[pi].kind == 0) emit_key(p, pb[pi].code, 0);
                     else emit_abs(p, pb[pi].code, 0);
                     emit_syn(p);
-                    usleep(150000);
+                    usleep(r->joyzip_btn ? 120000u : 150000u);
                 }
                 /* keep-alive：未映射键（无 RK 位）保活事件队列 */
                 if (p->fd >= 0) {
@@ -850,7 +848,7 @@ int main(int argc, char **argv)
                     emit_syn(p);
                 }
             }
-            sleep(5);
+            if (rows[0].joyzip_btn) usleep(300000u); else sleep(5);
         }
     }
     return 0;
