@@ -248,7 +248,7 @@ static int make_pad(pad_t *p, const db_row_t *r, int idx, int db_idx)
     if (r->btn_lf > maxidx) maxidx = r->btn_lf;
     if (r->btn_rt > maxidx) maxidx = r->btn_rt;
     if (maxidx < 0) maxidx = 0;
-    if (maxidx > 63) maxidx = 63;
+    if (maxidx > 0x2b) maxidx = 0x2b;   /* 保持 NREG <= 0x30 ⇒ 连续码 0x100..0x12f 全不在 map_fallback_key 中 */
     p->maxidx = maxidx;
 
     fd = open("/dev/uinput", O_WRONLY | O_NONBLOCK);
@@ -288,19 +288,17 @@ static int make_pad(pad_t *p, const db_row_t *r, int idx, int db_idx)
             for (int bi = 0; bi < 12; bi++) if (r->btn[bi] > mx) mx = r->btn[bi];
             for (int k = 0; k <= mx; k++) { ioctl(fd, UI_SET_KEYBIT, 0x120 + k); CAP_REC_KEY(0x120 + k); }
         } else {
-            for (int bi = 0; bi < 12; bi++) {
-                int pos = r->btn[bi];
-                if (pos < 0 || exp_key[bi] == 0) continue;
-                ioctl(fd, UI_SET_KEYBIT, exp_key[bi]); CAP_REC_KEY(exp_key[bi]);
-            }
-        }
-        /* dpad 按键序号位置注册标准 dpad keycode */
-        {
-            static const unsigned short dpad_exp[4] = { BTN_DPAD_UP, BTN_DPAD_DOWN, BTN_DPAD_LEFT, BTN_DPAD_RIGHT };
-            const int *dpad_idx[4] = { &r->btn_up, &r->btn_dn, &r->btn_lf, &r->btn_rt };
-            for (int d = 0; d < 4; d++) {
-                int pos = dpad_idx[d][0];
-                if (pos >= 0) { ioctl(fd, UI_SET_KEYBIT, dpad_exp[d]); CAP_REC_KEY(dpad_exp[d]); }
+            /* ★ R587：注册连续稠密按键码 0x100 + k（k = 0..NREG-1），保证 btn_code[k] == 0x100+k。
+             * 好处：① btn_code[k] 与 profile 序号位置严格对齐（原 exp_key 只注册部分 keycode，
+             * 导致其排序位次 ≠ profile pos，例如 HORI b=1 l=5 l2=4 装置注错键）；
+             * ② NREG = maxidx+4 > pr_max_pos ⇒ 产品 pr_max_pos < btn_n 恒成立，不再因序号越界
+             * 把 profile 静默丢弃成 (兜底映射)；③ 0x100.. 区间不在 map_fallback_key 中 ⇒
+             * 注入期望位**只能**来自 profile 的序号位置映射，门禁判别力更强。 */
+            int nreg = maxidx + 4;
+            if (nreg < 20) nreg = 20;
+            for (int k = 0; k < nreg; k++) {
+                int c = BTN_MISC + k;   /* BTN_MISC = 0x100 */
+                ioctl(fd, UI_SET_KEYBIT, c); CAP_REC_KEY(c);
             }
         }
         /* 高位填充键（keep-alive 用，不干扰序号） */
@@ -572,6 +570,12 @@ int main(int argc, char **argv)
         if (strcmp(r.vid, "----") == 0 || strcmp(r.pid, "----") == 0) continue;
         if (strlen(r.name) == 0 || strlen(r.name) > 79) continue;   /* uinput name 上限 80 */
         if (r.btn[0] < 0 && r.btn[1] < 0 && r.btn[2] < 0 && r.btn[3] < 0) continue;
+        {
+            int over = 0;
+            for (int k = 0; k < 12; k++) if (r.btn[k] > 0x2b) over = 1;
+            if (r.btn_up > 0x2b || r.btn_dn > 0x2b || r.btn_lf > 0x2b || r.btn_rt > 0x2b) over = 1;
+            if (over) continue;
+        }
         cand[ncand++] = r;
     }
     fclose(fp);
