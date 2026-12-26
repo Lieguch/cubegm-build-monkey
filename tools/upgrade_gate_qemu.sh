@@ -264,7 +264,12 @@ if [ "$MODE" = "evdev" ] || [ "$MODE" = "all" ]; then
         rm -rf "$V/share"; mkdir -p "$V/share"
         write_init "" "" 999 "ambig1"
         run_qemu "${CGM_GATE_AMBIG_SECS:-45}" "$V/boot_evdev_ambig.log"
-        python3 "$ROOT/tools/evdev3_assert.py" "$V/boot_evdev_ambig.log" --ambig
+        # 正式版不含 IOEV tag=K 探针 ⇒ 不跑依赖探针的位域断言（同主趟 --require-alive 口径）
+        if grep -aq "IOEV tag=K" "$V/boot_evdev_ambig.log" 2>/dev/null; then
+            python3 "$ROOT/tools/evdev3_assert.py" "$V/boot_evdev_ambig.log" --ambig
+        else
+            python3 "$ROOT/tools/evdev3_assert.py" "$V/boot_evdev_ambig.log" --require-alive
+        fi
         AMBRC=$?
         echo "  evdev ambig gate rc=$AMBRC"
         if [ "$EVRC" -eq 0 ] && [ "$AMBRC" -ne 0 ]; then EVRC=$AMBRC; fi
@@ -277,7 +282,11 @@ if [ "$MODE" = "evdev" ] || [ "$MODE" = "all" ]; then
         rm -rf "$V/share"; mkdir -p "$V/share"
         write_init "" "" 999 "nonpad"
         run_qemu "${CGM_GATE_NONPAD_SECS:-45}" "$V/boot_evdev_nonpad.log"
-        python3 "$ROOT/tools/evdev3_assert.py" "$V/boot_evdev_nonpad.log" --nonpad
+        if grep -aq "IOEV tag=K" "$V/boot_evdev_nonpad.log" 2>/dev/null; then
+            python3 "$ROOT/tools/evdev3_assert.py" "$V/boot_evdev_nonpad.log" --nonpad
+        else
+            python3 "$ROOT/tools/evdev3_assert.py" "$V/boot_evdev_nonpad.log" --require-alive
+        fi
         NPCRC=$?
         echo "  evdev nonpad gate rc=$NPCRC"
         if [ "$EVRC" -eq 0 ] && [ "$NPCRC" -ne 0 ]; then EVRC=$NPCRC; fi

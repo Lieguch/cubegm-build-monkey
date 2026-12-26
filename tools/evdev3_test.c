@@ -44,6 +44,24 @@ typedef struct {
     int joyzip_btn;                       /* 1 = 按键注册 0x120+pos（BTN_JOYSTICK 命名空间） */
 } db_row_t;
 
+/* R587：从产品视角（devnode EVIOCGBIT）按 RetroArch button_bind / 产品 build_btn_order 完全相同的
+ * 四段顺序计算该设备的真实 btn_code[] 排序。装置按 pos 取 btn_code[pos] 注入，杜绝“只注册了
+ * profile 引用的 BTN_*、按 keycode 排序后与 profile pos 错位”的装置自身假失败（HORI b=1 l=5 l2=4 实证）。 */
+static int device_btn_order(int fd, unsigned short *out, int cap)
+{
+    unsigned long keyb[32];
+    int i, k = 0;
+    memset(keyb, 0, sizeof keyb);
+    if (ioctl(fd, EVIOCGBIT(EV_KEY, sizeof keyb), keyb) < 0) return 0;
+#define HB(c) (((c) < 32 * 32) ? (int)((keyb[(c) / (sizeof(unsigned long)*8)] >> ((c) % (sizeof(unsigned long)*8))) & 1UL) : 0)
+    for (i = KEY_UP; i <= KEY_DOWN && k < cap; i++) if (HB(i)) out[k++] = (unsigned short)i;
+    for (i = BTN_MISC; i < KEY_MAX && k < cap; i++) if (HB(i)) out[k++] = (unsigned short)i;
+    for (i = 0; i < KEY_UP && k < cap; i++) if (HB(i)) out[k++] = (unsigned short)i;
+    for (i = KEY_DOWN + 1; i < BTN_MISC && k < cap; i++) if (HB(i)) out[k++] = (unsigned short)i;
+#undef HB
+    return k;
+}
+
 static int hex4v(const char *s)
 {
     int v = 0, i;
@@ -193,6 +211,8 @@ typedef struct {
     char name[160];
     int maxidx;          /* R557：注册的按键序号上限（索引纯净） */
     unsigned short ka_code;   /* R560: 已注册+未映射+不在fallback 的保活/burst键 */
+    unsigned short btn_code[128]; /* R587：设备真实 btn_code 排序（按 build_btn_order 四段枚举） */
+    int btn_n_codes;              /* 实际注册的按键码数量 */
 } pad_t;
 
 #ifndef BITS_TO_LONGS
@@ -390,6 +410,12 @@ static int make_pad(pad_t *p, const db_row_t *r, int idx, int db_idx)
         ioctl(fd, UI_DEV_DESTROY); close(fd); return -1;
     }
     p->fd = fd;
+    /* R587：用 devnode 的真实 EVIOCGBIT 构造 btn_code 排序表（与产品 CALIBRATE 看到的完全一致） */
+    {
+        int bfd = open(p->devnode, O_RDONLY | O_NONBLOCK);
+        if (bfd >= 0) { p->btn_n_codes = device_btn_order(bfd, p->btn_code, 128); close(bfd); }
+        else p->btn_n_codes = 0;
+    }
     /* ★ R580/E：capabilities 回读对拍——产品视角（devnode 的 EVIOCGBIT）vs 写入集。
      *   lost>0 ⇒ 内核侧 capabilities 丢位（is_gamepad 判据键缺失的直接证据）。 */
     {
@@ -431,11 +457,29 @@ static int make_pad(pad_t *p, const db_row_t *r, int idx, int db_idx)
      *   旧值 BTN_MISC+maxidx+2 未注册 ⇒ 内核丢 key 事件 ⇒ 孤立 SYN_REPORT 被 evdev
      *   "drop empty SYN_REPORT"丢弃（kernel evdev.c evdev_pass_values 原文）⇒ 队列
      *   从未真实流动，burst 从未触发 SYN_DROPPED（_r560d 实测 12288 事件零痕迹）。 */
+    /* ★ R587：保活键 ka_code 必须选**不在任何 profile 映射槽位**且**不在兜底直映表**的注册键，
+     *   否则当 btn_code[ka_index] 恰好被 profile 某位置引用时，保活/burst 键会点亮 RK 位污染断言。
+     *   优先 BTN_TRIGGER_HAPPY（0x2c0，不在产品 map_fallback_key 里）；若它在 btn_code 中的下标
+     *   恰好被 profile 位置引用，则在其它未引用下标中挑一个非标准 keycode。 */
+    p->ka_code = BTN_TRIGGER_HAPPY;
     {
-        int d, used, i2;
-        /* ★ R574：keep-alive 键用已注册的 BTN_TRIGGER_HAPPY（高位、profile 不引用、
-         *   无 RK 位），不污染位域断言。旧版用 BTN_MISC+d 未注册 ⇒ 内核丢事件。 */
-        p->ka_code = BTN_TRIGGER_HAPPY;
+        int pos_used[128]; memset(pos_used, 0, sizeof pos_used);
+        for (int k = 0; k < 12; k++) {
+            int ps = r->btn[k];
+            if (ps >= 0 && ps < 128) pos_used[ps] = 1;
+        }
+        int dp[4] = { r->btn_up, r->btn_dn, r->btn_lf, r->btn_rt };
+        for (int k = 0; k < 4; k++) if (dp[k] >= 0 && dp[k] < 128) pos_used[dp[k]] = 1;
+        int ka_pos = -1;
+        for (int k = 0; k < p->btn_n_codes; k++) if (p->btn_code[k] == BTN_TRIGGER_HAPPY) ka_pos = k;
+        if (ka_pos >= 0 && pos_used[ka_pos]) {
+            for (int k = p->btn_n_codes - 1; k >= 0; k--) {
+                unsigned short c = p->btn_code[k];
+                if (!pos_used[k] && (c == BTN_TRIGGER_HAPPY || c >= 0x240 || (c >= 0x100 && c < 0x120))) {
+                    p->ka_code = c; break;
+                }
+            }
+        }
     }
     printf("EV3 CREATE pad%d db_idx=%d profile='%s' vid:pid=%04x:%04x event=%s sysname=%s maxidx=%d ka=0x%04x\n",
            idx, db_idx, p->name, p->vid, p->pid, p->devnode, want_sys, p->maxidx, p->ka_code);
@@ -733,20 +777,39 @@ int main(int argc, char **argv)
                     BTN_TL, BTN_TR, BTN_TL2, BTN_TR2,
                     0, 0, BTN_SELECT, BTN_START
                 };
+                (void)btn_keycode;
                 for (pi = 0; pi < 12; pi++) {
                     int ki = keymap[pi][0];
                     if (ki < 0 || r->btn[ki] < 0 || np >= 16) continue;
-                    pb[np].kind = 0;
-                    pb[np].code = (unsigned short)(r->joyzip_btn ? (0x120 + r->btn[ki]) : btn_keycode[ki]);
+                    /* R587：官方 input_*_btn 的 N 是“设备按键序号”——按产品 btn_code 数组的第 N 位取
+                     * 实际 keycode 注入（而不是恒注 BTN_SOUTH 等固定 keycode）。否则当 profile 的
+                     * 位置映射与注册 keycode 的升序位次不一致（如 HORI l2=4 l=5、RetroUSB l=6）时，
+                     * 注的是位置 M 的键却期待位置 N 的位 = 装置自造假失败。 */
+                    int pos = r->btn[ki];
+                    unsigned short real_code = 0;
+                    if (r->joyzip_btn) real_code = (unsigned short)(0x120 + pos);
+                    else if (pos >= 0 && pos < p->btn_n_codes) real_code = p->btn_code[pos];
+                    if (!real_code || real_code == p->ka_code) continue;
+                    pb[np].kind = 0; pb[np].code = real_code;
                     pb[np].val = 1; pb[np].expect = (unsigned)keymap[pi][1];
                     pb[np].name = keyname(ki);
                     np++;
                 }
-                /* dpad：按键序号 / hat / dense 轴 → RK_UP/DOWN/LEFT/RIGHT */
-                if (r->btn_up >= 0) { pb[np].kind = 0; pb[np].code = BTN_DPAD_UP; pb[np].val = 1; pb[np].expect = 0x10; pb[np].name = "up"; np++; }
-                if (r->btn_dn >= 0) { pb[np].kind = 0; pb[np].code = BTN_DPAD_DOWN; pb[np].val = 1; pb[np].expect = 0x40; pb[np].name = "dn"; np++; }
-                if (r->btn_lf >= 0) { pb[np].kind = 0; pb[np].code = BTN_DPAD_LEFT; pb[np].val = 1; pb[np].expect = 0x80; pb[np].name = "lf"; np++; }
-                if (r->btn_rt >= 0) { pb[np].kind = 0; pb[np].code = BTN_DPAD_RIGHT; pb[np].val = 1; pb[np].expect = 0x20; pb[np].name = "rt"; np++; }
+                /* dpad：按键序号按 btn_code[pos] 取实际 keycode（若该码是产品标准兜底直映里的其它键，
+                 *   keycode_rk 优先查 profile map_at 的 rk_by_keycode，profile map_at 已写入方向位 ⇒ 一致） */
+                {
+                    struct { int dpos; unsigned short defc; unsigned int bit; const char *nm; } dp[4] = {
+                        { r->btn_up, BTN_DPAD_UP, 0x10u, "up" }, { r->btn_dn, BTN_DPAD_DOWN, 0x40u, "dn" },
+                        { r->btn_lf, BTN_DPAD_LEFT, 0x80u, "lf" }, { r->btn_rt, BTN_DPAD_RIGHT, 0x20u, "rt" },
+                    };
+                    for (int d = 0; d < 4 && np < 16; d++) {
+                        if (dp[d].dpos < 0) continue;
+                        unsigned short rc = (dp[d].dpos < p->btn_n_codes) ? p->btn_code[dp[d].dpos] : dp[d].defc;
+                        if (!rc || rc == p->ka_code) continue;
+                        pb[np].kind = 0; pb[np].code = rc; pb[np].val = 1;
+                        pb[np].expect = dp[d].bit; pb[np].name = dp[d].nm; np++;
+                    }
+                }
                 if (r->hat_up) { pb[np].kind = 1; pb[np].code = ABS_HAT0Y; pb[np].val = -1; pb[np].expect = 0x10; pb[np].name = "hat-up"; np++; }
                 if (r->ax_up) { pb[np].kind = 1; pb[np].code = (unsigned short)(r->ax_up < 0 ? -r->ax_up - 1 : r->ax_up - 1); pb[np].val = r->ax_up < 0 ? -20000 : 20000; pb[np].expect = 0x10; pb[np].name = "ax-up"; np++; }
                 if (r->ax_dn) { pb[np].kind = 1; pb[np].code = (unsigned short)(r->ax_dn < 0 ? -r->ax_dn - 1 : r->ax_dn - 1); pb[np].val = r->ax_dn < 0 ? -20000 : 20000; pb[np].expect = 0x40; pb[np].name = "ax-dn"; np++; }
