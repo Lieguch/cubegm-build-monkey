@@ -268,7 +268,7 @@ if [ "$MODE" = "evdev" ] || [ "$MODE" = "all" ]; then
         if grep -aq "IOEV tag=K" "$V/boot_evdev_ambig.log" 2>/dev/null; then
             python3 "$ROOT/tools/evdev3_assert.py" "$V/boot_evdev_ambig.log" --ambig
         else
-            python3 "$ROOT/tools/evdev3_assert.py" "$V/boot_evdev_ambig.log" --require-alive
+            python3 "$ROOT/tools/evdev3_assert.py" "$V/boot_evdev_ambig.log" --ambig --no-probe
         fi
         AMBRC=$?
         echo "  evdev ambig gate rc=$AMBRC"
@@ -285,7 +285,7 @@ if [ "$MODE" = "evdev" ] || [ "$MODE" = "all" ]; then
         if grep -aq "IOEV tag=K" "$V/boot_evdev_nonpad.log" 2>/dev/null; then
             python3 "$ROOT/tools/evdev3_assert.py" "$V/boot_evdev_nonpad.log" --nonpad
         else
-            python3 "$ROOT/tools/evdev3_assert.py" "$V/boot_evdev_nonpad.log" --require-alive
+            python3 "$ROOT/tools/evdev3_assert.py" "$V/boot_evdev_nonpad.log" --nonpad --no-probe
         fi
         NPCRC=$?
         echo "  evdev nonpad gate rc=$NPCRC"

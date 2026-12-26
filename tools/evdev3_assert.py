@@ -39,6 +39,7 @@ def main():
     require_ambig = "--ambig" in sys.argv[2:]
     require_nonpad = "--nonpad" in sys.argv[2:]
     require_joyzip = "--joyzip" in sys.argv[2:]
+    no_probe = "--no-probe" in sys.argv[2:]
     raw = open(path, "rb").read().decode("utf-8", "replace")
     lines = [ln.rstrip("\r") for ln in raw.split("\n")]
 
@@ -128,6 +129,15 @@ def main():
             mm = re.search(r"EV3 PRESS pad0 name=(\S+) code=0x[0-9a-f]+ kind=(\S+) expect=0x([0-9a-f]+)", ln)
             if mm:
                 presses.append((mm.group(1), int(mm.group(3), 16)))
+        if no_probe:
+            chk(len(presses) > 0, "formal ambig: EV3 PRESS injected (no tag=K probe expected)",
+                "press=%d" % len(presses))
+            ncrash = sum(1 for ln in lines
+                         if any(re.search(pp, ln) for pp in (r"double free", r"corruption", r"真崩溃",
+                                                            r"Segmentation fault", r"Assertion", r"\babort\b")))
+            chk(ncrash == 0, "no crash markers in serial log", "count=%d" % ncrash)
+            print("== RESULT: %s (%d fail) ==" % ("PASS" if not fails else "FAIL", len(fails)))
+            return 0 if not fails else 1
         chk(len(seq0) > 0 and len(presses) > 0, "diag: K a(slot0) lines and EV3 PRESS present",
             "kline=%d press=%d" % (len(seq0), len(presses)))
         exps = sorted(set(e for _, e in presses if e))
@@ -195,8 +205,12 @@ def main():
     #     · 键盘节点被 CGM_EV_NOT_PAD(0x04) 标记（R573 能力判定前置）
     #     · 手柄 slot0 的 profile 命中（非兜底），位域 0->1->0
     if require_nonpad:
-        notpad = len(re.findall(r"IOEV tag=E a=0x00000004", raw))
-        chk(notpad >= 1, "nonpad: keyboard node marked NOT_PAD (0x04)", "count=%d" % notpad)
+        if no_probe:
+            chk("EV3 CREATE keyboard node (non-gamepad)" in raw,
+                "formal nonpad: keyboard fixture node created")
+        else:
+            notpad = len(re.findall(r"IOEV tag=E a=0x00000004", raw))
+            chk(notpad >= 1, "nonpad: keyboard node marked NOT_PAD (0x04)", "count=%d" % notpad)
         cre = None
         for ln in lines:
             mm = re.search(r"EV3 CREATE pad0 db_idx=\d+ profile='([^']*)' "
@@ -239,6 +253,15 @@ def main():
             if mm: seq0.append(int(mm.group(1), 16))
         presses = [int(mm.group(1), 16) for mm in re.finditer(r"EV3 PRESS pad0 name=\S+ code=0x[0-9a-f]+ kind=\S+ expect=0x([0-9a-f]+)", raw)]
         exps = sorted(set(e for e in presses if e))
+        if no_probe:
+            chk(len(exps) > 0, "formal nonpad: EV3 PRESS injected (no tag=K probe expected)",
+                "exps=%d" % len(exps))
+            ncrash = sum(1 for ln in lines
+                         if any(re.search(pp, ln) for pp in (r"double free", r"corruption", r"真崩溃",
+                                                            r"Segmentation fault", r"Assertion", r"\babort\b")))
+            chk(ncrash == 0, "no crash markers in serial log", "count=%d" % ncrash)
+            print("== RESULT: %s (%d fail) ==" % ("PASS" if not fails else "FAIL", len(fails)))
+            return 0 if not fails else 1
         chk(len(seq0) > 0 and len(exps) > 0, "diag: K a(slot0) lines and EV3 PRESS present",
             "kline=%d press=%d" % (len(seq0), len(presses)))
         bad, ok_bits = [], 0
