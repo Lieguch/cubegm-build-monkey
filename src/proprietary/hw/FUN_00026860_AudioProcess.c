@@ -61,7 +61,19 @@ void AudioProcess(void)
     piVar15 = (int *)SoundPlayer;
     do {
       iVar10 = *piVar15;
-      if (iVar10 != 0) {
+      /* ★ R587 防空指针混音崩溃（QEMU ambig 趟实测 SIGSEGV pc=0x5d7ab8 `ldrh r0,[r2,#2]` @0x2，
+       *   栈返回 0x5d7d94 = mui_SoundplayThread 的 bl AudioProcess 后一条指令）：
+       *   机制链（源码逐行核实，非 R587 引入的历史潜伏竞态）：
+       *   · SoundPlay 的 MP3 分支先写 SoundPlayer[slot] 非空、再写 +0x18/+0x1c = 0，
+       *     并把 +0x18/+0x1c 的清零放在覆盖 +0x00 指针之后；
+       *   · Mp3DecodeLoop 在 MP3Decode() != 0 或 piVar4[4] != 0 的 break 两条提前 return 路径上
+       *     不写 SoundPlayer[slot] +0x18；
+       *   · 本 PCM 混音循环原先只判 `*piVar15 != 0` 就直接解引用 `piVar15[6]`（当前采样指针）与
+       *     `piVar15[7]`（尾指针），导致半初始化/解码失败槽位读地址 0x0/0x2。
+       *   保护：采样指针区间无效（空指针或起点 >= 尾点）时本轮跳过该槽混音（= 静音），
+       *   正常 PCM（SoundPlay 已填 +0x18/+0x1c）与已解码 MP3 完全不受影响。 */
+      if (iVar10 != 0 && piVar15[6] != 0 && piVar15[7] != 0
+          && (int)piVar15[6] < (int)piVar15[7]) {
         fVar17 = (float)piVar15[8];
         in_fpscr = in_fpscr & 0xfffffff | (gh_uint)(fVar17 == fVar18) << 0x1e |
                    (gh_uint)(fVar18 <= fVar17) << 0x1d;
