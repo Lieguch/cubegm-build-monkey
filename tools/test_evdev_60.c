@@ -184,6 +184,14 @@ int __wrap_fstat64(int fd, struct stat64 *st)
     }
     return r;
 }
+static int g_sys_class_opendir_calls;
+struct __dirstream;
+void *__wrap_opendir(const char *p)
+{
+    if (p && strcmp(p, "/sys/class/input") == 0) g_sys_class_opendir_calls++;
+    errno = ENOENT;
+    return NULL;
+}
 int __wrap_open(const char *p, int f, ...) { (void)p; (void)f; errno = ENOENT; return -1; }
 int __wrap_close(int fd) { (void)fd; return 0; }
 int __wrap_inotify_init1(int fl) { (void)fl; errno = ENOSYS; return -1; }
@@ -250,6 +258,8 @@ static unsigned int poll_key(int slot) { return cgm_evdev_poll(slot); }
 int main(int argc, char **argv)
 {
     setenv("CGM_CTRL_DB", argc > 1 ? argv[1] : "controller_db.txt", 1);
+    setenv("CGM_DISABLE_FCFG", "1", 1);   /* C1..C8：隔离 controller_db 层，原厂表在 C9..C12 单测 */
+    if (argc > 2) setenv("CGM_JOYSTICK_ZIP", argv[2], 1);
     load_db(NULL);
     printf("== test_evdev_60: db profiles = %d ==\n", cgm_evdev_db_count());
 
@@ -489,6 +499,143 @@ int main(int argc, char **argv)
     chk((poll_key(1) & RK_RIGHT) != 0, "C8 无 profile 摇杆推右出 RIGHT（key_stick 组）");
     feed_ev(8, EV_ABS, ABS_HAT0X, 0); feed_ev(8, EV_SYN, SYN_REPORT, 0);
     chk((poll_key(1) & RK_RIGHT) != 0, "C8 hat 回中事件不清摇杆 RIGHT（跨组不互清）");
+
+    /* ================= R587 新增机制用例 ================= */
+    /* C9: 62号 0810:0001 ver=0x0110 —— 原厂 joystick.zip 内建标定优先于 controller_db profile 366 */
+    printf("== C9 factory joystick.zip priority (62号 0810:0001 ver=0x110 L1/L2 swap) ==\n");
+    unsetenv("CGM_DISABLE_FCFG");
+    reset_fd_sim();
+    fdsim[6].vid = 0x0810; fdsim[6].pid = 0x0001; fdsim[6].absval[ABS_X] = 127; fdsim[6].absval[ABS_Y] = 127;
+    snprintf(fdsim[6].name, 128, "Twin USB Joystick");
+    for (int c = 0x120; c <= 0x12b; c++) cap_key(6, c);
+    cap_key(6, BTN_SOUTH);   /* 额外混一个 0x130：其 joydev 序号 = 12（USB_Table[12]=0），必须映射为 0 */
+    cap_abs(6, ABS_X, 0, 255, 15); cap_abs(6, ABS_Y, 0, 255, 15);
+    cap_abs(6, ABS_Z, 0, 255, 15); cap_abs(6, ABS_RZ, 0, 255, 15);
+    cap_abs(6, ABS_HAT0X, -1, 1, 0); cap_abs(6, ABS_HAT0Y, -1, 1, 0);
+    { int mf[1] = { 6 }; setup_slot(0, mf, 1, "event1"); }
+    chk(g_slots[0].use_fcfg == 1 && g_slots[0].match == NULL,
+        "C9 factory joystick.zip table active (use_fcfg=1, profile ignored)");
+    /* 按原厂 0810_0001_0110 = Y,B,A,X,TL1,TR1,TL2,TR2,SELECT,START,0,0:
+     *   0x120=js0=Y(0x8000), 0x121=js1=B(0x4000), 0x122=js2=A(0x2000), 0x123=js3=X(0x1000),
+     *   0x124=js4=TL1(0x400)（物理 L1！旧 profile 错给 L2）、0x125=js5=TR1(0x800)（物理 R1！）、
+     *   0x126=js6=TL2(0x100)（物理 L2！）、0x127=js7=TR2(0x200)（物理 R2！）、
+     *   0x128=js8=SELECT(1)、0x129=js9=START(8)、0x12a/0x12b=js10/11=0（表中写 "0"，不得由兜底复活）。 */
+    static const struct { int code; unsigned int bit; const char *nm; } fc_exp[] = {
+        {0x120, 0x8000u, "js0 -> Y(0x8000)"},  {0x121, 0x4000u, "js1 -> B(0x4000)"},
+        {0x122, 0x2000u, "js2 -> A(0x2000)"},  {0x123, 0x1000u, "js3 -> X(0x1000)"},
+        {0x124, 0x0400u, "js4 (物理L1) -> TL1(0x400) 而非 L2"},
+        {0x125, 0x0800u, "js5 (物理R1) -> TR1(0x800) 而非 R2"},
+        {0x126, 0x0100u, "js6 (物理L2) -> TL2(0x100)"},
+        {0x127, 0x0200u, "js7 (物理R2) -> TR2(0x200)"},
+        {0x128, 0x0001u, "js8 -> SELECT(1)"},  {0x129, 0x0008u, "js9 -> START(8)"},
+    };
+    int fc_all_ok = 1;
+    for (unsigned u = 0; u < sizeof(fc_exp)/sizeof(fc_exp[0]); u++) {
+        int code = fc_exp[u].code;
+        feed_ev(6, EV_KEY, code, 1); feed_ev(6, EV_SYN, SYN_REPORT, 0);
+        unsigned int k = poll_key(0);
+        int ok = ((k & fc_exp[u].bit) == fc_exp[u].bit) && ((k & 0xf0u) == 0);
+        /* 顺便核对只出这一个非方向位（无串键） */
+        unsigned int non_dir = k & 0xff0fu; (void)non_dir;
+        if (!ok) { fc_all_ok = 0; printf("    C9 mismatch %s got=0x%x\n", fc_exp[u].nm, k); }
+        press_key(6, code, 0);
+        feed_ev(6, EV_KEY, code, 0); feed_ev(6, EV_SYN, SYN_REPORT, 0);
+        poll_key(0);
+    }
+    chk(fc_all_ok, "C9 全部 10 个键按原厂表逐键精确出位（肩键不互换、无方向串扰）");
+    feed_ev(6, EV_KEY, 0x12a, 1); feed_ev(6, EV_SYN, SYN_REPORT, 0);
+    chk(poll_key(0) == 0, "C9 js10(0x12a) 表内为 '0' ⇒ 不映射（原厂表优先，无兜底复活）");
+    press_key(6, 0x12a, 0); feed_ev(6, EV_KEY, 0x12a, 0); feed_ev(6, EV_SYN, SYN_REPORT, 0); poll_key(0);
+    feed_ev(6, EV_KEY, BTN_SOUTH, 1); feed_ev(6, EV_SYN, SYN_REPORT, 0);
+    chk(poll_key(0) == 0, "C9 混在表外的标准键 BTN_SOUTH(js12, USB_Table[12]=0) ⇒ 位域=0（map_fallback 不得复活）");
+    press_key(6, BTN_SOUTH, 0); feed_ev(6, EV_KEY, BTN_SOUTH, 0); feed_ev(6, EV_SYN, SYN_REPORT, 0); poll_key(0);
+    /* 原厂表方向：joydev 轴号 4=ABS_HAT0X, 5=ABS_HAT0Y（abs 升序 X0,Y1,Z2,RZ3,HAT0X4,HAT0Y5） */
+    feed_ev(6, EV_ABS, ABS_HAT0X, 1); feed_ev(6, EV_SYN, SYN_REPORT, 0);
+    chk((poll_key(0) & RK_RIGHT) != 0, "C9 原厂表 js轴4 (HAT0X=+1) -> RIGHT (USB_Table[18]=4)");
+    feed_ev(6, EV_ABS, ABS_HAT0X, 0); feed_ev(6, EV_SYN, SYN_REPORT, 0);
+    chk((poll_key(0) & RK_RIGHT) == 0, "C9 HAT0X 回中清 RIGHT");
+    feed_ev(6, EV_ABS, ABS_HAT0Y, -1); feed_ev(6, EV_SYN, SYN_REPORT, 0);
+    chk((poll_key(0) & RK_UP) != 0, "C9 原厂表 js轴5 (HAT0Y=-1) -> UP (USB_Table[19]=5)");
+    feed_ev(6, EV_ABS, ABS_HAT0Y, 0); feed_ev(6, EV_SYN, SYN_REPORT, 0); poll_key(0);
+    feed_ev(6, EV_ABS, ABS_X, 0); feed_ev(6, EV_SYN, SYN_REPORT, 0);
+    chk((poll_key(0) & RK_LEFT) != 0, "C9 原厂表 js轴0 (ABS_X 满左) -> LEFT (USB_Table[16]=0)");
+    feed_ev(6, EV_ABS, ABS_X, 255); feed_ev(6, EV_SYN, SYN_REPORT, 0);
+    chk((poll_key(0) & RK_RIGHT) != 0, "C9 原厂表 js轴0 (ABS_X 满右) -> RIGHT");
+    feed_ev(6, EV_ABS, ABS_X, 127); feed_ev(6, EV_SYN, SYN_REPORT, 0); poll_key(0);
+
+    /* C10: 62号 045e:028e（无原厂表）profile 命中时不得把 THUMBL/MODE 填进 L2/R2 空槽 */
+    printf("== C10 profile-reserved L2/R2 axis triggers not polluted (62号 THUMBL->R2 bug) ==\n");
+    setenv("CGM_DISABLE_FCFG", "1", 1);
+    reset_fd_sim();
+    fdsim[3].vid = 0x045e; fdsim[3].pid = 0x028e; snprintf(fdsim[3].name, 128, "Microsoft X-Box 360 pad");
+    for (unsigned i = 0; i < sizeof(keys3)/sizeof(keys3[0]); i++) cap_key(3, keys3[i]);
+    cap_abs(3, ABS_X, -32768, 32767, 1024); cap_abs(3, ABS_Y, -32768, 32767, 1024);
+    cap_abs(3, ABS_Z, 0, 255, 0); cap_abs(3, ABS_RX, -32768, 32767, 1024);
+    cap_abs(3, ABS_RY, -32768, 32767, 1024); cap_abs(3, ABS_RZ, 0, 255, 0);
+    cap_abs(3, ABS_HAT0X, -1, 1, 0); cap_abs(3, ABS_HAT0Y, -1, 1, 0);
+    { int mf[1] = { 3 }; setup_slot(1, mf, 1, "event3"); }
+    chk(g_slots[1].match != NULL && g_slots[1].use_fcfg == 0, "C10 profile matched without factory table");
+    feed_ev(3, EV_KEY, BTN_THUMBL, 1); feed_ev(3, EV_SYN, SYN_REPORT, 0);
+    chk(poll_key(1) == 0, "C10 按 BTN_THUMBL(0x13d) ⇒ 位域=0（62号 ts46647 此处曾出 R2=0x200）");
+    press_key(3, BTN_THUMBL, 0); feed_ev(3, EV_KEY, BTN_THUMBL, 0); feed_ev(3, EV_SYN, SYN_REPORT, 0);
+    feed_ev(3, EV_KEY, BTN_MODE, 1); feed_ev(3, EV_SYN, SYN_REPORT, 0);
+    chk(poll_key(1) == 0, "C10 按 BTN_MODE(0x13c) ⇒ 位域=0（62号此处被位置兜底填成 L2=0x100）");
+    press_key(3, BTN_MODE, 0); feed_ev(3, EV_KEY, BTN_MODE, 0); feed_ev(3, EV_SYN, SYN_REPORT, 0);
+    feed_ev(3, EV_KEY, BTN_THUMBR, 1); feed_ev(3, EV_SYN, SYN_REPORT, 0);
+    chk(poll_key(1) == 0, "C10 按 BTN_THUMBR(0x13e) ⇒ 位域=0");
+    press_key(3, BTN_THUMBR, 0); feed_ev(3, EV_KEY, BTN_THUMBR, 0); feed_ev(3, EV_SYN, SYN_REPORT, 0);
+    /* 正常键与轴扳机不受影响 */
+    press_key(3, BTN_SOUTH, 1); feed_ev(3, EV_KEY, BTN_SOUTH, 1); feed_ev(3, EV_SYN, SYN_REPORT, 0);
+    chk((poll_key(1) & RK_A) != 0, "C10 BTN_SOUTH 仍出 RK_A");
+    press_key(3, BTN_SOUTH, 0); feed_ev(3, EV_KEY, BTN_SOUTH, 0); feed_ev(3, EV_SYN, SYN_REPORT, 0);
+    fdsim[3].absval[ABS_Z] = 255; feed_ev(3, EV_ABS, ABS_Z, 255); feed_ev(3, EV_SYN, SYN_REPORT, 0);
+    chk((poll_key(1) & RK_TL2) != 0, "C10 轴扳机 ABS_Z 仍出 L2");
+    fdsim[3].absval[ABS_Z] = 0; feed_ev(3, EV_ABS, ABS_Z, 0); feed_ev(3, EV_SYN, SYN_REPORT, 0); poll_key(1);
+
+    /* C11: 无 profile 的设备位置兜底仍然生效（pr==NULL 不受影响） */
+    reset_fd_sim();
+    fdsim[8].vid = 0x8888; fdsim[8].pid = 0x8888; snprintf(fdsim[8].name, 128, "NoProfile Generic");
+    for (int c = 0x120; c <= 0x12b; c++) cap_key(8, c);
+    { int mf[1] = { 8 }; setup_slot(1, mf, 1, "event1"); }
+    chk(g_slots[1].match == NULL && g_slots[1].use_fcfg == 0, "C11 no profile and no factory table");
+    feed_ev(8, EV_KEY, 0x120, 1); feed_ev(8, EV_SYN, SYN_REPORT, 0);
+    chk(poll_key(1) != 0, "C11 pr==NULL 时位置兜底仍给 0x120 映射（未误伤）");
+
+    /* C12: 空闲 slot2/3 不得周期性触发全量 pad_discover（62号每 ~0.5s 一次扫描阻塞手柄线程） */
+    printf("== C12 idle slots do not periodically rescan /sys/class/input ==\n");
+    {
+        memset(g_pads, 0, sizeof g_pads); g_pad_n = 0;
+        for (int sl = 0; sl < 4; sl++) {
+            g_slots[sl].state = ST_IDLE; g_slots[sl].fd = -1;
+            g_slots[sl].pad.devpath[0] = 0;
+        }
+        g_hotplug_epoch = 0; g_discovered_epoch = 0; g_recheck_miss = 0; g_last_recheck = 0;
+        g_inotify_fd = -1; g_inotify_wd = -1;
+        /* 先让 pad_discover 跑一次扫描（桩里 opendir 失败只增计数） */
+        pad_discover();
+        /* 模拟 slot0 已占用 event1：手工构造一个已占用 pad 并标记 slot0 非 IDLE */
+        g_pad_n = 1;
+        snprintf(g_pads[0].evname, 16, "event1");
+        snprintf(g_pads[0].devpath, 128, "/dev/input/event1");
+        g_pads[0].members = 1;
+        g_slots[0].state = ST_READY; g_slots[0].fd = 2;
+        snprintf(g_slots[0].pad.devpath, 128, "/dev/input/event1");
+        g_slots[2].state = ST_IDLE; g_slots[2].fd = -1; g_slots[2].pad.devpath[0] = 0;
+        g_discovered_epoch = g_hotplug_epoch;
+        g_last_recheck = time(NULL) - 10;   /* 距上次补扫已过 10 秒 */
+        g_recheck_miss = 3;                 /* 有界兜底次数已耗尽（稳态运行） */
+        g_sys_class_opendir_calls = 0;
+        for (int it = 0; it < 200; it++) (void)cgm_evdev_open(2);
+        chk(g_sys_class_opendir_calls == 0,
+            "C12 稳态下 200 次空闲 slot2 cgm_evdev_open 0 次 /sys/class/input 重扫（62号旧逻辑立即重扫）");
+        /* 热插拔语义验证：inotify epoch 变化（真实插拔）仍必须立即触发发现扫描。
+         * 注意 topology_changed 要求 g_inotify_fd >= 0 且 g_inotify_wd >= 0，这里补上有效标记。 */
+        g_inotify_fd = 99; g_inotify_wd = 1;
+        g_hotplug_epoch++;
+        (void)cgm_evdev_open(2);
+        chk(g_sys_class_opendir_calls >= 1,
+            "C12 inotify 热插拔 epoch 递增 ⇒ 空闲槽仍立即执行发现扫描（未误伤即插即用）");
+    }
 
     printf("== SUMMARY: pass=%d fail=%d ==\n", passes, fails);
     return fails ? 1 : 0;

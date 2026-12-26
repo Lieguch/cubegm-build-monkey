@@ -40,6 +40,8 @@ typedef struct {
      *   的**按键序号语义**注册，使 profile 索引与产品四段枚举一一对应。 */
     int btn_up, btn_dn, btn_lf, btn_rt;   /* dpad 按键序号（-1=无） */
     int ax_l2, ax_r2;                     /* 模拟扳机轴（dense，带极性；0=无） */
+    unsigned short uver;                  /* R587：joyzip 模式指定 id.version（0=默认 0x0111） */
+    int joyzip_btn;                       /* 1 = 按键注册 0x120+pos（BTN_JOYSTICK 命名空间） */
 } db_row_t;
 
 static int hex4v(const char *s)
@@ -73,6 +75,37 @@ static int key_slot_t(const char *k)
     int i;
     for (i = 0; i < 12; i++) if (!strcmp(k, names[i])) return i;
     return -1;
+}
+
+/* R587：判断某 vid:pid 是否已被原厂内建标定表 joystick.zip 收录（有 `<vid>_<pid>[_ver]` 条目）。
+ * joystick.zip 中央目录文件名为明文 ASCII，直接在 zip 文件字节里精确匹配 9 字符 `<vid>_<pid>`（后接 '\0' 或 '_'）。 */
+static int vidpid_in_joyzip(const char *vid, const char *pid)
+{
+    static unsigned char *buf = NULL;
+    static long sz = 0;
+    char key[16];
+    int kl;
+    if (!buf) {
+        FILE *f = fopen("/sdcard/cubegm/joystick.zip", "rb");
+        if (!f) return 0;
+        fseek(f, 0, SEEK_END); sz = ftell(f); fseek(f, 0, SEEK_SET);
+        if (sz <= 0 || sz > 64 * 1024 * 1024) { fclose(f); return 0; }
+        buf = (unsigned char *)malloc((size_t)sz + 16);
+        if (!buf) { fclose(f); return 0; }
+        if (fread(buf, 1, (size_t)sz, f) != (size_t)sz) { fclose(f); return 0; }
+        memset(buf + sz, 0, 16);
+        fclose(f);
+    }
+    snprintf(key, sizeof key, "%s_%s", vid, pid);
+    kl = (int)strlen(key);   /* 9 */
+    for (long i = 0; i + kl < sz; i++) {
+        if (memcmp(buf + i, key, (size_t)kl) == 0) {
+            unsigned char nx = buf[i + kl];
+            /* 精确条目结尾为 0，或继续 `_<ver>`；避免 20bc_550 撞上 20bc_5500 */
+            if (nx == 0 || nx == '_' || nx == '\n') return 1;
+        }
+    }
+    return 0;
 }
 
 /* R557：btn 索引 → EV3 PRESS 日志用的标签 */
@@ -230,10 +263,16 @@ static int make_pad(pad_t *p, const db_row_t *r, int idx, int db_idx)
             BTN_TL, BTN_TR, BTN_TL2, BTN_TR2,
             0, 0, BTN_SELECT, BTN_START
         };
-        for (int bi = 0; bi < 12; bi++) {
-            int pos = r->btn[bi];
-            if (pos < 0 || exp_key[bi] == 0) continue;
-            ioctl(fd, UI_SET_KEYBIT, exp_key[bi]); CAP_REC_KEY(exp_key[bi]);
+        if (r->joyzip_btn) {
+            int mx = -1;
+            for (int bi = 0; bi < 12; bi++) if (r->btn[bi] > mx) mx = r->btn[bi];
+            for (int k = 0; k <= mx; k++) { ioctl(fd, UI_SET_KEYBIT, 0x120 + k); CAP_REC_KEY(0x120 + k); }
+        } else {
+            for (int bi = 0; bi < 12; bi++) {
+                int pos = r->btn[bi];
+                if (pos < 0 || exp_key[bi] == 0) continue;
+                ioctl(fd, UI_SET_KEYBIT, exp_key[bi]); CAP_REC_KEY(exp_key[bi]);
+            }
         }
         /* dpad 按键序号位置注册标准 dpad keycode */
         {
@@ -259,11 +298,25 @@ static int make_pad(pad_t *p, const db_row_t *r, int idx, int db_idx)
         as.code = ABS_HAT0Y; ioctl(fd, UI_ABS_SETUP, &as);
         p->has_hat = 1;
     }
+    /* R587 joyzip 装置：与 62号 slot0 实测 absb=0x30027（ABS_X,Y,Z,RZ + HAT0X,Y）一致注册 6 轴，
+     * 使 joydev 轴号恰为 X=0,Y=1,Z=2,RZ=3,HAT0X=4,HAT0Y=5，精确对上原厂表 [16..19]=0,1,4,5。 */
+    if (r->joyzip_btn) {
+        static const int jz_ax[4] = { ABS_X, ABS_Y, ABS_Z, ABS_RZ };
+        struct uinput_abs_setup as;
+        for (int k = 0; k < 4; k++) {
+            ioctl(fd, UI_SET_ABSBIT, jz_ax[k]); CAP_REC_ABS(jz_ax[k]);
+            memset(&as, 0, sizeof as);
+            as.absinfo.minimum = 0; as.absinfo.maximum = 255; as.absinfo.flat = 15;
+            as.code = jz_ax[k]; ioctl(fd, UI_ABS_SETUP, &as);
+        }
+        /* 上面 HAT 先注册、后注册轴不影响内核 absbit 集合（按 code 位图升序编号） */
+        p->has_axis = 1;
+    }
     /* ★ R557（审计 E3）：dense 轴注册——产品 build_axis_order 与 RetroArch udev
      *   一致：dense 序号 = 报出的（非 hat）绝对轴按 ABS code 升序的位次。
      *   因此注册 ABS_0..ABS_maxd 连续轴，使 profile 的 up_ax/l2_ax 的 dense N
      *   与 raw ABS code 恰好相等（与真实手柄报满低号轴的情形同构）。 */
-    {
+    if (!r->joyzip_btn) {
         int maxd = 0, ai;
         int axv[6] = { r->ax_up, r->ax_dn, r->ax_lf, r->ax_rt, r->ax_l2, r->ax_r2 };
         for (i = 0; i < 6; i++) {
@@ -285,7 +338,7 @@ static int make_pad(pad_t *p, const db_row_t *r, int idx, int db_idx)
     usetup.id.bustype = BUS_USB;
     usetup.id.vendor = p->vid;
     usetup.id.product = p->pid;
-    usetup.id.version = 0x0111;
+    usetup.id.version = r->uver ? r->uver : 0x0111;
     strncpy(usetup.name, p->name, sizeof(usetup.name) - 1);
     if (ioctl(fd, UI_DEV_SETUP, &usetup) < 0) {
         printf("EV3 FAIL pad%d UI_DEV_SETUP: %s\n", idx, strerror(errno));
@@ -465,9 +518,13 @@ int main(int argc, char **argv)
 
     fp = fopen(dbp, "r");
     if (!fp) { printf("EV3 FATAL open db %s: %s\n", dbp, strerror(errno)); return 2; }
-    while (fgets(line, sizeof line, fp) && ncand < 600) {
+        while (fgets(line, sizeof line, fp) && ncand < 600) {
         db_row_t r;
         if (db_parse(line, &r) != 0) continue;
+        /* R587：排除已被原厂 joystick.zip 收录的 VID:PID —— 本产品机制规定原厂表优先于
+         * controller_db，而本装置的随机 profile 断言口径是 controller_db 的序号表。
+         * 二者重叠的 VID:PID 留给专门的 EV3_MODE=joyzip 用例检验。 */
+        if (vidpid_in_joyzip(r.vid, r.pid)) continue;
         if (strcmp(r.vid, "----") == 0 || strcmp(r.pid, "----") == 0) continue;
         if (strlen(r.name) == 0 || strlen(r.name) > 79) continue;   /* uinput name 上限 80 */
         if (r.btn[0] < 0 && r.btn[1] < 0 && r.btn[2] < 0 && r.btn[3] < 0) continue;
@@ -537,6 +594,37 @@ int main(int argc, char **argv)
         printf("EV3 NONPAD: creating keyboard node first, then 1 pad\n");
         fflush(stdout);
         gaps_s[0] = 0;
+    } else if (mode && !strcmp(mode, "joyzip")) {
+        /* ★ R587：62号真机 `0810:0001` Twin USB Joystick（ver=0x0110，12 键 0x120..0x12b）
+         * 复现。官方 controller_db profile 366 把肩键写为 l=6 r=7 l2=4 r2=5（与 62 号实测
+         * 对调一致），原厂 joystick.zip `0810_0001_0110` 则为
+         *   序号0..9 = Y,B,A,X,TL1,TR1,TL2,TR2,SELECT,START，轴 18..19 = 4,5（HAT0X/HAT0Y）。
+         * 注入与期望值**严格按原厂表**：pos4(0x124)=TL1(0x400)、pos5(0x125)=TR1(0x800)、
+         * pos6(0x126)=TL2(0x100)、pos7(0x127)=TR2(0x200)、pos2(0x122)=A(0x2000)、
+         * pos0(0x120)=Y(0x8000)、pos1(0x121)=B(0x4000)、pos3(0x123)=X(0x1000)、
+         * HAT0X/HAT0Y 方向位。若产品误用 controller_db profile 366，则 0x124 出 TL2、
+         * 0x126 出 TL1，期望位 0x400/0x100 与实测位不符 ⇒ 本门禁直接转红。 */
+        memset(&rows[0], 0, sizeof(rows[0]));
+        snprintf(rows[0].vid, 8, "0810"); snprintf(rows[0].pid, 8, "0001");
+        snprintf(rows[0].name, 160, "Twin USB Joystick");
+        for (int k = 0; k < 12; k++) rows[0].btn[k] = -1;
+        rows[0].btn_up = rows[0].btn_dn = rows[0].btn_lf = rows[0].btn_rt = -1;
+        rows[0].btn[2] = 0;   /* Y -> pos0 (0x120) */
+        rows[0].btn[1] = 1;   /* B -> pos1 (0x121) */
+        rows[0].btn[0] = 2;   /* A -> pos2 (0x122) */
+        rows[0].btn[3] = 3;   /* X -> pos3 (0x123) */
+        rows[0].btn[4] = 4;   /* L1 -> pos4 (0x124) */
+        rows[0].btn[5] = 5;   /* R1 -> pos5 (0x125) */
+        rows[0].btn[6] = 6;   /* L2 -> pos6 (0x126) */
+        rows[0].btn[7] = 7;   /* R2 -> pos7 (0x127) */
+        rows[0].btn[10] = 8;  /* sel -> pos8 (0x128) */
+        rows[0].btn[11] = 9;  /* st -> pos9 (0x129) */
+        rows[0].hat_up = rows[0].hat_dn = rows[0].hat_lf = rows[0].hat_rt = 1;
+        rows[0].uver = 0x0110;
+        rows[0].joyzip_btn = 1;
+        npads = 1; pick[0] = 0;
+        printf("EV3 JOYZIP fixture 0810:0001 ver=0x0110 expect=factory joystick.zip (TL1=idx4,TL2=idx6)\n");
+        fflush(stdout);
     } else if (mode && !strcmp(mode, "one")) {
         /* R571: 1拖1 正常情形 —— 只建 1 台、名字精确命中 */
         pick[0] = (int)(xr() % (unsigned)ncand);
@@ -648,7 +736,8 @@ int main(int argc, char **argv)
                 for (pi = 0; pi < 12; pi++) {
                     int ki = keymap[pi][0];
                     if (ki < 0 || r->btn[ki] < 0 || np >= 16) continue;
-                    pb[np].kind = 0; pb[np].code = btn_keycode[ki];
+                    pb[np].kind = 0;
+                    pb[np].code = (unsigned short)(r->joyzip_btn ? (0x120 + r->btn[ki]) : btn_keycode[ki]);
                     pb[np].val = 1; pb[np].expect = (unsigned)keymap[pi][1];
                     pb[np].name = keyname(ki);
                     np++;
@@ -665,7 +754,16 @@ int main(int argc, char **argv)
                 if (r->ax_rt) { pb[np].kind = 1; pb[np].code = (unsigned short)(r->ax_rt < 0 ? -r->ax_rt - 1 : r->ax_rt - 1); pb[np].val = r->ax_rt < 0 ? -20000 : 20000; pb[np].expect = 0x20; pb[np].name = "ax-rt"; np++; }
                 if (r->ax_l2) { pb[np].kind = 1; pb[np].code = (unsigned short)(r->ax_l2 < 0 ? -r->ax_l2 - 1 : r->ax_l2 - 1); pb[np].val = r->ax_l2 < 0 ? -20000 : 20000; pb[np].expect = 0x100; pb[np].name = "ax-l2"; np++; }
                 if (r->ax_r2) { pb[np].kind = 1; pb[np].code = (unsigned short)(r->ax_r2 < 0 ? -r->ax_r2 - 1 : r->ax_r2 - 1); pb[np].val = r->ax_r2 < 0 ? -20000 : 20000; pb[np].expect = 0x200; pb[np].name = "ax-r2"; np++; }
-                if (np > 6) np = 6;   /* 每轮每台最多 6 个探针，控制日志与时间 */
+                /* R587 joyzip：按 round 轮转注入全部探针（每轮 2 个），保证 L2/R2 等后位槽
+                 * 也获得完整的 0->1->0 验证窗口（默认模式仍保持 np<=6 不改既有门禁口径）。 */
+                if (r->joyzip_btn && np > 2) {
+                    struct probe orig[16], sel[16];
+                    memcpy(orig, pb, sizeof orig);
+                    sel[0] = orig[(round * 2) % np];
+                    sel[1] = orig[(round * 2 + 1) % np];
+                    memcpy(pb, sel, sizeof sel);
+                    np = 2;
+                } else if (np > 6) np = 6;   /* 每轮每台最多 6 个探针，控制日志与时间 */
                 for (pi = 0; pi < np; pi++) {
                     if (p->fd < 0) break;
                     if (pb[pi].kind == 0) emit_key(p, pb[pi].code, pb[pi].val);

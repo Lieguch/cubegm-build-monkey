@@ -38,6 +38,7 @@ def main():
     require_drop = "--require-drop" in sys.argv[2:]
     require_ambig = "--ambig" in sys.argv[2:]
     require_nonpad = "--nonpad" in sys.argv[2:]
+    require_joyzip = "--joyzip" in sys.argv[2:]
     raw = open(path, "rb").read().decode("utf-8", "replace")
     lines = [ln.rstrip("\r") for ln in raw.split("\n")]
 
@@ -148,6 +149,43 @@ def main():
                      if any(re.search(pp, ln) for pp in (r"double free", r"corruption", r"真崩溃",
                                                           r"Segmentation fault", r"Assertion", r"\babort\b")))
         chk(ncrash == 0, "no crash markers in serial log", "count=%d" % ncrash)
+        print("== RESULT: %s (%d fail) ==" % ("PASS" if not fails else "FAIL", len(fails)))
+        return 0 if not fails else 1
+
+    # ---- 0a0. (--joyzip, R587) 62号 0810:0001 ver=0x0110 原厂 joystick.zip 标定优先级 ----
+    #   装置注册 0x120..0x12b + X/Y/Z/RZ/HAT0X/HAT0Y，若产品误用 controller_db profile 366
+    #   （l=6 r=7 l2=4 r2=5）则 0x124 出 TL2(0x100)、0x126 出 TL1(0x400) ⇒ 期望位不匹配转红。
+    if require_joyzip:
+        chk("EV3 JOYZIP fixture 0810:0001" in raw, "joyzip: fixture line present")
+        seq0 = []
+        for ln in lines:
+            mm = re.search(r"IOEV tag=K a=0x([0-9a-fA-F]+) b=0x[0-9a-fA-F]+", ln)
+            if mm:
+                seq0.append(int(mm.group(1), 16))
+        presses = []
+        for ln in lines:
+            mm = re.search(r"EV3 PRESS pad0 name=(\S+) code=0x[0-9a-f]+ kind=\S+ expect=0x([0-9a-f]+)", ln)
+            if mm:
+                presses.append((mm.group(1), int(mm.group(2), 16)))
+        exps = sorted(set(e for _, e in presses))
+        for want in (0x2000, 0x4000, 0x1000, 0x8000, 0x0400, 0x0800, 0x0100, 0x0200):
+            chk(want in exps, "joyzip: probe set covers expect=0x%04x" % want)
+        bad, ok_bits = [], 0
+        for e in exps:
+            risen = any((seq0[i] & e) == 0 and (seq0[i + 1] & e) == e for i in range(len(seq0) - 1))
+            fallen = any((seq0[i] & e) == e and (seq0[i + 1] & e) == 0 for i in range(len(seq0) - 1))
+            if risen and fallen:
+                ok_bits += 1
+            else:
+                bad.append("expect=0x%04x rise=%s fall=%s" % (e, risen, fallen))
+        chk(not bad and len(exps) >= 8,
+            "joyzip bit-field: factory USB_Table shoulder/face/dpad mapping all 0->1->0 in P1 (K a)",
+            "ok=%d/%d kline=%d" % (ok_bits, len(exps), len(seq0)))
+        for b in bad[:8]:
+            print("        MISS " + b)
+        ncrash = sum(1 for ln in lines
+                     if any(re.search(pp, ln) for pp in (r"double free", r"corruption", r"Segmentation fault", r"Assertion", r"\babort\b")))
+        chk(ncrash == 0, "joyzip: no crash markers", "count=%d" % ncrash)
         print("== RESULT: %s (%d fail) ==" % ("PASS" if not fails else "FAIL", len(fails)))
         return 0 if not fails else 1
 

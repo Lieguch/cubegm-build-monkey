@@ -282,6 +282,18 @@ if [ "$MODE" = "evdev" ] || [ "$MODE" = "all" ]; then
         echo "  evdev nonpad gate rc=$NPCRC"
         if [ "$EVRC" -eq 0 ] && [ "$NPCRC" -ne 0 ]; then EVRC=$NPCRC; fi
     fi
+    # ★ R587（62号 1拖2 L1/L2、R1/R2 对调）：0810:0001 ver=0x0110 必须命中原厂 joystick.zip
+    # 内建标定表（TL1=序号4/0x124、TL2=序号6/0x126），而非官方 profile 366 的对调肩键序号。
+    if [ "${CGM_GATE_JOYZIP:-1}" = "1" ]; then
+        say "5d) evdev gate joyzip (62号: 0810:0001 原厂标定表优先 + 肩键不互换)"
+        rm -rf "$V/share"; mkdir -p "$V/share"
+        write_init "" "" 999 "joyzip"
+        run_qemu "${CGM_GATE_JOYZIP_SECS:-45}" "$V/boot_evdev_joyzip.log"
+        python3 "$ROOT/tools/evdev3_assert.py" "$V/boot_evdev_joyzip.log" --joyzip
+        JZRC=$?
+        echo "  evdev joyzip gate rc=$JZRC"
+        if [ "$EVRC" -eq 0 ] && [ "$JZRC" -ne 0 ]; then EVRC=$JZRC; fi
+    fi
     echo "  evdev gate rc=$EVRC"
     [ "$MODE" = "evdev" ] && exit $EVRC
     # ★ R561e：all 模式必须把 evdev 的失败带进最终退出码。

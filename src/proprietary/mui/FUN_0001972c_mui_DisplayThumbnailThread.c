@@ -44,7 +44,13 @@ void mui_DisplayThumbnailThread(void)
           __atomic_fetch_or(&DisplayThumbnailflag, 8u, __ATOMIC_SEQ_CST);
           if (uVar1 != 0) goto LAB_0001977c;
         }
+#ifdef CGM_DIAG_TRACE_INPUT
+        extern void cgm_probe_io(int tag, unsigned a, unsigned b);
+        { int t0 = GetTicks(); mui_DisplayThumbnail(); int dt = GetTicks() - t0;
+          if (dt > 50) cgm_probe_io('T', 0x0ff0u, (unsigned)dt); }
+#else
         mui_DisplayThumbnail();
+#endif
         DAT_003af274 = DAT_003af274 | 1;
       }
 LAB_0001977c:

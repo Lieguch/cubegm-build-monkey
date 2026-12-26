@@ -206,6 +206,15 @@ typedef struct {
      *   key_ax    = profile 轴映射（ax_up/dn/lf/rt 或 hat 分支、l2_ax/r2_ax 轴扳机）
      *   key_stick = 兜底左摇杆方向（profile 未声明方向来源时的 ABS_X/ABS_Y） */
     unsigned int key_key, key_hat, key_ax, key_stick;
+    /* ★ R587：原厂 joystick.zip 标定表模式（USB_Table[24] 口径，1:1 复刻 joydev + 0xc150） */
+    int          use_fcfg;
+    long         fcfg_tab[24];            /* USB_Table[0..23]（12..23 补齐 0） */
+    short        jsnum_of_keycode[1024];  /* keycode → joydev keymap 序号（-1 = 非 joydev 键） */
+    unsigned char fcfg_abs_of_js[64];     /* joydev 轴号 j → ABS code（255=无） */
+    unsigned int  fcfg_ax_bits[64];       /* 每个 joydev 轴号当前贡献的方向位（组内按位或合并） */
+    int          fcfg_nabs;               /* joydev nabs */
+    int          fcfg_corr_en[64];        /* JS_CORR_BROKEN 启用条件（max != min） */
+    int          fcfg_corr_c0[64], fcfg_corr_c1[64], fcfg_corr_c2[64], fcfg_corr_c3[64];
     /* 仅 diag 探针的边沿状态（不参与逻辑） */
     unsigned int last_kb[16];
     int      last_axv[64];
@@ -227,7 +236,199 @@ static int     g_inotify_wd = -1;
 static unsigned g_hotplug_epoch = 0;
 static unsigned g_discovered_epoch = 0;
 static int     g_skip_logged[4];
-static time_t  g_last_recheck = 0;   /* 无可用 pad 时的有界兜底重发现（<=1 次/秒，非每帧） */
+static time_t  g_last_recheck = 0;   /* 空闲槽仅在有未占用手柄时的有界兜底重发现 */
+static int     g_recheck_miss = 0;   /* R587：连续无热插拔事件的空补扫次数（上限 3） */
+
+/* ---------------- 原厂内建标定表 joystick.zip（R587） ----------------
+ * 机制依据（机器码 + 内核官方源码双证，非型号补丁）：
+ *   · 原厂 GetJoystickConfig @0x29d48：查 `<work>/joystick.zip` 中
+ *     `<vid>_<pid>_<ver>`（ic=1 不区分大小写），找不到再查 `<vid>_<pid>`；
+ *     逗号/空格/分号/换行分隔，逐 token 调 buttontoi @0x151e4 写入 USB_Table[i]。
+ *   · buttontoi 返回值就是 RK 位域本身（A=0x2000、B=0x4000、X=0x1000、Y=0x8000、
+ *     TL1/TL3=0x400、TR1/TR3=0x800、TL2=0x100、TR2=0x200、SELECT=1、START=8、
+ *     UP/DOWN/LEFT/RIGHT=0x10/0x40/0x80/0x20、数字/"0"=strtol 十进制）。
+ *   · USB_Table[0..11] 对应 js_event.number = 0..11；USB_Table[16..23]（字节偏移
+ *     0x40..0x5c）对应 js 轴号（方向组按 0xc400..0xc594 机器码：
+ *       0x44/0x4c → UP(0x10)/DOWN(0x40)，清 ~0x50
+ *       0x40/0x48 → LEFT(0x80)/RIGHT(0x20)，清 ~0xa0
+ *       0x50/0x58 → 0x1000/0x4000，0x54/0x5c → 0x8000/0x2000）。
+ *   · js_event.number 与 js 轴号的权威编号来自 kernel v4.4 drivers/input/joydev.c
+ *     joydev_connect（当轮联网核实原文）：
+ *       keymap：先扫 [BTN_JOYSTICK(0x120)..KEY_MAX] 升序，再扫 [BTN_MISC(0x100)..BTN_JOYSTICK) 升序；
+ *               只收 code >= BTN_MISC（joydev_event 对 code<BTN_MISC 直接 return）；
+ *       absmap：对所有 absbit（含 ABS_HAT0X/HAT0Y，不设 ABS_MISC 上限）升序编号。
+ *   · 62号实测根因：0810:0001 在官方 controller_db 命中的通用 Twin USB Joystick
+ *     profile 把肩键写为 l=6 r=7 l2=4 r2=5，而本机物理 L1/L2、R1/R2 与原厂内建标定
+ *     `0810_0001_0110`（`Y,B,A,X,TL1,TR1,TL2,TR2,SELECT,START,...`）一致。
+ *     因此：凡设备命中**原厂出厂内建标定表**，以原厂表为权威映射；
+ *     未命中原厂表的设备仍走 controller_db + 修正后的兜底。通用机制，无型号写死。 */
+#define CGM_FCFG_MAX 32
+typedef struct {
+    unsigned short vid, pid, ver;
+    int have_ver;              /* 1 = VID_PID_VER 精确表，0 = VID_PID 通用表 */
+    long btn[24];              /* USB_Table[0..23]（0..11=按键 token，16..23=轴号） */
+    int  valid;                /* 读到非空表且至少含一个非零按键/方向 token */
+} cgm_fcfg_t;
+static cgm_fcfg_t g_fcfg[CGM_FCFG_MAX];
+static int        g_fcfg_n;
+static int        g_fcfg_loaded;
+
+/* 弱符号声明：与产品同名全局/函数链接到 factory_image.S 与专有函数 TU；
+ * 单测未链接 factory_image.S 时弱符号为 NULL（function）或 0（object），自动回退
+ * 到 env CGM_JOYSTICK_ZIP / 工作目录 joystick.zip，保证 host 单测无需 factory_image。 */
+extern unsigned char work_path[256] __attribute__((weak));
+typedef unsigned int cgm_gh_u4;
+extern cgm_gh_u4 *OpenZipU(void *, unsigned int, unsigned int) __attribute__((weak));
+extern cgm_gh_u4 FindZipItemA(cgm_gh_u4 *, char *, unsigned char, int *, void *) __attribute__((weak));
+extern cgm_gh_u4 UnzipItem(cgm_gh_u4 *, int, void *, unsigned int, unsigned int) __attribute__((weak));
+extern cgm_gh_u4 CloseZipU(cgm_gh_u4 *) __attribute__((weak));
+extern long buttontoi(char *) __attribute__((weak));
+
+static long fcfg_token_val(char *tok)
+{
+    if (buttontoi) return buttontoi(tok);   /* 产品环境：复用原厂 buttontoi 1:1 */
+    /* 离线测试兜底：与 buttontoi.c 逐分支同值（仅当 buttontoi 未链接时到达） */
+    if (!strcmp(tok, "A")) return 0x2000;
+    if (!strcmp(tok, "B")) return 0x4000;
+    if (!strcmp(tok, "X")) return 0x1000;
+    if (!strcmp(tok, "Y")) return 0x8000;
+    if (!strcmp(tok, "SELECT")) return 1;
+    if (!strcmp(tok, "START")) return 8;
+    if (!strcmp(tok, "UP")) return 0x10;
+    if (!strcmp(tok, "DOWN")) return 0x40;
+    if (!strcmp(tok, "LEFT")) return 0x80;
+    if (!strcmp(tok, "RIGHT")) return 0x20;
+    if (!strcmp(tok, "TL1") || !strcmp(tok, "TL3")) return 0x400;
+    if (!strcmp(tok, "TR1") || !strcmp(tok, "TR3")) return 0x800;
+    if (!strcmp(tok, "TL2")) return 0x100;
+    if (!strcmp(tok, "TR2")) return 0x200;
+    if (!strcmp(tok, "RESET")) return -2147483648L;
+    return strtol(tok, (char **)0, 10);
+}
+
+static int fcfg_parse_buf(cgm_fcfg_t *out, const char *buf)
+{
+    int ntok = 0, nonz = 0;
+    const char *p = buf;
+    while (*p && ntok < 24) {
+        char tok[64];
+        int tl = 0;
+        while (*p == ',' || *p == ' ' || *p == ';' || *p == '\r' || *p == '\n' || *p == '\t' || *p == 10) p++;
+        if (!*p) break;
+        while (*p && !(*p == ',' || *p == ' ' || *p == ';' || *p == '\r' || *p == '\n' || *p == '\t')) {
+            if (tl < (int)sizeof(tok) - 1) tok[tl++] = *p;
+            p++;
+        }
+        tok[tl] = 0;
+        if (tl == 0) continue;
+        /* 原厂 GetJoystickConfig 遇空 token 不递增 i（0x29f40 cmp r2,r5 bhi 才写） */
+        out->btn[ntok++] = fcfg_token_val(tok);
+    }
+    for (int i = 0; i < ntok; i++) if (out->btn[i] != 0) nonz = 1;
+    out->valid = (ntok > 0 && nonz) ? 1 : 0;
+    return out->valid;
+}
+
+static void fcfg_add_from_buf(const char *buf, unsigned short vid, unsigned short pid,
+                              unsigned short ver, int have_ver)
+{
+    cgm_fcfg_t tmp;
+    memset(&tmp, 0, sizeof tmp);
+    tmp.vid = vid; tmp.pid = pid; tmp.ver = ver; tmp.have_ver = have_ver;
+    if (!fcfg_parse_buf(&tmp, buf)) return;
+    /* 同键只保留第一份（versioned 与 generic 分开存，查找时 versioned 优先） */
+    for (int i = 0; i < g_fcfg_n; i++) {
+        if (g_fcfg[i].vid == vid && g_fcfg[i].pid == pid &&
+            g_fcfg[i].ver == ver && g_fcfg[i].have_ver == have_ver) return;
+    }
+    if (g_fcfg_n < CGM_FCFG_MAX) g_fcfg[g_fcfg_n++] = tmp;
+}
+
+static cgm_gh_u4 *s_fcfg_hz;
+static int        s_fcfg_hz_tried;
+
+static cgm_gh_u4 *fcfg_hz(void)
+{
+    if (getenv("CGM_DISABLE_FCFG")) return NULL;   /* 显式关闭原厂表（单测隔离 / 现场 A/B 对照） */
+    if (s_fcfg_hz_tried) return s_fcfg_hz;
+    s_fcfg_hz_tried = 1;
+    if (!OpenZipU || !FindZipItemA || !UnzipItem || !CloseZipU) return NULL;
+    const char *env_zip = getenv("CGM_JOYSTICK_ZIP");
+    char cand[320];
+    if (env_zip && env_zip[0]) {
+        s_fcfg_hz = OpenZipU((void *)env_zip, 0, 2);
+        if (s_fcfg_hz) return s_fcfg_hz;
+    }
+    if (work_path && work_path[0]) {
+        snprintf(cand, sizeof cand, "%s/joystick.zip", (const char *)work_path);
+        s_fcfg_hz = OpenZipU((void *)cand, 0, 2);
+        if (s_fcfg_hz) return s_fcfg_hz;
+    }
+    const char *dirs[2] = { "/sdcard/cubegm", "/mnt/sdcard/cubegm" };
+    for (int i = 0; i < 2; i++) {
+        snprintf(cand, sizeof cand, "%s/joystick.zip", dirs[i]);
+        s_fcfg_hz = OpenZipU((void *)cand, 0, 2);
+        if (s_fcfg_hz) return s_fcfg_hz;
+    }
+    return NULL;
+}
+
+/* 按 (vid,pid,ver) 查询原厂标定表（整包句柄常驻，按设备键缓存正负结果） */
+static const cgm_fcfg_t *fcfg_lookup(unsigned short vid, unsigned short pid, unsigned short ver)
+{
+    static unsigned char s_ze[304];
+    cgm_gh_u4 *hz = fcfg_hz();
+    if (!hz) return NULL;
+
+    /* 查找缓存中是否已有本 (vid,pid,ver) 记录（含“查过但没有”的负缓存） */
+    static struct { unsigned short v, p, ver; int idx; } s_cache[64];
+    static int s_cache_n;
+    for (int i = 0; i < s_cache_n; i++) {
+        if (s_cache[i].v == vid && s_cache[i].p == pid && s_cache[i].ver == ver) {
+            return s_cache[i].idx >= 0 ? &g_fcfg[s_cache[i].idx] : NULL;
+        }
+    }
+    int found_gidx = -1;
+    {
+        char name[32];
+        int index = -1;
+        unsigned int uncsz = 0;
+        /* 先 %04x_%04x_%04x 后 %04x_%04x（与 0x29dd4..0x29fe8 机器码顺序一致） */
+        for (int pass = 0; pass < 2; pass++) {
+            if (pass == 0) snprintf(name, sizeof name, "%04x_%04x_%04x", vid, pid, ver);
+            else           snprintf(name, sizeof name, "%04x_%04x", vid, pid);
+            if (FindZipItemA(hz, name, 1, &index, s_ze) == 0) {
+                memcpy(&uncsz, s_ze + 296, 4);
+                if (uncsz > 0 && uncsz < 4096) {
+                    char *buf = (char *)malloc(uncsz + 1);
+                    if (buf) {
+                        if (UnzipItem(hz, index, buf, 0, 3) == 0) {
+                            buf[uncsz] = 0;
+                            found_gidx = g_fcfg_n;
+                            if (g_fcfg_n < CGM_FCFG_MAX) {
+                                memset(&g_fcfg[g_fcfg_n], 0, sizeof(g_fcfg[g_fcfg_n]));
+                                g_fcfg[g_fcfg_n].vid = vid;
+                                g_fcfg[g_fcfg_n].pid = pid;
+                                g_fcfg[g_fcfg_n].ver = (pass == 0) ? ver : 0;
+                                g_fcfg[g_fcfg_n].have_ver = (pass == 0) ? 1 : 0;
+                                if (fcfg_parse_buf(&g_fcfg[g_fcfg_n], buf)) g_fcfg_n++;
+                                else found_gidx = -1;
+                            } else found_gidx = -1;
+                        }
+                        free(buf);
+                    }
+                }
+                break;   /* 命中任一条目即停（与原厂 zr==0 分支一致，不再回退查短名） */
+            }
+        }
+    }
+    if (s_cache_n < 64) {
+        s_cache[s_cache_n].v = vid; s_cache[s_cache_n].p = pid;
+        s_cache[s_cache_n].ver = ver; s_cache[s_cache_n].idx = found_gidx;
+        s_cache_n++;
+    }
+    return found_gidx >= 0 ? &g_fcfg[found_gidx] : NULL;
+}
 
 /* ---------------- db ---------------- */
 static unsigned short hex4(const char *s)
@@ -612,44 +813,9 @@ static void pad_discover(void)
             {
                 int rk = ioctl(tfd, EVIOCGBIT(EV_KEY, sizeof keyb), keyb);
                 int ra = ioctl(tfd, EVIOCGBIT(EV_ABS, sizeof absb), absb);
-                /* ★ R580c（ENOTTY 定位仪器）：open 后读 /proc/self/fd/N 的内核真实
-                 *   指向——InstaBox QEMU：产品 EVIOCGBIT 返回 -1/ENOTTY（fd 未指向
-                 *   input 设备），同节点探针成功。readlink 内核权威解析 fd 真实
-                 *   指向，一行见改写者。RARCH_LOG 含 "slot" 可过串口 grep 管道。 */
-                {
-                    char lp[48], rl[256];
-                    ssize_t ln;
-                    snprintf(lp, sizeof lp, "/proc/self/fd/%d", tfd);
-                    memset(rl, 0, sizeof rl);
-                    ln = readlink(lp, rl, sizeof rl - 1);
-                    if (ln > 0) rl[ln] = 0; else snprintf(rl, sizeof rl, "readlink_fail_e%d", errno);
-                    RARCH_LOG("[evdev] slot0-probe path=%s fd=%d rk=%d ra=%d errno=%d -> %s\n",
-                              pth, tfd, rk, ra, errno, rl);
-                }
-                /* ★ R580b（InstaBox 复现定位仪器）：产品视角的 capabilities 真值。
-                 *   InstaBox QEMU：同 guest 同节点，探针（CAPSCAN）读 BTN_SOUTH=1
-                 *   全程稳定，产品却判 NOT_PAD ⇒ 打出产品 EVIOCGBIT 读回的判据
-                 *   word 与返回值，一条日志见真值：
-                 *     a=0x14 b=(rk<<24)|(ra<<16)|(kb[9]&0xffff)   —— BTN_SOUTH/
-                 *       BTN_GAMEPAD 所在 word9（0x130=304 → word9 bit16）
-                 *     a=0x14 b=(kb[0]&0xffff)|(kb[1]<<16)         —— 低 64 键
-                 *     a=0x14 b=ab[0]                              —— ABS_X/HAT0X/Y */
-                RARCH_LOG("[evdev] slot%d-probe2 path=%s fd=%d rk=%d ra=%d errno=%d "
-                          "kb[0..9]=%08x %08x %08x %08x %08x %08x %08x %08x %08x %08x "
-                          "ab0=%08x ab1=%08x\n",
-                          atoi(names[i] + 5), pth, tfd, rk, ra, (rk < 0 || ra < 0) ? errno : 0,
-                          keyb[0], keyb[1], keyb[2], keyb[3], keyb[4],
-                          keyb[5], keyb[6], keyb[7], keyb[8], keyb[9],
-                          absb[0], absb[1]);
-                if (rk < 0 || ra < 0)
-                    RARCH_LOG("[evdev] slot%d-probe2 EVIOCGBIT FAIL errno=%d\n",
-                              atoi(names[i] + 5), errno);
-                /* ★ R580e：keybit 全 word 抽样（KEY_* 区定位 0810 的键码全集）：
-                 *   b=word2..7（KEY 区 0x40-0xFF）与 word10..12（0x140-0x180）。
-                 *   tag 复用 0x14，序号打在低 4 位（多次观察可拼全图）。 */
-                /* ★ R585：旧 0xA0/0xB0 编码把 word 左移 8 位 ⇒ 只留低 24 位，且漏采
-                 *   word 8/9（0x100-0x13f 正是全部 BTN_*，60号 pad 位图因此"全零"）。
-                 *   改：a = 0x1400|wq，b = 完整 32 位 keyb[wq]（覆盖 word0..31 中非零字）。 */
+                /* ★ R587：删除每次发现都对每个 eventN 格式化 10 个 %08x 的两条 RARCH_LOG
+                 *   （R580 定位仪器已完成使命；62号空闲槽每秒全量重扫时它在手柄线程里放大开销）。
+                 *   保留 diag 探针（仅 -DCGM_DIAG_TRACE_INPUT 编译）。 */
                 for (int wq = 0; wq < (int)BITS_TO_LONGS(KEY_MAX + 1); wq++) {
                     if (keyb[wq])
                         CGM_EV_TRACE(0x1400u | (unsigned)wq, (unsigned)(keyb[wq] & 0xfffffffful));
@@ -741,7 +907,7 @@ static void hotplug_drain(void)
 static int topology_changed(void)
 {
     hotplug_ensure();
-    if (g_inotify_fd < 0 || g_inotify_wd < 0) return 1;
+    if (g_inotify_fd < 0 || g_inotify_wd < 0) return 0;   /* 无 inotify 时不每帧全量扫 */
     return g_hotplug_epoch != g_discovered_epoch;
 }
 
@@ -760,6 +926,8 @@ static void slot_release(int slot)
     s->aligned = 0;
     s->key = 0;
     s->key_key = s->key_hat = s->key_ax = s->key_stick = 0;
+    s->use_fcfg = 0;
+    memset(s->fcfg_ax_bits, 0, sizeof s->fcfg_ax_bits);
     s->has_pending = 0;
     s->dropped = 0;
     s->sync_key = 0;
@@ -768,6 +936,7 @@ static void slot_release(int slot)
     memset(s->rk_by_keycode, 0, sizeof s->rk_by_keycode);
     s->match = NULL;
     memset(&s->pad, 0, sizeof s->pad);
+    g_recheck_miss = 0;   /* 拔插释放后重新允许有界兜底发现 */
 }
 
 static int pad_taken_by(const pad_t *pd)
@@ -889,10 +1058,102 @@ static void map_at(slot_t *s, int code, unsigned int rk)
         s->rk_by_keycode[code] = rk;
 }
 
+/* ★ R587：按 kernel v4.4 drivers/input/joydev.c joydev_connect 原样构建 keymap/absmap。
+ *   keymap：先 [BTN_JOYSTICK(0x120)..KEY_MAX]，再 [BTN_MISC(0x100)..0x120)，仅收 code>=BTN_MISC；
+ *   absmap：对全部 absbit（0..ABS_MAX，含 HAT）升序编号；并计算 joydev 的 JS_CORR_BROKEN
+ *   校正系数（0x8000 满量程，见 joydev_connect / joydev_correct）。 */
+static void build_joydev_map(int fd, short *jsnum_out, unsigned char *abs_of_js, int *nabs_out,
+                             int *cen, int *c0, int *c1, int *c2, int *c3)
+{
+    unsigned long keyb[BITS_TO_LONGS(KEY_MAX + 1)];
+    unsigned long absb[BITS_TO_LONGS(ABS_MAX + 1)];
+    int i, nk = 0, na = 0;
+    memset(keyb, 0, sizeof keyb);
+    memset(absb, 0, sizeof absb);
+    ioctl(fd, EVIOCGBIT(EV_KEY, sizeof keyb), keyb);
+    ioctl(fd, EVIOCGBIT(EV_ABS, sizeof absb), absb);
+    if (jsnum_out) for (i = 0; i < 1024; i++) jsnum_out[i] = -1;
+    for (i = BTN_JOYSTICK; i <= KEY_MAX; i++) {
+        if (has_bit(keyb, i)) {
+            if (jsnum_out && (i - BTN_MISC) < 1024) jsnum_out[i - BTN_MISC] = (short)nk;
+            nk++;
+        }
+    }
+    for (i = BTN_MISC; i < BTN_JOYSTICK; i++) {
+        if (has_bit(keyb, i)) {
+            if (jsnum_out && (i - BTN_MISC) < 1024) jsnum_out[i - BTN_MISC] = (short)nk;
+            nk++;
+        }
+    }
+    for (i = 0; i < ABS_CNT && i < ABS_MAX + 1; i++) {
+        if (!has_bit(absb, i)) continue;
+        if (abs_of_js && na < 64) abs_of_js[na] = (unsigned char)i;
+        if (abs_of_js && na < 64) {
+            struct input_absinfo ai;
+            cen[na] = 0; c0[na] = c1[na] = c2[na] = c3[na] = 0;
+            if (ioctl(fd, EVIOCGABS(i), &ai) == 0 && ai.maximum != ai.minimum) {
+                int t = (ai.maximum + ai.minimum) / 2;
+                int u;
+                cen[na] = 1;
+                c0[na] = t - ai.flat;
+                c1[na] = t + ai.flat;
+                u = (ai.maximum - ai.minimum) / 2 - 2 * ai.flat;
+                if (u) { c2[na] = (1 << 29) / u; c3[na] = (1 << 29) / u; }
+            }
+        }
+        na++;
+    }
+    if (nabs_out) *nabs_out = na;
+}
+
+static void setup_fcfg_map(slot_t *s, const cgm_fcfg_t *fc)
+{
+    int m;
+    long tab[24];
+    memset(s->jsnum_of_keycode, 0xff, sizeof s->jsnum_of_keycode);
+    memset(s->rk_by_keycode, 0, sizeof s->rk_by_keycode);
+    memset(s->fcfg_abs_of_js, 255, sizeof s->fcfg_abs_of_js);
+    memset(s->fcfg_ax_bits, 0, sizeof s->fcfg_ax_bits);
+    memset(s->fcfg_corr_en, 0, sizeof s->fcfg_corr_en);
+    s->fcfg_nabs = 0;
+    /* USB_Table 在原厂 .bss 就是一块 24 字的扁平数组（0..11 按钮表、16..23 与四组方向轴号共用），
+     * 逐字拷贝 fc->btn[0..23]（未填 token 处为 0）与原厂 GetJoystickConfig 写 USB_Table 完全一致。 */
+    for (int i = 0; i < 24; i++) tab[i] = fc->btn[i];
+    memcpy(s->fcfg_tab, tab, sizeof s->fcfg_tab);
+    /* 逐成员接口查 EV_KEY 能力，并把该接口的 joydev 序号映射写进 keycode→RK 表。
+     * 同一物理 HID 拆成多接口时（如 0810 的 event1/event2 声明同一组 BTN_*），
+     * 各接口在自己的 joydev 编号下同一 keycode 的 js 序号一致，映射天然统一。 */
+    for (m = 0; m < s->mfd_n && m < CGM_PAD_MAX_MEMBERS; m++) {
+        short jmap[1024];
+        int fd = s->mfd[m];
+        if (fd < 0) continue;
+        build_joydev_map(fd, jmap, NULL, NULL, NULL, NULL, NULL, NULL, NULL);
+        for (int code = BTN_MISC; code <= KEY_MAX && code < 1024; code++) {
+            int jn = (code - BTN_MISC < 1024) ? jmap[code - BTN_MISC] : -1;
+            if (jn < 0 || jn >= 24) continue;
+            if (code - BTN_MISC < 1024) s->jsnum_of_keycode[code] = (short)jn;
+            unsigned int rk = (unsigned int)tab[jn];
+            if (!rk) continue;
+            s->rk_by_keycode[code] |= rk;
+        }
+    }
+    /* 轴表以主 fd（mfd[0]，即 joydev 为该 input 接口创建的 jsN 所对应的接口）为准 */
+    if (s->mfd_n > 0 && s->mfd[0] >= 0) {
+        build_joydev_map(s->mfd[0], NULL, s->fcfg_abs_of_js, &s->fcfg_nabs,
+                         s->fcfg_corr_en, s->fcfg_corr_c0, s->fcfg_corr_c1,
+                         s->fcfg_corr_c2, s->fcfg_corr_c3);
+        if (s->fcfg_nabs > 64) s->fcfg_nabs = 64;
+    }
+    s->match = NULL;
+    s->use_fcfg = 1;
+    CGM_EV_TRACE(0x1e10u, (unsigned)(s->fcfg_nabs | ((unsigned)s->btn_n << 8)));
+}
+
 static void build_keycode_map(slot_t *s, const cgm_prof *pr)
 {
     int i;
     memset(s->rk_by_keycode, 0, sizeof s->rk_by_keycode);
+    s->use_fcfg = 0;
     if (pr != NULL) {
         /* ★ R586（官方 RetroArch autoconfig 语义：input_*_btn 的 N 是"设备按键序号"，
          *   不是 keycode —— docs.libretro.com/guides/controller-autoconfiguration 已核实）。
@@ -928,9 +1189,14 @@ static void build_keycode_map(slot_t *s, const cgm_prof *pr)
         for (unsigned u = 0; u < sizeof d / sizeof d[0]; u++)
             if (btn_has(s, d[u].code)) map_at(s, d[u].code, d[u].rk);
     }
-    /* 位置兜底补空：仍未映射的按键（如 BTN_0../BTN_JOYSTICK 命名空间且无 profile 的键）按槽位顺序补位。
-     * 槽位顺序与标准手柄一致：b,a,y,x,l,r,l2,r2,sel,st；已被标准 keycode 占用的槽位跳过。 */
-    {
+    /* 位置兜底补空：**仅限无 profile（pr == NULL）的设备**。
+     * ★ R587 根因修复（62号真机铁证）：R586 让有 profile 的设备也跑本兜底，把 profile
+     *   有意用轴扳机（l2_ax/r2_ax）留空的 l2/r2 槽当成"空槽"，把未声明的
+     *   BTN_MODE(0x13c) → L2(0x100)、BTN_THUMBL(0x13d) → R2(0x200) 强填进去。
+     *   62号 ts46647 实测：按摇杆键 THUMBL(0x13d) 冒出 R2 位 0x200。
+     *   修复：profile 命中时只映射 profile 明确声明的槽位 + 下方标准 BTN_* 直映补空，
+     *   位置兜底只在 `pr == NULL` 的纯序号设备（如无任何 profile 的 0x120 通用柄）启用。 */
+    if (pr == NULL) {
         static const int default_slots[10] = { 0, 1, 2, 3, 4, 5, 6, 7, 10, 11 };
         int occupied[12] = { 0 };
         for (int k = 0; k < (int)(sizeof s->rk_by_keycode / sizeof s->rk_by_keycode[0]); k++) {
@@ -940,7 +1206,7 @@ static void build_keycode_map(slot_t *s, const cgm_prof *pr)
         int di = 0;
         for (int p = 0; p < s->btn_n; p++) {
             int code = s->btn_code[p];
-            if (code_already_in_map(s, code)) continue;   /* 已有位置/直映映射 */
+            if (code_already_in_map(s, code)) continue;   /* 已有直映映射 */
             while (di < 10 && occupied[default_slots[di]]) di++;
             if (di >= 10) break;
             map_at(s, code, slot_rk[default_slots[di]]);
@@ -1063,9 +1329,19 @@ static void slot_calibrate(int slot)
     else
         s->aligned = 0;
     s->match = pr;
-    build_keycode_map(s, pr);
+    /* ★ R587：原厂出厂内建标定表（joystick.zip）优先于第三方序号 profile。
+     * 只在查到非空表时启用；查不到（joystick.zip 无此 VID_PID_VER / VID_PID）则完全走下方 controller_db。 */
+    {
+        const cgm_fcfg_t *fc = fcfg_lookup(id.vendor, id.product, id.version);
+        if (fc != NULL) {
+            setup_fcfg_map(s, fc);
+            pr = NULL;   /* fcfg 模式下 profile 名不参与方向/扳机分支（match=NULL 保证） */
+        } else {
+            build_keycode_map(s, pr);
+        }
+    }
     s->state = ST_READY;
-    CGM_EV_TRACE(0x1e01u, 0x586u);   /* R586 构建标识：真机 trace 机械核对 */
+    CGM_EV_TRACE(0x1e01u, 0x587u);   /* R587 构建标识：真机 trace 机械核对 */
     CGM_EV_TRACE(CGM_EV_OPENED, (unsigned)((slot << 16) | (unsigned)(atoi(s->pad.evname + 5) << 8)
                                            | (unsigned)s->btn_n));
     CGM_EV_TRACE(CGM_EV_VER, (unsigned)id.version);
@@ -1231,8 +1507,58 @@ static unsigned int keycode_rk(const slot_t *s, int code)
     unsigned int hit = 0;
     if (code >= 0 && code < (int)(sizeof s->rk_by_keycode / sizeof s->rk_by_keycode[0]))
         hit = s->rk_by_keycode[code];
-    if (!hit) hit = map_fallback_key(code);
+    /* ★ R587：use_fcfg 模式下按键位**完全由原厂表**决定，不再叠加 map_fallback_key
+     *   （否则表里写 "0" 明确不映射的键会被兜底复活成面键，违背原厂标定）。 */
+    if (!hit && !s->use_fcfg) hit = map_fallback_key(code);
     return hit;
+}
+
+/* joydev_correct 1:1（kernel v4.4 drivers/input/joydev.c，值域夹取 [-32767, 32767]） */
+static int fcfg_joydev_correct(const slot_t *s, int na, int value)
+{
+    if (s->fcfg_corr_en[na]) {
+        value = (value > s->fcfg_corr_c0[na])
+              ? ((value < s->fcfg_corr_c1[na]) ? 0 : ((s->fcfg_corr_c3[na] * (value - s->fcfg_corr_c1[na])) >> 14))
+              : ((s->fcfg_corr_c2[na] * (value - s->fcfg_corr_c0[na])) >> 14);
+    }
+    if (value < -32767) value = -32767;
+    if (value > 32767) value = 32767;
+    return value;
+}
+
+/* 原厂 ReadUSBJoy @0xc400..0xc594 四组方向轴解码（机器码逐条核对）：
+ *   命中 0x44/0x4c → 清 ~0x50，< -0x58ef 置 0x10(UP)，> 0x58ef 置 0x40(DOWN)；
+ *   命中 0x40/0x48 → 清 ~0xa0，< -0x58ef 置 0x80(LEFT)，> 0x58ef 置 0x20(RIGHT)；
+ *   0x50/0x58 → 清 ~0x5000，0x1000/0x4000；0x54/0x5c → 清 ~0xa000，0x8000/0x2000。
+ *   四组顺序与工厂 if/else-if 链一致（前组命中后不再落后续组，方向位互斥清自己的掩码）。
+ *   方向基线（未按方向时的保留位）由 `base_keep` 给出：事件流传入 s->key_ax、EVIOCGKEY/pad_sync
+ *   全量重算时从 0 重算，避免旧方向残留。 */
+static void fcfg_axis_apply(slot_t *s, int abs_code, int raw_val, unsigned int *statep)
+{
+    int na = -1;
+    for (int j = 0; j < s->fcfg_nabs; j++) {
+        if (s->fcfg_abs_of_js[j] == abs_code) { na = j; break; }
+    }
+    if (na < 0 || na >= 64) return;
+    int num = na;   /* js_event.number == joydev absmap 序号 == na */
+    int val = fcfg_joydev_correct(s, na, raw_val);
+    const long *t = s->fcfg_tab;
+    unsigned int mine = 0;
+    /* 先判定本轴属于四组中的哪一组（工厂 0xc414..0xc470 先 UD 后 LR 后组3 组4 的顺序），
+     * 算出本轴自己的方向贡献；组内多个轴（如 ABS_Y=轴1 与 HAT0Y=轴5）取并集再汇总，
+     * 防止 hat 回中事件把仍推着摇杆的方向抹掉。 */
+    if (num == t[17] || num == t[19])
+        mine = (val < -0x58ef) ? 0x10u : ((val > 0x58ef) ? 0x40u : 0u);
+    else if (num == t[16] || num == t[18])
+        mine = (val < -0x58ef) ? 0x80u : ((val > 0x58ef) ? 0x20u : 0u);
+    else if (num == t[20] || num == t[22])
+        mine = (val < -0x58ef) ? 0x1000u : ((val > 0x58ef) ? 0x4000u : 0u);
+    else if (num == t[21] || num == t[23])
+        mine = (val < -0x58ef) ? 0x8000u : ((val > 0x58ef) ? 0x2000u : 0u);
+    s->fcfg_ax_bits[na] = mine;
+    unsigned int acc = 0;
+    for (int j = 0; j < s->fcfg_nabs && j < 64; j++) acc |= s->fcfg_ax_bits[j];
+    *statep = acc;
 }
 
 /* hat 位计算：返回 set / clr（互斥清两位，value==0 同时清该轴两位） */
@@ -1288,6 +1614,12 @@ static void ev_apply(int slot, const struct input_event *ev)
         return;
     }
     if (ev->type != EV_ABS) return;
+
+    if (s->use_fcfg) {
+        fcfg_axis_apply(s, (int)ev->code, ev->value, &s->key_ax);
+        recompute_key(s);
+        return;
+    }
 
     /* hat 一律走独立来源 key_hat（官方值域 -1/0/+1，kernel.org event-codes）。
      * 旧实现在 value==0 时把两位都清，会把其它来源（按键/轴）的方向位一起清掉。 */
@@ -1393,24 +1725,37 @@ int cgm_evdev_open(int slot)
         if (topology_changed()) {
             pad_discover();
             g_discovered_epoch = g_hotplug_epoch;
+            g_recheck_miss = 0;
             did_scan = 1;
             CGM_EV_TRACE(CGM_EV_RESCAN, (unsigned)slot);
-        } else {
-            /* 有界兜底：inotify 可能错过"事件早于 watch"的竞态（EV3 在 rkgame
-             * watch 挂上前就建好唯一 pad ⇒ 无 IN_CREATE 事件 ⇒ epoch 不增）。
-             * 仅在当前无任何可用 pad 时，最多每 1 秒重发现一次（非每帧，不破坏
-             * 事件驱动上界）。 */
+        } else if (s->state == ST_IDLE) {
+            /* ★ R587 根因修复（62号真机：手柄轮询线程内 109 次全量重扫）：
+             *   旧条件 `!any_free`（其中 any_free = 存在未被占用的 pad）逻辑写反——
+             *   当 g_pads 里所有手柄都已被 slot0/slot1 占用时 any_free=0 ⇒ !any_free=1 ⇒
+             *   **空闲 slot2/3 每 ~0.45–1.0s 重新执行一次全量 pad_discover()**（遍历
+             *   /sys/class/input + 大量 readlink + 逐个 open event0..3 做 EVIOCGBIT + close），
+             *   62号实测共 111 次 RESCAN(slot2)、109 次 event0 NOT_PAD、单次扫描 75–170ms，
+             *   全部发生在 ReadJoystickThread 轮询调用栈里，直接阻塞手柄输入采集。
+             *   官方机制（udev / RetroArch udev_joypad）：设备发现由 udev/inotify 热插拔事件驱动。
+             *   现改为：
+             *     ① 若 g_pads 中**已有未被任何槽位占用的手柄**，直接交给下方 slot_alloc 打开，不扫描；
+             *     ② 若无空闲手柄（例如 inotify watch 建立前设备已插入），只在开机早期允许
+             *        最多 3 次、间隔 >=2 秒的有界补扫；连续 3 次补扫仍无新增手柄即彻底停止轮询扫描，
+             *        此后**只响应 inotify 热插拔（topology_changed）或设备拔出释放事件**再扫。 */
             int any_free = 0;
             for (int p = 0; p < g_pad_n; p++)
                 if (pad_taken_by(&g_pads[p]) < 0) { any_free = 1; break; }
-            if (!any_free) {
+            if (!any_free && g_recheck_miss < 3) {
                 time_t now = time(NULL);
-                if (g_last_recheck == 0 || (now - g_last_recheck) >= 1) {
+                if (g_last_recheck == 0 || (now - g_last_recheck) >= 2) {
                     g_last_recheck = now;
+                    int prev_pad_n = g_pad_n;
                     pad_discover();
                     g_discovered_epoch = g_hotplug_epoch;
                     did_scan = 1;
+                    g_recheck_miss++;
                     CGM_EV_TRACE(CGM_EV_RESCAN, (unsigned)slot);
+                    (void)prev_pad_n;
                 }
             }
         }
@@ -1479,6 +1824,27 @@ int cgm_evdev_axis_code(int slot, int dense)
 unsigned int cgm_evdev_poll(int slot)
 {
     if (slot < 0 || slot > 3) return 0;
+#ifdef CGM_DIAG_TRACE_INPUT
+    /* ★ R587：手柄采集间隔停滞探针（tag='P'，a=slot，b=两次 poll 的墙钟间隔 ms）。
+     * 不做次数上限，只按"间隔 >100ms 且距上次报警 >=250ms"节流 ⇒ 正常 15ms 轮询 0 条日志，
+     * 一旦发生 200ms / 3s / 10s 的采集阻塞，立即在 trace 里留下精确毫秒数与起始时刻。 */
+    {
+        static unsigned s_prev_ms[4];
+        static unsigned s_last_warn_ms[4];
+        struct { long s; long ns; } ts;
+        if (clock_gettime(CLOCK_MONOTONIC, (void *)&ts) == 0) {
+            unsigned now = (unsigned)(ts.s * 1000u + (unsigned)(ts.ns / 1000000));
+            if (s_prev_ms[slot] != 0) {
+                unsigned dt = now - s_prev_ms[slot];
+                if (dt > 100u && (now - s_last_warn_ms[slot]) >= 250u) {
+                    CGM_EV_TRACE(0x50000000u | (unsigned)slot, dt);
+                    s_last_warn_ms[slot] = now;
+                }
+            }
+            s_prev_ms[slot] = now;
+        }
+    }
+#endif
     slot_t *s = &g_slots[slot];
     if (slot == 0) { hotplug_ensure(); hotplug_drain(); }
     if (s->fd < 0 || s->state != ST_READY) {

@@ -2760,6 +2760,38 @@ typedef struct
 } file_in_zip_read_info_s;
 
 
+/* ★ R587：zip 中央目录内存索引（句柄内部结构，不改 TUnzip 外部 0x240 布局）。
+ * 62号根因：mui_DisplayThumbnail 每 ~1.07s 对 213/240MB `.dat` 重 OpenZipU 后，
+ * TUnzip::Find 走 unzLocateFile 从第 0 项线性扫到第 3905 项，每项 1 次 fseek + 十余次
+ * 小 fread；且每次打开后找 `_001.raw`（从不存在）全表 miss，再找 `_000.raw` 再全表扫一遍。
+ * 本索引对每个打开句柄只在**首次查找**时一次性按连续中央目录区间建表：
+ *   - 记录每项中央目录相对偏移 pos_cd、size_filename/size_extra/size_comment、完整
+ *     unz_file_info 与 unz_file_info_internal（offset_curfile）以及**已按 WQW/PK 规则解码的
+ *     文件名**，一次顺序/块读取完成，之后所有 Find/Get/Unzip 全在内存定位。
+ *   - 严格保持原游标语义：
+ *       Find 命中 → s->num_file = idx, s->pos_in_central_dir = pos_cd[idx],
+ *                   cur_file_info/cur_file_info_internal 同步到 idx, current_file_ok=1；
+ *       Find 未命中 → 恢复进入前的 num_file / pos_in_central_dir / cur_file_info* / current_file_ok；
+ *       Get(i)/Unzip(i) → 直接定位到 i（0 次 unzGoToNextFile），再照常执行 Get/Unzip 自己的
+ *                         本地文件头校验与读数据（不重定向、不跳校验）。
+ *   - 若建索引过程中任何字段读取失败（损坏 zip），返回 0（未就绪）→ 自动退回原线性路径，
+ *     行为与未加缓存完全一致（fail-safe，不引入新失败模式）。 */
+typedef struct unz_cd_ent_s
+{
+    uLong pos_cd;
+    uLong size_filename, size_extra, size_comment;
+    unz_file_info info;
+    unz_file_info_internal info_internal;
+    char name[UNZ_MAXFILENAMEINZIP + 1];
+} unz_cd_ent;
+
+typedef struct unz_cd_cache_s
+{
+    int state;                  /* 0=未建, 1=就绪, -1=建索引失败（退回线性） */
+    uLong count;                /* 实际索引到的条目数（<= gi.number_entry） */
+    unz_cd_ent *ents;
+} unz_cd_cache;
+
 // unz_s contain internal information about the zipfile
 typedef struct
 {
@@ -2777,6 +2809,7 @@ typedef struct
 	unz_file_info cur_file_info; // public info about the current file in zip
 	unz_file_info_internal cur_file_info_internal; // private info about it
     file_in_zip_read_info_s* pfile_in_zip_read; // structure about the current file if we are decompressing it
+    unz_cd_cache cd;            // R587：中央目录内存索引（私有扩展）
 } unz_s, *unzFile;
 
 
@@ -3051,6 +3084,7 @@ unzFile unzOpenInternal(LUFILE *fin)
 
   unz_s *s = (unz_s*)zmalloc(sizeof(unz_s));
   *s=us;
+  s->cd.state = 0; s->cd.count = 0; s->cd.ents = NULL;
   unzGoToFirstFile((unzFile)s);
   return (unzFile)s;
 }
@@ -3071,6 +3105,8 @@ int unzClose (unzFile file)
     if (s->pfile_in_zip_read!=NULL)
         unzCloseCurrentFile(file);
 
+	if (s->cd.ents) { zfree(s->cd.ents); s->cd.ents = NULL; }
+	s->cd.count = 0; s->cd.state = 0;
 	lufclose(s->file);
 	if (s) zfree(s); // unused s=0;
 	return UNZ_OK;
@@ -3378,6 +3414,119 @@ int unzGoToNextFile (unzFile file)
 }
 
 
+/* ★ R587：中央目录一次性建索引（整块读入内存，按 46B 固定头 + 变长段解析，零逐字段 fseek/fread）。
+ * 解析规则与 unzlocal_GetCurrentFileInfoInternal 逐项一致（字段偏移、WQW 容器 XOR、PK 明文）。 */
+static uLong unz_cd_rd16(const unsigned char *p)
+{ return (uLong)(p[0] | ((uLong)p[1] << 8)); }
+static uLong unz_cd_rd32(const unsigned char *p)
+{ return (uLong)(p[0] | ((uLong)p[1] << 8) | ((uLong)p[2] << 16) | ((uLong)p[3] << 24)); }
+
+static int unz_cd_ensure(unzFile file)
+{
+    unz_s *s = (unz_s*)file;
+    if (s->cd.state != 0) return (s->cd.state == 1);
+    s->cd.state = -1;
+    if (s->gi.number_entry == 0 || s->gi.number_entry > 65535u) return 0;
+    {
+        unsigned long start = (unsigned long)(s->offset_central_dir + s->byte_before_the_zipfile);
+        unsigned long end   = (unsigned long)(s->central_pos + s->byte_before_the_zipfile);
+        unsigned long size_cd = (end > start) ? (end - start) : (unsigned long)s->size_central_dir;
+        unsigned char *raw;
+        if (size_cd < 46 || size_cd > (64u << 20)) return 0;
+        raw = (unsigned char*)zmalloc(size_cd);
+        if (!raw) return 0;
+        if (lufseek(s->file, (long)start, SEEK_SET) != 0) { zfree(raw); return 0; }
+        if (lufread(raw, 1, size_cd, s->file) != size_cd) { zfree(raw); return 0; }
+
+        unz_cd_ent *ents = (unz_cd_ent*)zmalloc(sizeof(unz_cd_ent) * (size_t)s->gi.number_entry);
+        if (!ents) { zfree(raw); return 0; }
+        memset(ents, 0, sizeof(unz_cd_ent) * (size_t)s->gi.number_entry);
+
+        uLong uKeyCD  = (uLong)key2[12] | ((uLong)key2[13]<<8) | ((uLong)key2[14]<<16) | ((uLong)key2[15]<<24);
+        uLong uKeyLFH = (uLong)key2[8]  | ((uLong)key2[9]<<8)  | ((uLong)key2[10]<<16) | ((uLong)key2[11]<<24);
+        unsigned char xkey = key2[0x18];
+        uLong pos = 0, pos_cd = s->offset_central_dir, cnt = s->gi.number_entry;
+        int ok = 1;
+        for (uLong idx = 0; idx < cnt; idx++) {
+            if (pos + 46 > size_cd) { ok = 0; break; }
+            const unsigned char *p = raw + pos;
+            uLong magic = unz_cd_rd32(p);
+            int vendor = 0;
+            if (magic == uKeyCD) vendor = 1;
+            else if (magic != uKeyLFH) { ok = 0; break; }
+            unz_file_info fi;
+            memset(&fi, 0, sizeof fi);
+            fi.version            = unz_cd_rd16(p + 4);
+            fi.version_needed     = unz_cd_rd16(p + 6);
+            fi.flag               = unz_cd_rd16(p + 8);
+            fi.compression_method = unz_cd_rd16(p + 10);
+            fi.dosDate            = unz_cd_rd32(p + 12);
+            unzlocal_DosDateToTmuDate(fi.dosDate, &fi.tmu_date);
+            fi.crc                = unz_cd_rd32(p + 16);
+            fi.compressed_size    = unz_cd_rd32(p + 20);
+            fi.uncompressed_size  = unz_cd_rd32(p + 24);
+            fi.size_filename      = unz_cd_rd16(p + 28);
+            fi.size_file_extra    = unz_cd_rd16(p + 30);
+            fi.size_file_comment  = unz_cd_rd16(p + 32);
+            fi.disk_num_start     = unz_cd_rd16(p + 34);
+            fi.internal_fa        = unz_cd_rd16(p + 36);
+            fi.external_fa        = unz_cd_rd32(p + 38);
+            uLong off_cur         = unz_cd_rd32(p + 42);
+            uLong reclen = 46u + fi.size_filename + fi.size_file_extra + fi.size_file_comment;
+            if (pos + reclen > size_cd) { ok = 0; break; }
+            ents[idx].pos_cd = pos_cd;
+            ents[idx].size_filename = fi.size_filename;
+            ents[idx].size_extra = fi.size_file_extra;
+            ents[idx].size_comment = fi.size_file_comment;
+            ents[idx].info = fi;
+            ents[idx].info_internal.offset_curfile = off_cur;
+            {
+                uLong nlen = fi.size_filename;
+                uLong uSizeRead = (nlen < UNZ_MAXFILENAMEINZIP) ? nlen : UNZ_MAXFILENAMEINZIP;
+                unsigned char *dst = (unsigned char*)ents[idx].name;
+                memset(dst, 0, UNZ_MAXFILENAMEINZIP + 1);
+                if (uSizeRead > 0) memcpy(dst, p + 46, uSizeRead);
+                if (vendor) {
+                    for (uLong k = 0; k < uSizeRead; k++) dst[k] ^= xkey;
+                }
+                dst[uSizeRead] = 0;
+                if (nlen < UNZ_MAXFILENAMEINZIP) dst[nlen] = 0;
+            }
+            pos += reclen;
+            pos_cd += reclen;
+        }
+        zfree(raw);
+        if (!ok) { zfree(ents); return 0; }
+        s->cd.ents = ents;
+        s->cd.count = cnt;
+        s->cd.state = 1;
+        return 1;
+    }
+}
+
+/* 直接把 unz_s 游标定位到索引 idx（0 次 unzGoToNextFile，零磁盘 seek） */
+static int unz_cd_seek_to(unzFile file, uLong idx)
+{
+    unz_s *s = (unz_s*)file;
+    if (!unz_cd_ensure(file) || idx >= s->cd.count) return 0;
+    const unz_cd_ent *e = &s->cd.ents[idx];
+    s->pos_in_central_dir = e->pos_cd;
+    s->num_file = idx;
+    s->cur_file_info = e->info;
+    s->cur_file_info_internal = e->info_internal;
+    s->current_file_ok = 1;
+    return 1;
+}
+
+/* TUnzip::Get / TUnzip::Unzip 共用的按 index 定位（替换原 while(num_file<index) 线性步进） */
+static void unz_seek_index(unzFile file, int index)
+{
+    unz_s *s = (unz_s*)file;
+    if (unz_cd_seek_to(file, (uLong)index)) return;
+    if (index<(int)s->num_file) unzGoToFirstFile(file);
+    while ((int)s->num_file<index) unzGoToNextFile(file);
+}
+
 //  Try locate the file szFileName in the zipfile.
 //  For the iCaseSensitivity signification, see unzStringFileNameCompare
 //  return value :
@@ -3391,6 +3540,10 @@ int unzLocateFile (unzFile file, const char *szFileName, int iCaseSensitivity)
 
 	uLong num_fileSaved;
 	uLong pos_in_central_dirSaved;
+	unz_file_info infoSaved;
+	unz_file_info_internal infoIntSaved;
+	uLong okSaved;
+	(void)infoSaved; (void)infoIntSaved; (void)okSaved;
 
 
 	if (file==NULL)
@@ -3405,6 +3558,29 @@ int unzLocateFile (unzFile file, const char *szFileName, int iCaseSensitivity)
 
 	num_fileSaved = s->num_file;
 	pos_in_central_dirSaved = s->pos_in_central_dir;
+
+    /* ★ R587：优先走中央目录内存索引（整块一次读，后续纯内存比较 + O(1) 游标定位） */
+    if (unz_cd_ensure(file)) {
+        unz_cd_ent *ents = s->cd.ents;
+        uLong cnt = s->cd.count;
+        for (uLong i = 0; i < cnt; i++) {
+            if (unzStringFileNameCompare(ents[i].name, szFileName, iCaseSensitivity) == 0) {
+                (void)unz_cd_seek_to(file, i);
+#ifdef CGM_DIAG_TRACE_ZIP
+                cgm_probe_cmp(1, ents[i].name, (int)strlen(ents[i].name), szFileName, 0,
+                              __builtin_return_address(0));
+#endif
+                return UNZ_OK;
+            }
+        }
+        /* 未命中：完整恢复进入前的游标与 cur_file_info（与旧线性实现未找到时返回路径等价） */
+        s->num_file = num_fileSaved;
+        s->pos_in_central_dir = pos_in_central_dirSaved;
+#ifdef CGM_DIAG_TRACE_ZIP
+        cgm_probe_cmp(-1, "(not found)", 11, szFileName, -1, __builtin_return_address(0));
+#endif
+        return UNZ_END_OF_LIST_OF_FILE;
+    }
 
 	err = unzGoToFirstFile(file);
 
@@ -3421,9 +3597,6 @@ int unzLocateFile (unzFile file, const char *szFileName, int iCaseSensitivity)
 								szCurrentFileName,sizeof(szCurrentFileName)-1,
 								NULL,0,NULL,0);
 #ifdef CGM_DIAG_TRACE_ZIP
-		/* ★ R261：把"候选名的真实字节 + 比较结果"落盘。
-		 *   前两轮真机只能看到"读了 6 个名字" ⇒ 只能猜"没匹配"，无法区分
-		 *   "名字被改坏" / "want 传错" / "比较函数不一致"。这一行直接给出答案。 */
 		{ int cmp = unzStringFileNameCompare(szCurrentFileName,szFileName,iCaseSensitivity);
 		  int gl = 0; while (szCurrentFileName[gl] && gl < 64) gl++;
 		  cgm_probe_cmp((int)kIdx, szCurrentFileName, gl, szFileName, cmp,
@@ -3968,8 +4141,7 @@ ZRESULT TUnzip::Get(int index,ZIPENTRY *ze)
     ze->unc_size=0;
     return ZR_OK;
   }
-  if (index<(int)uf->num_file) unzGoToFirstFile(uf);
-  while ((int)uf->num_file<index) unzGoToNextFile(uf);
+  unz_seek_index(uf, index);   /* R587：O(1) 索引定位（回退时才走 while 步进），0 次步进 */
   unz_file_info ufi; char fn[MAX_PATH];
   unzGetCurrentFileInfo(uf,&ufi,fn,MAX_PATH,NULL,0,NULL,0);
   // now get the extra header. We do this ourselves, instead of
@@ -4102,8 +4274,7 @@ ZRESULT TUnzip::Unzip(int index,void *dst,unsigned int len,DWORD flags)
   { if (index!=currentfile)
     { if (currentfile!=-1) unzCloseCurrentFile(uf); currentfile=-1;
       if (index>=(int)uf->gi.number_entry) return ZR_ARGS;
-      if (index<(int)uf->num_file) unzGoToFirstFile(uf);
-      while ((int)uf->num_file<index) unzGoToNextFile(uf);
+      unz_seek_index(uf, index);   /* R587 */
       unzOpenCurrentFile(uf); currentfile=index;
     }
     char *out = (char*)dst;
@@ -4120,8 +4291,7 @@ ZRESULT TUnzip::Unzip(int index,void *dst,unsigned int len,DWORD flags)
   /* 其余：写到文件名（调用点从不使用此路；工厂亦同）。 */
   if (currentfile!=-1) unzCloseCurrentFile(uf); currentfile=-1;
   if (index>=(int)uf->gi.number_entry) return ZR_ARGS;
-  if (index<(int)uf->num_file) unzGoToFirstFile(uf);
-  while ((int)uf->num_file<index) unzGoToNextFile(uf);
+  unz_seek_index(uf, index);   /* R587 */
   { ZIPENTRY ze; Get(index,&ze); (void)ze; }   /* 工厂同样调用并忽略结果（Get 不透明） */
   { FILE *fp = fopen((const char*)dst,"wb");
     if (fp==0) return ZR_NOFILE;

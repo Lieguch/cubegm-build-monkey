@@ -70,11 +70,27 @@ static char         g_logbuf[CGM_LOGBUF_SZ];
 static unsigned     g_logbuf_len;
 static volatile int g_log_flushing;    /* 重入保护（信号处理里也可能 flush） */
 
-/* 把日志缓冲一次写盘；失败不可见则记录计数（R303 口径） */
-static void cgm_log_flush(void)
+/* ★ R587：多线程日志原子性修复（62号 trace 大量半行拼接如
+ *   "TM usleep 1000006b8 sz=27 n=1 ret=1" 的根因：旧 cgm_log_put 无任何锁，
+ *   多线程并发读写同一个 g_logbuf_len ⇒ 两条格式化好的完整行交叉拼接，污染判读）。
+ *   要求：① 一条要么完整入缓冲、要么整条丢弃，绝不半行交叉；
+ *         ② 信号处理器（on_crash/on_timer_sig）里绝不能死等自旋锁（信号可能打断持锁线程）
+ *            ⇒ 用有界 try-lock（最多 2048 次自旋，失败整条放弃）；崩溃路径直接 best-effort
+ *            把残余缓冲写 fd，绝不因锁挂死。 */
+static volatile unsigned char g_log_lock;
+
+static int log_try_lock(void)
 {
-    if (g_logfd < 0) return;
-    if (g_logbuf_len == 0) return;
+    for (int i = 0; i < 2048; i++) {
+        if (!__atomic_test_and_set(&g_log_lock, __ATOMIC_ACQUIRE)) return 1;
+    }
+    return 0;
+}
+static void log_unlock(void) { __atomic_clear(&g_log_lock, __ATOMIC_RELEASE); }
+
+static void cgm_log_flush_locked(void)
+{
+    if (g_logfd < 0 || g_logbuf_len == 0) return;
     unsigned off = 0;
     while (off < g_logbuf_len) {
         long r = sc3(SYS_write, g_logfd, (long)(g_logbuf + off), (long)(g_logbuf_len - off));
@@ -85,14 +101,25 @@ static void cgm_log_flush(void)
     g_logbuf_len = 0;
 }
 
-/* 追加一条日志（用户态缓冲，攒满批量落盘） */
+/* 把日志缓冲一次写盘（普通路径：有界 try-lock） */
+static void cgm_log_flush(void)
+{
+    if (g_logfd < 0) return;
+    if (!log_try_lock()) return;
+    cgm_log_flush_locked();
+    log_unlock();
+}
+
+/* 追加一条日志（原子完整追加；锁争用超时则整条丢弃，绝不拼行） */
 static void cgm_log_put(const char *p, unsigned n)
 {
     if (g_logfd < 0) { return; }
-    if (n > CGM_LOGBUF_SZ) n = CGM_LOGBUF_SZ;   /* 防御：单条不可能超过 64KB */
-    if (g_logbuf_len + n > CGM_LOGBUF_SZ) cgm_log_flush();   /* 缓冲将溢出则先落盘 */
+    if (n > CGM_LOGBUF_SZ) n = CGM_LOGBUF_SZ;
+    if (!log_try_lock()) { g_werr++; return; }
+    if (g_logbuf_len + n > CGM_LOGBUF_SZ) cgm_log_flush_locked();
     for (unsigned i = 0; i < n; i++) g_logbuf[g_logbuf_len++] = p[i];
-    if (g_logbuf_len >= CGM_LOGBUF_FLUSH) cgm_log_flush();
+    if (g_logbuf_len >= CGM_LOGBUF_FLUSH) cgm_log_flush_locked();
+    log_unlock();
 }
 
 static cgm_frame_t g_ring[CGM_RING_FRAMES];
@@ -202,12 +229,12 @@ static int vfmt(char *dst, int cap, const char *f, ...) {
 
 /* ---------------- 单调毫秒（粗采样，避免每次 syscall） ---------------- */
 static unsigned now_ms(void) {
-    if ((g_ms_tick++ & 0x7F) == 0) {
-        struct { long s; long ns; } ts;
-        if (sc3(SYS_clock_gettime, 1 /*CLOCK_MONOTONIC*/, (long)&ts, 0) == 0)
-            g_ms = (unsigned)(ts.s * 1000u + (unsigned)(ts.ns / 1000000));
-    }
-    return g_ms;
+    /* ★ R587：每条日志取真实单调时钟（VDSO clock_gettime 无系统调用陷入开销）。
+     * 旧实现每 128 次才刷新 g_ms ⇒ 真机大量 ts 并列、跨线程乱序，无法计算真实阻塞时长。 */
+    struct { long s; long ns; } ts;
+    if (sc3(SYS_clock_gettime, 1 /*CLOCK_MONOTONIC*/, (long)&ts, 0) == 0)
+        __atomic_store_n(&g_ms, (unsigned)(ts.s * 1000u + (unsigned)(ts.ns / 1000000)), __ATOMIC_RELAXED);
+    return __atomic_load_n(&g_ms, __ATOMIC_RELAXED);
 }
 
 static void cgm_lvl_load(void);
@@ -652,24 +679,27 @@ extern void cgm_kernel_periodic(void) __attribute__((weak));
 
 static void cgm_tick(void)
 {
-    unsigned m = g_ms;
-    /* ★★★ R335（街机整机重启取证）：每 1s 强制 flush 一次 trace 缓冲。
-     * 背景：第 26 轮整机重启后 trace 停在 93080ms——64KB 缓冲里的尾部事件
-     * （按键/街机进入）随断电丢失 ⇒ 街机现场无 trace。
-     * 每 1s flush ⇒ 断电最多丢 1s（60 次/分钟 syscall，远低于原写风暴 1.1万/分）。
-     * ★★★ R340（28 轮盲区根修）：flush 之后必须 **fdatasync**。
-     * 铁证：28 轮 diag 产物不含本段（reset 回 R334 丢了 R335），trace 止于 OpenZipU
-     * 的 fseek(EOCD)；26 轮 crash.txt **0 字节** = on_crash 被调用但内容只在 vfat page
-     * cache。机制：rkgame 崩 ⇒ icube v1.3 看门狗 ≤2s 内 killall+execl 重拉 rkgame
-     * （反编译已核对，非整机 reboot）⇒ 用户断电取卡 ⇒ page cache 全丢。
-     * 只 write 不 fdatasync 仍会丢 ⇒ 这里补 fdatasync。 */
+    unsigned m = now_ms();
+    /* ★ R587 时序抖动根治（保留 R335/R340 防丢证据，但移走每 1 秒业务线程里的同步 SD 闪存刷写）：
+     * 旧实现每 1000ms 在调用者线程（主菜单/手柄/缩略图线程）上下文里执行
+     * `cgm_log_flush() + SYS_fdatasync(g_logfd)`。VFAT SD 的 fdatasync 是同步块设备落盘，
+     * 62号用户把 diag 直接当 rkgame 跑 ⇒ 每秒至少一次、且高频写时更密的同步 SD IO 抖动，
+     * 直接卡住进而在忙等循环里放大卡顿。
+     * 机制修正：
+     *   · 每 1s 只做 `SYS_write`（用户态 64KB 缓冲 → 内核 page cache）：
+     *     rkgame 崩溃/被看门狗 kill 重拉时**内核 page cache 不丢**，新进程照常能读到（这正是
+     *     28 轮丢日志的真实死因——用户态缓冲没落 page cache，不是 page cache 没落闪存）；
+     *   · `SYS_fdatasync` 降频到每 15s 一次兜底断电窗口；崩溃/信号退出路径（on_crash /
+     *     on_timer_sig）仍照常立即 flush + SYS_sync，不损失崩溃现场持久化。 */
     {
         static unsigned g_last_flush;
+        static unsigned g_last_fsync;
         if ((int)(m - g_last_flush) >= 1000) {
             g_last_flush = m;
-            if (g_logbuf_len) {
-                cgm_log_flush();
-                sc3(SYS_fdatasync, g_logfd, 0, 0);
+            cgm_log_flush();
+            if ((int)(m - g_last_fsync) >= 15000 || g_last_fsync == 0) {
+                g_last_fsync = m;
+                if (g_logfd >= 0) sc3(SYS_fdatasync, g_logfd, 0, 0);
             }
         }
     }
@@ -857,15 +887,18 @@ static void dump_stall(void)
       if (s2 >= 0) { char t[4096]; long k2; while ((k2 = sc3(SYS_read, s2, (long)t, (long)sizeof(t))) > 0) wraw(fd, t, (unsigned)k2); sys_close(s2); } }
     wstr(fd, "=== END STALL ===\n");
     sys_close(fd);
-    /* 同时在 trace.log 留一行，便于按时间轴对齐 */
-    if (g_logfd >= 0) { cgm_log_put("  ## STALL detected -> stall.txt\n", 33); cgm_log_flush(); }
+    /* 同时在 trace.log 留一行，便于按时间轴对齐（信号上下文安全路径） */
+    if (g_logfd >= 0) { cgm_log_put("  ## STALL detected -> stall.txt\n", 33); }
     g_stall_dumped = 1;
 }
 
 static void on_crash(int sig, siginfo_t *si, void *uc_)
 {
-    /* ★ R332：崩前先把缓冲里的 trace 落盘（异步安全：只 SYS_write，不碰 malloc/锁） */
-    cgm_log_flush();
+    /* ★ R587：信号上下文无锁落盘（若锁空闲则借锁写出清零；锁忙直接 best-effort 写当前缓冲） */
+    if (g_logfd >= 0 && g_logbuf_len > 0) {
+        if (log_try_lock()) { cgm_log_flush_locked(); log_unlock(); }
+        else { unsigned bl = g_logbuf_len; if (bl > CGM_LOGBUF_SZ) bl = CGM_LOGBUF_SZ; wraw(g_logfd, g_logbuf, bl); g_logbuf_len = 0; }
+    }
     int fd = sys_open(CGM_DIAG_ROOT "/crash.txt", 0x0001 | 0x0040 | 0x0200 | 0x0100, 0644);
     char b[512]; int n;
     unsigned m = now_ms();
@@ -969,10 +1002,13 @@ static void on_timer_sig(int sig, siginfo_t *si, void *uc)
     char b[160]; int n = 0;
     n += vfmt(b + n, (int)sizeof(b) - n,
               "  ## SIGNAL sig=%d (%s) -> forward default action\n", sig, signame(sig));
-    /* ★ R332：先落缓冲日志再写这行，最后 flush；信号会终止进程，缓冲里的是崩前铁证 */
-    cgm_log_flush();
+    /* ★ R587：信号上下文无锁落盘（绝不自旋死等锁） */
+    if (g_logfd >= 0 && g_logbuf_len > 0) {
+        if (log_try_lock()) { cgm_log_flush_locked(); log_unlock(); }
+        else { unsigned bl = g_logbuf_len; if (bl > CGM_LOGBUF_SZ) bl = CGM_LOGBUF_SZ; wraw(g_logfd, g_logbuf, bl); g_logbuf_len = 0; }
+    }
     wraw(g_logfd, b, (unsigned)n);
-    cgm_log_flush();
+    if (g_logfd >= 0) sc3(SYS_fdatasync, g_logfd, 0, 0);
     sc3(SYS_sync, 0, 0, 0);                             /* R340：转发前 page cache 落盘 */
     sc4(SYS_rt_sigaction, sig, 0, 0, 8);                 /* 恢复默认动作 */
     sc3(SYS_tgkill, (long)sc3(SYS_getpid, 0, 0, 0),

@@ -268,19 +268,23 @@ gh_uint ReadUSBJoy(int param_1)
             *(gh_uint *)(&joy_key_tmp + param_1 * 4) = uVar3 | 0x40;
             return uVar3 | 0x40;
         }
+        /* ★ R587：0x40/0x48 组按原厂机器码 0xc50c..0xc58c 修正（原为抄错的 UP/DOWN 0x50/0x10/0x40）。
+         *   机器码铁证（golden/factory.rkgame.bin 0xc50c）：
+         *     bic r0, r0, #0xa0 / orrlt r0, r0, #0x80 / orrgt r0, r0, #0x20（阈值 -0x58ef / 0x58ef）
+         *   与原厂 `ReadUSBJoy` C 文件 FUN_0000c150 完全一致。 */
         if ((uVar3 == *(gh_uint *)(USB_Table + iVar1 + 0x40)) ||
             (uVar3 == *(gh_uint *)(USB_Table + iVar1 + 0x48))) {
-            uVar3 = *(gh_uint *)(&joy_key_tmp + param_1 * 4) & ~0x50;
+            uVar3 = *(gh_uint *)(&joy_key_tmp + param_1 * 4) & ~0xa0;
             *(gh_uint *)(&joy_key_tmp + param_1 * 4) = uVar3;
             if (rj_ev_value < -0x58ef) {
-                *(gh_uint *)(&joy_key_tmp + param_1 * 4) = uVar3 | 0x10;
-                return uVar3 | 0x10;
+                *(gh_uint *)(&joy_key_tmp + param_1 * 4) = uVar3 | 0x80;
+                return uVar3 | 0x80;
             }
             if (rj_ev_value < 0x58f0) {
                 return uVar3;
             }
-            *(gh_uint *)(&joy_key_tmp + param_1 * 4) = uVar3 | 0x40;
-            return uVar3 | 0x40;
+            *(gh_uint *)(&joy_key_tmp + param_1 * 4) = uVar3 | 0x20;
+            return uVar3 | 0x20;
         }
         if ((uVar3 == *(gh_uint *)(USB_Table + iVar1 + 0x50)) ||
             (uVar3 == *(gh_uint *)(USB_Table + iVar1 + 0x58))) {
