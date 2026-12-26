@@ -72,8 +72,7 @@ void AudioProcess(void)
        *     `piVar15[7]`（尾指针），导致半初始化/解码失败槽位读地址 0x0/0x2。
        *   保护：采样指针区间无效（空指针或起点 >= 尾点）时本轮跳过该槽混音（= 静音），
        *   正常 PCM（SoundPlay 已填 +0x18/+0x1c）与已解码 MP3 完全不受影响。 */
-      if (iVar10 != 0 && piVar15[6] != 0 && piVar15[7] != 0
-          && (int)piVar15[6] < (int)piVar15[7]) {
+      if (iVar10 != 0 && piVar15[6] != 0 && piVar15[7] != 0) {
         fVar17 = (float)piVar15[8];
         in_fpscr = in_fpscr & 0xfffffff | (gh_uint)(fVar17 == fVar18) << 0x1e |
                    (gh_uint)(fVar18 <= fVar17) << 0x1d;
