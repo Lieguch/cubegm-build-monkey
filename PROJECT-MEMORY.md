@@ -109,3 +109,51 @@ int           cgm_evdev_btn_count(int slot);// 枚举出的按键个数
 | evdev 即插即用门禁 | **建立完成**：正向 294 绿 / 反向 92 红 |
 | QEMU 启动链 | 可复跑（`tools/bootchain.sh` / `tools/pnp_qemu.sh`）|
 | 待办 | ① 把 pnp 门禁接入 CI（仅正式构建时）② 真机复验 R518 拔插 ③ SRAM 链回归 |
+
+
+## 八、R587（2026-12-26，62号日志机制级修复，已交付待 63 号真机验收）
+
+### 62号根因（trace 116MB 全量 + 原厂机器码 + kernel joydev 源码）
+- **1拖2 肩键对调**：slot0（0810:0001）12 键 0x120..0x12b，profile 366 写 l=6 r=7 l2=4 r2=5
+  ⇒ 0x124/0x125 出 L2/R2、0x126/0x127 出 L1/R1；原厂 `joystick.zip` 的 `0810_0001_0110`
+  = `Y,B,A,X,TL1,TR1,TL2,TR2,SELECT,START,0,0,0,0,0,0,0,1,4,5` ⇒ 序号4/5=L1/R1、6/7=L2/R2，
+  方向组 USB_Table[16..19]=0,1,4,5 覆盖 ABS_X/Y 与 HAT0X/Y。原厂表才对。
+- **slot1 伪 R2**：R586 位置兜底补空在 pr!=NULL 也跑，把 BTN_MODE(0x13c)→L2(0x100)、
+  BTN_THUMBL(0x13d)→R2(0x200) 填进 profile 237 留给轴扳机(l2_ax=+2 r2_ax=+5)的空槽
+  （trace ts=46647 铁证）。
+- **卡顿/音效延迟**：zip 每次 Find 从第 0 项线性 fseek+十余次 fread（62号 75.9万 fseek、
+  37.8万 fread、37.9万 ZIPNAME；Open→Close 121 次中位 461ms 最大 2190ms；_001.raw
+  200,656 次比较 0 命中）；缩略图线程每 ~1.07s 重扫；主菜单
+  `while (DisplayThumbnailflag & 8) usleep(1000)` 忙等（最长连续 5310 次，硬下界 ≥5.31s，
+  期间不读手柄不调 SoundPlay）；空闲 slot2/3 因 !any_free 写反 + topology_changed 无 watch
+  恒真每 ~0.5s 全扫 /sys/class/input（111 次 RESCAN slot2）；且 62号实际把 rkgame.diag
+  当 rkgame 跑（diag 自身无锁日志/128 次缓存时间戳/每 1s fdatasync 放大卡顿）。
+- **QEMU ambig 抓到的历史崩溃**：AudioProcess `ldrh [r2,#2]` r2=0，SoundPlay MP3 分支
+  先写 SoundPlayer[slot] 非空再写 +0x18/+0x1c=0，Mp3DecodeLoop 提前 return 不填 +0x18。
+
+### R587 修复（提交 648f3fce → 84df3880 → 48ea7f9 → 71ba874，本地未 push）
+- `evdev_gamepad.c`：原厂 joystick.zip 标定优先（`<vid>_<pid>_<ver>`→`<vid>_<pid>`，
+  buttontoi 值；按键按 kernel joydev.c keymap 序号；轴按 absmap + joydev_correct +
+  原厂 0xc400 四组方向阈值 -0x58ef/+0x58f0）；位置兜底仅 pr==NULL && !use_fcfg；
+  热插拔仅 inotify + 开机≤3 次有界补扫；版本探针 0x1e01 b=0x587；
+  `CGM_DISABLE_FCFG=1` / `CGM_JOYSTICK_ZIP` 测试钩子。
+- `readusbjoy_evdev.c`：0x40/0x48 方向掩码修为原厂 ~0xa0、0x80/0x20。
+- `unzip.cpp`：unz_s 中央目录内存索引（pos_cd 基址必须 = offset_central_dir；unzClose 释放；
+  32 位 TUnzip 仍 0x240；Find/Get/Unzip O(1) 定位 0 步进；ZIPNAME 逐候选探针移除）。
+- `mui_DisplayThumbnail.c`：16 桶 seq_mask 负缓存 + 像素缓存；修 R326 残留 seq=1 盖
+  menu.raw；源左/上=0（机器码 0x150c8/0x150cc）；'T' 探针。
+- `cgm_diag.c`：日志有界 try-lock 整行追加；now_ms 每次 CLOCK_MONOTONIC；1s write +
+  15s fdatasync（崩溃仍 sync）；新增 'P' 轮询停滞探针。
+- `AudioProcess.c`：槽位 +0x18/+0x1c 任一为 NULL 则跳过混音。
+- 门禁：evdev3_test 连续 BTN_MISC+k 注册、按 btn_code[pos] 注入、EV3_MODE=joyzip；
+  evdev3_assert 新增 --no-probe（formal ambig/nonpad 无 tag=K 时跳过位域仅断言行为）。
+
+### R587 交付指纹（已换装 `_sdcard_drop/latest_sram/cubegm/`，旧版备份 `build/r586_backup/`）
+- `rkgame` 5,486,136 B sha256=4be3d21593626db41bff6bd71ce2217e2dc4b552df206f0a95652ff5fbbf6223
+- `rkgame.diag` 5,553,988 B sha256=ec258d87e8ae954621014d05d90c43bb5c2f1e0557f798440801e4e6b88e2100
+- 构建收据：CGM_UPGRADE=both，git_sha=48ea7f9，built=2026-12-26T11:20:33Z；交付说明 `_sdcard_drop/DELIVERY-R587.txt`。
+- 验证：test_evdev_60 71/71 ×2 ABI；test_unzip_cache 17/17 ×2；test_thumbnail_cache 7/7 ×2；
+  test_audio_guard 2/2 ×2；5/5 变异转红；62号事件 A/B 回放修正三处；
+  QEMU diag 4 趟全 PASS rc=0；QEMU formal 4 趟全 PASS rc=0。
+- ★ 62号教训：用户把 diag 当 rkgame 跑，验收卡顿/音效必须用正式版 rkgame；
+  diag 仅按需临时使用。待 63 号真机日志。

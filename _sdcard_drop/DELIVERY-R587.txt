@@ -1,0 +1,173 @@
+================================================================
+DELIVERY-R587  (2026-12-26)  62号机制级修复：原厂标定优先 / 轴扳机空槽不填 / zip索引与缩略图缓存 / 热插拔收敛 / 音频空指针防护
+================================================================
+
+一、62号全量分析结论（trace.log 116,854,556 B / 1,619,885 行 + env/maps/proc）
+
+  【G1 · 1拖2 肩键 L1/L2、R1/R2 对调】
+    - 62号 slot0（0810:0001，event1+event2 合并 P1）：12 键能力位 = 0x120..0x12b，
+      绝对轴 = ABS_X/Y/Z/RZ + ABS_HAT0X/HAT0Y；VER 探针 = 0x110。
+    - 官方 controller_db profile 366（Twin USB Joystick）：l=6 r=7 l2=4 r2=5
+      ⇒ 序号 4/5（0x124/0x125）出 L2/R2，序号 6/7（0x126/0x127）出 L1/R1。
+      62号 trace 逐事件证实：0x124→TL2(0x100) 23 次、0x126→TL1(0x400) 15 次。
+    - 但原厂 SD 卡 joystick.zip 内建标定 0810_0001_0110 原文：
+        Y,B,A,X,TL1,TR1,TL2,TR2,SELECT,START,0,0,0,0,0,0,0,1,4,5
+      即序号 4/5 = L1/R1、6/7 = L2/R2，面键 Y,B,A,X 与 8/9 SELECT/START 和用户
+      已认可的面键一致；方向轴组（USB_Table[16..19] = 0,1,4,5）同时覆盖左摇杆
+      (ABS_X/Y) 与十字帽 (ABS_HAT0X/Y)。⇒ 第三方 profile 的肩键序号与本机物理
+      布局不符，原厂内建标定才是正确表。
+    - 官方 joydev 映射（kernel v4.4 drivers/input/joydev.c）：
+      keymap 先遍历 BTN_JOYSTICK(0x120)..KEY_MAX、再 0..0x1f ⇒ 0x120..0x12b = js 按键 0..11；
+      absmap 按全部 absbit 升序编号（slot0: X=0,Y=1,Z=2,RZ=3,HAT0X=4,HAT0Y=5）。
+
+  【G2 · slot1（045e:028e）伪 R2 / 潜在伪 L2】
+    - profile 237 用轴扳机 l2_ax=+2 r2_ax=+5（ABS_Z/ABS_RZ），故 l2/r2 槽在
+      rk_by_keycode 中留空（occupied 视为空槽）。
+    - R586「位置兜底补空」在 pr!=NULL 时也运行：把未声明键 BTN_MODE(0x13c)→L2(0x100)、
+      BTN_THUMBL(0x13d)→R2(0x200)。62号 trace ts=46647 铁证：
+        IOEV tag=E a=0x00001b01 b=0x013d0001   (按下 THUMBL)
+        IOEV tag=E a=0x00001e01 b=0x00000200   (slot1 s->key = 0x200 = R2)
+    - 机制错：有 profile 时不应把 profile 未声明的键塞进轴扳机预留空槽。
+
+  【G3 · 系统卡顿频繁 + 按键效果音阻塞后集中释放】
+    - zip 线性扫描（实测绝对次数，严格整行正则过滤无锁拼接坏行后统计）：
+        IO fseek 759,941 行（752,154 在同一 FILE* 0xb2e006b8）
+        IO fread 380,217 行；ZIPNAME 候选比较 378,711 行；ZIPOPEN 138 次
+        _000.dat（213,233,573 B）打开 77 次；_002.dat（240,935,839 B）打开 45 次
+        OpenZip→CloseZip 共 121 次：中位 461ms、最大 2190ms，常见 1.2–1.6s
+        ZIPNAME 中 _001.raw 搜索 200,656 次、命中 0 次（_000.raw 命中 119 次）
+      每次 Find 都从中央目录第 0 项起逐条 fseek + 十余次小 fread；Get/Unzip 又
+      按 num_file 步进数千次。
+    - 缩略图线程每 64 拍×16.67ms ≈ 1.07s 重入一次；_000.raw 命中后 seq 递增为 1，
+      下一拍找 _001.raw 全表 miss（3905 项），循环回来再扫 _000.raw。
+    - 主线程在翻页/换光标/进出菜单把 DisplayThumbnailflag 置 3，随后在
+      `while ((DisplayThumbnailflag & 8) != 0) usleep(1000)` 忙等（mui_type/
+      mui_recent/mui_shoucang/mui_search 等未插桩路径）；忙等期间既不读手柄
+      也不调用主菜单线程的 SoundPlay(1, mui_Effect1)。62号实测连续 usleep(1000)
+      最大一段 5,310 次（每次 ≥1ms ⇒ 硬下界 ≥5.31s），其后 1,886 / 846 / 677 次；
+      该窗口内 fd9 EVIOCGKEY 间隔日志跨度 3344ms（log-ts），手柄轮询整体停摆。
+    - 手柄轮询线程内：已识别两只手柄后，空闲 slot2/3 仍每 ~0.45–1.0s 全量
+      pad_discover()（遍历 /sys/class/input、open event0..3、EVIOCGBIT/EVIOCGID），
+      62号 111 次 RESCAN slot2、109 次全量 open+EVIOCGBIT 突发，单次 75–170ms，
+      inotify 事件 0 次；根因是 !any_free 判断写反 + topology_changed 在无 watch 时恒真。
+    - 诊断版放大：62号 env/maps 与 trace 内容证明用户把 rkgame.diag 的内容放在
+      了 rkgame 文件名下运行（含 ZIPNAME/IO fseek 探针、-finstrument-functions）。
+      diag 自身缺陷：cgm_log_put 无锁（多线程半行拼接，如 "TM usleep 1000006b8"）、
+      now_ms 每 128 次才刷新一次（时间戳并列/乱序）、每 1s 在业务线程同步 fdatasync
+      （VFAT SD 卡写放大）。这些把卡顿显著放大，但 zip 线性扫描与主线程忙等是
+      正式版同样存在的机制问题，不能靠换正式版掩盖。
+
+  【G4 · QEMU ambig 趟抓到的历史潜伏崩溃（非 R587 引入）】
+    - 串口 shim 报 SIGSEGV @0x00000002，pc=0x5d7ab8（AudioProcess 内 ldrh [r2,#2]），
+      栈返回 0x5d7d94（mui_SoundplayThread 的 bl AudioProcess 后一条）。
+    - 机制链：SoundPlay 的 MP3 分支先写 SoundPlayer[slot] 非空，再写 +0x18/+0x1c=0；
+      Mp3DecodeLoop 在 MP3Decode()!=0 或 piVar4[4]!=0 的提前 return 路径不写 +0x18；
+      AudioProcess 混音循环只判 *piVar15!=0 就解引用 piVar15[6]/[7]（采样起止指针）。
+
+二、R587 修复（全部为机制级，不写死任何手柄型号）
+
+  1. evdev_gamepad.c — 原厂内建标定优先（复用原厂 GetJoystickConfig 机制）
+     - 读取 SD 卡 joystick.zip（CGM_JOYSTICK_ZIP 可覆盖，否则 work_path/joystick.zip、
+       /sdcard/cubegm、/mnt/sdcard/cubegm）；按原厂机器码 0x29d48 顺序先查
+       <vid>_<pid>_<ver>、再查 <vid>_<pid>；文本 token 经 buttontoi 转 RK 位。
+     - 命中后：按该接口 joydev keymap 序号取 USB_Table[0..11]；轴按 joydev absmap
+       序号 + joydev_correct + 原厂 0xc400 方向组（水平 ~0xa0→0x80/0x20，垂直
+       ~0x50→0x10/0x40，第二组 ~0x5000→0x1000/0x4000 与 ~0xa000→0x8000/0x2000），
+       阈值 -0x58ef / +0x58f0 与原厂机器码逐字一致。无标定条目设备仍走 controller_db。
+     - 位置兜底补空限定为 pr==NULL && !use_fcfg；有 profile 时仅用 profile 声明槽位 +
+       标准 BTN_* 直映（含 BTN_DPAD_*），不再把 BTN_MODE/BTN_THUMBL 填进轴扳机空槽。
+     - 热插拔：仅 inotify epoch 变化触发重发现；无可用 pad 时开机最多 3 次有界补扫，
+       稳态空闲 slot 不再周期扫 /sys/class/input；删除每个节点 10 word 的 RARCH_LOG 刷屏。
+     - 版本标识探针：a=0x00001e01 b=0x00000587。
+     - 附带修 readusbjoy_evdev.c 的 0x40/0x48 方向掩码（原写成 ~0x50/0x10/0x40，
+       与 0xc50c 机器码 ~0xa0/0x80/0x20 不符）。
+
+  2. xunzip/unzip.cpp — 中央目录内存索引
+     - unz_s 内新增中央目录索引（pos_cd 以 offset_central_dir 为基，与 unzGoToFirstFile
+       语义一致；缓存条目名 + 完整 unz_file_info/inner），首次 Locate/Get 时惰性一次性
+       顺序读取建索引，unzClose 释放；TUnzip 32 位尺寸仍 0x240。
+     - unzLocateFile 在内存中按原 unzStringFileNameCompare（含 iCaseSensitivity）匹配，
+       找到/未找到的 num_file/pos_in_central_dir/cur_file_info/current_file_ok 恢复语义 1:1；
+       TUnzip::Get / TUnzip::Unzip 直接 O(1) 定位，紧随的 while(num_file<index) 步进 0 次。
+     - ZIPNAME 逐候选探针取消（改为每次 Find 一行汇总），杜绝 diag 日志自爆。
+     - 实测：真实 joystick.zip 首次 Find 仅 4 次 fseek + 78 次 fread；50 次随机
+       Find+Unzip 共 250 次 fseek（旧线性路径约 50 万次）。
+
+  3. mui_DisplayThumbnail.c — 缩略图负缓存 + 像素缓存
+     - 按 (file_idx, seq) 16 桶 seq_mask 负缓存「该序号无缩略图」，命中即回退 _000.raw；
+       缓存最近一次成功解码的 w*h*2 像素，周期重入 0 次 fopen/Find/Unzip。
+     - 修正 R326 遗留缺陷：_001 miss 后未把 DAT_003af280 归零，导致后续拍用 menu.raw
+       盖掉缩略图；现与工厂 seq 转移（_000 画出后置 1，_001 miss 回退 _000）一致。
+     - 源左/源上按原厂机器码 0x150c8/0x150cc 归 0；新增 'T' 耗时/命中探针。
+
+  4. cgm_diag.c — 诊断仪自身加固
+     - cgm_log_put/flush 加异步安全有界 try-lock（原子整行追加，不拼接；信号处理不挂死）。
+     - now_ms 每次取 CLOCK_MONOTONIC（不再 128 次缓存），时间戳单调可对齐。
+     - 每 1s write 落 page cache 保断电可读；fdatasync 降为每 15s（崩溃信号仍 flush+sync）。
+     - 新增不限次数的轮询间隔停滞探针 'P'（仅超阈值时打点）与缩略图 'T' 探针。
+
+  5. AudioProcess.c — 空采样指针防护
+     - 仅当槽位 +0x18/+0x1c 均非空才混音，否则该槽本轮按静音跳过；正常 PCM 与已解码
+       MP3 行为不变。修 QEMU ambig 趟 SIGSEGV @0x2。
+
+  6. 门禁装置与断言（tools/evdev3_test.c / evdev3_assert.py / upgrade_gate_qemu.sh）
+     - 随机手柄注册连续 BTN_MISC+k（k<0x30），与 btn_code 序号位置严格对齐，
+       且不被 pr_max_pos 误丢弃、无 fallback 干扰；注入改为 btn_code[pos]。
+     - 新增 EV3_MODE=joyzip：0810:0001 ver=0x0110、0x120..0x12b + X/Y/Z/RZ/HAT，
+       断言 L1/R1/L2/R2 全位域 0->1->0。
+     - 随机 fixture 排除 joystick.zip 已拥有的 VID:PID，避免与 controller_db 断言冲突。
+     - formal 产物（无探针）ambig/nonpad 走 --ambig/--nonpad --no-probe：
+       仍断言 slot0/profile/名称/设备创建/注入/无崩溃，只跳过 tag=K 位域检查。
+
+三、交付文件（覆盖 SD 卡 cubegm/ 下同名文件；原厂其余文件一律不动）
+
+  rkgame        5,486,136 B  sha256=4be3d21593626db41bff6bd71ce2217e2dc4b552df206f0a95652ff5fbbf6223
+  rkgame.diag   5,553,988 B  sha256=ec258d87e8ae954621014d05d90c43bb5c2f1e0557f798440801e4e6b88e2100
+  controller_db.txt 不变  sha256=f14edcfd58f3ad6a8f87278813ac4515026e690a34a722441a0acedb6fbbb8a4
+
+  构建收据：CGM_UPGRADE=both，git_sha=48ea7f9，built=2026-12-26T11:20:33Z。
+  本地最终提交 71ba874（仅在构建后改了 tools 断言脚本，src 未变；未 push）。
+
+四、真机验收（63 号判据）
+
+  ★ 重要：62号实际运行的是把 rkgame.diag 覆盖成 rkgame 的诊断版（116MB trace），
+    其日志开销/无锁竞争/每秒 fdatasync 本身会放大卡顿。本轮验收卡顿与音效请务必用
+    正式版：把 `_sdcard_drop/latest_sram/cubegm/rkgame`（5,486,136 B）拷到 SD 卡
+    `/mnt/sdcard/cubegm/rkgame`；`rkgame.diag` 仅在需要抓 trace 时临时改名使用，用完换回。
+
+  版本核对（仅 diag trace 有探针）：`IOEV tag=E a=0x00001e01 b=0x00000587`。
+
+  T1（1拖2 肩键）：插 0810:0001 接收器，按物理 L1/R1/L2/R2：
+      0x124→L1(0x400)、0x125→R1(0x800)、0x126→L2(0x100)、0x127→R2(0x200)；
+      十字帽与左摇杆方向应均可导航（原厂 USB_Table 方向组 0/1/4/5）。
+  T2（1拖1 伪键）：045e:028e 按摇杆键 THUMBL/THUMBR 与 BTN_MODE，不应再出现
+      R2(0x200)/L2(0x100)；A/B/X/Y、SELECT/START、L1/R1、十字键、扳机轴应正常。
+  T3（卡顿/按键音）：菜单翻页、切目录、连按方向/确认 —— 正式版应无长阻塞；
+      若仍卡顿，用 diag 抓 trace，关注新增 'T'（缩略图是否命中缓存/耗时）与 'P'
+      （轮询间隔停滞）探针及 `IO fseek`/`ZIPOPEN` 次数。
+  T4（取日志）：需要分析时用 rkgame.diag 跑同一组操作，关机取 trace.log 与 env.txt。
+
+五、本轮验证证据
+
+  | 项 | 结果 |
+  |---|---|
+  | 离线单测 test_evdev_60.c（含真实 TUnzip + 真实 buttontoi） | x86_64 **71/71 PASS**；ARM32(qemu-arm) **71/71 PASS** |
+  | 离线单测 test_unzip_cache.cpp（PK + WQW 0xe5 容器 + 真实 joystick.zip） | **17/17 PASS** × 2 ABI（首 Find 4 fseek 建索引；50 次 Find+Unzip 250 fseek） |
+  | 离线单测 test_thumbnail_cache.c | **7/7 PASS** × 2 ABI（周期重入 0 开包 0 Find，回退/切换像素一致） |
+  | 离线单测 test_audio_guard.c | **2/2 PASS** × 2 ABI（+0x18=0 不再崩；正常 PCM 推进指针） |
+  | 变异注入自证 | 5/5 全部转红：关原厂表(C9)、有 profile 位置兜底(C10)、恢复空闲槽重扫(C12)、恢复兜底复活(C9)、绕过 zip 索引(zip 性能断言) |
+  | 62号真实事件流 A/B 回放 | slot0 0x124: R586→L2(0x100) 34 拍，R587→**L1(0x400)** 34 拍；0x126: R586→L1 21 拍，R587→**L2(0x100)** 21 拍；slot1 0x13d: R586→R2(0x200) 4 拍，R587→**0** |
+  | InstaBox QEMU 门禁 diag（4 趟） | 主趟位域 PASS / ambig PASS / nonpad PASS / joyzip **12/12 探针 PASS**，总 rc=0 |
+  | InstaBox QEMU 门禁 formal（4 趟） | 主趟 PASS / ambig PASS / nonpad PASS / joyzip PASS，总 rc=0（ambig/nonpad 为无探针版断言） |
+  | 产物静态核对 | formal 不含 ZIPNAME / cgm_probe_cmp 字符串；diag 含；sha256 与远端逐字节一致 |
+
+六、说明（不隐瞒）
+  1. 62号中 10 秒级按键音阻塞的精确逐毫秒峰值未能被旧 diag 的 128 次缓存时间戳直接圈出；
+     本轮能给的硬证据是连续 5,310 次 usleep(1000)（硬下界 ≥5.31s）与 3.34s 手柄零轮询
+     窗口，以及 121 次 0.46–2.19s 的 zip 打开/扫描。R587 已从机制上消除这些来源，
+     并在 diag 增加 'T'/'P' 探针，若 63 号仍复现可一轮读出精确耗时。
+  2. 原厂 joystick.zip 标定对 0810:0001 的 0x12a/0x12b 两项为 "0"（不映射），
+     与用户已认可的面键/肩键/START/SELECT 十键一致；若该型号另有未在表中的物理键，
+     需下轮按 63 号日志再核对。
+  3. 正式版不含探针，无法在设备上直接看到位域；验证按键映射优先用行为观察，
+     需要逐位证据时临时换 rkgame.diag。
