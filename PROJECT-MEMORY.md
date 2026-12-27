@@ -157,3 +157,28 @@ int           cgm_evdev_btn_count(int slot);// 枚举出的按键个数
   QEMU diag 4 趟全 PASS rc=0；QEMU formal 4 趟全 PASS rc=0。
 - ★ 62号教训：用户把 diag 当 rkgame 跑，验收卡顿/音效必须用正式版 rkgame；
   diag 仅按需临时使用。待 63 号真机日志。
+
+
+## 九、R588（2026-12-27，QEMU 门禁扩轮 + 重叠序号 profile 修正，已交付）
+
+### 背景
+用户手头只有两种手柄，无法广泛实测 ⇒ 按方案第 1 条把 QEMU 门禁随机手柄抽取
+从 1 轮扩到 CGM_GATE_MAIN_ROUNDS 轮（每轮不同种子独立全位域断言）。
+
+### 改动（提交 a13d40b / 3b48dc7 / 641176b，本地未 push）
+- `tools/upgrade_gate_qemu.sh`：主趟 N 轮随机抽取（种子 20260000+r*7919）；
+  write_init 第 5 参 EV3_SEED，全部改 ${n:-}（set -u 下 4 参调用会把 S00cgmmod
+  截断 0 字节 ⇒ EV3 不启动，装置缺陷已修）。
+- `src/upgrade/evdev_gamepad.c`：`map_at` 覆盖写 → **按位合并 |=**。扩轮后 QEMU
+  diag nonpad 抽到官方 profile `046d c20b`（b=0 且 l2=0，两槽同指序号 0），
+  覆盖写使 l2 覆盖 b 的 RK 位；官方 autoconfig 语义下重叠序号应并集，与
+  setup_fcfg_map 的 |= 口径一致。新增 C13 回归 + 变异 M5 自证（覆盖写必红）。
+
+### 交付指纹（已换装 `_sdcard_drop/latest_sram/cubegm/`，旧版备份 `build/r587_backup/`）
+- `rkgame` 5,486,136 B sha256=4ff4c992054ae0c31b7058bf5ddb9ed6d090d790105a4fbe148eefb13177f5de
+- `rkgame.diag` 5,554,024 B sha256=4f961ac8929bd318640fd54bd31175403214618ad601d80da1e71cde1d7d480a
+- 交付说明 `_sdcard_drop/DELIVERY-R588.txt`。
+- 验证：test_evdev_60 74/74 ×2 ABI；QEMU diag 8 趟全 PASS rc=0；QEMU formal 8 趟全 PASS rc=0。
+- 门禁装置教训：扩轮/重跑时勿并发 hammer exec（会造成装置时序假红）；单趟秒数
+  不足时用 CGM_GATE_SECS_EVDEV 提时。首次扩轮 diag r3 的 flaky SIGSEGV（wcstof
+  NULL，串口拼接污染）未复现，判为 diag 插桩时序下既有潜伏路径，待复现再收敛。

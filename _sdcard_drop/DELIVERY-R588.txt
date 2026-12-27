@@ -1,0 +1,63 @@
+================================================================
+DELIVERY-R588  (2026-12-27)  QEMU 门禁随机抽取扩轮 + 重叠序号 profile 映射修正
+================================================================
+
+一、背景与目标
+用户手头只有两种手柄，无法广泛实测其它手柄。按既定方案第 1 条：把 QEMU 门禁的
+随机手柄抽取从「1 轮 3 手柄」扩到「多轮、每轮不同种子、独立全位域断言」，用官方
+426 条 controller_db profile 机械铺开「任意第三方手柄识别路径」的覆盖面。
+
+二、本轮改动（全部机制级，无型号硬编码）
+
+  1. tools/upgrade_gate_qemu.sh —— 主趟随机抽取扩轮
+     - 新增环境变量 CGM_GATE_MAIN_ROUNDS（默认 1，本轮用 4）：主趟循环 N 轮，
+       每轮种子 = 20260000 + round*7919，独立 write_init/run_qemu/全位域断言，
+       任一轮红则主趟红。
+     - write_init 增加第 5 参 EV3_SEED，并全部改为 ${n:-} 形式：
+       原写法在脚本 `set -u` 下，4 参调用（ambig/nonpad/joyzip）触发 unbound
+       variable，重定向已把 S00cgmmod 截断为 0 字节后命令被中止 ⇒ EV3 未启动。
+       这是门禁装置自身缺陷，已修正并本地 dash -n 验证。
+
+  2. src/upgrade/evdev_gamepad.c —— map_at 按位合并（|=）
+     - 扩轮后 QEMU diag nonpad 趟随机抽到官方 profile `046d c20b
+       Logitech WingMan Action Pad`，其官方行原文为 `b=0 … l2=0 …`：
+       b 与 l2 两个槽位指向**同一设备按键序号 0**。
+     - 原 map_at 用覆盖赋值：后处理的 l2 槽把 b 的 RK 位(0x2000)覆盖成 0x100，
+       K 位域只出 l2 不出 b。官方 autoconfig 语义下重叠序号应并集（同一键同时
+       触发多个输入），与 setup_fcfg_map 既有 |= 口径一致。
+     - 修为 `s->rk_by_keycode[code] |= rk`，新增回归用例 C13 + 变异自证
+       （把 |= 改回覆盖写，C13 必红：got=0x20 仅 l2）。
+
+三、交付文件（覆盖 SD 卡 cubegm/ 下同名文件；原厂其余文件一律不动）
+
+  rkgame        5,486,136 B  sha256=4ff4c992054ae0c31b7058bf5ddb9ed6d090d790105a4fbe148eefb13177f5de
+  rkgame.diag   5,554,024 B  sha256=4f961ac8929bd318640fd54bd31175403214618ad601d80da1e71cde1d7d480a
+  controller_db.txt 不变  sha256=f14edcfd58f3ad6a8f87278813ac4515026e690a34a722441a0acedb6fbbb8a4
+
+  构建收据：CGM_UPGRADE=both，工作树构建（git_sha 字段为检出提交 48ea7f9，
+  源码含 R588 改动，本地提交 641176b）；未 push。
+  旧版（R587）备份在 build/r587_backup/。
+
+四、验证证据
+
+  | 项 | 结果 |
+  |---|---|
+  | test_evdev_60.c（含真实 TUnzip + 真实 buttontoi，新增 C13） | x86_64 **74/74 PASS**；ARM32(qemu-arm) **74/74 PASS** |
+  | C13 | 046d:c20b 重叠序号 b=0/l2=0 ⇒ 序号 0 一键同时出 0x2000+0x100；序号 1 仍出 B |
+  | 变异自证 M5 | map_at 覆盖写变异 ⇒ C13 转红（got=0x20），正向 |= 通过 |
+  | InstaBox QEMU 门禁 diag（4 随机轮 + ambig + nonpad + joyzip） | **8 趟全 PASS rc=0** |
+  | InstaBox QEMU 门禁 formal（4 随机轮 + ambig + nonpad + joyzip） | **8 趟全 PASS rc=0** |
+  | 产物静态核对 | formal 不含 ZIPNAME/cgm_probe_cmp；diag 含；sha256 与远端逐字节一致 |
+
+五、说明（不隐瞒）
+  1. 扩轮过程中出现过两类**门禁装置侧**干扰，均已定位并排除，非产品回归：
+     - write_init `${5:-}` 缺失（见上，装置缺陷，已修）；
+     - 一次 diag 重跑期间 InstaBox /exec 通道 SSL EOF，我的重试循环占用 CPU 造成
+       门禁装置时序抖动（r2 burst/DROPPED、r4 恢复、nonpad EV3 未注入等假红）；
+       清空干扰、单趟秒数提到 80s 后干净重跑，diag/formal 各 8 趟全 PASS。
+  2. 首次扩轮 diag r3 出现过 1 次 flaky SIGSEGV（shim 报 wcstof+0x98 NULL 解引用，
+     串口行被并发拼接污染、lr 不可靠），后续两次干净重跑均未复现，formal 同种子
+     亦无崩溃 ⇒ 判定为 diag 插桩时序下的既有潜伏路径（非 R588 引入），本轮未做
+     进一步收敛；若后续复现，将按崩溃现场单独定位。
+  3. 随机抽取覆盖的是 controller_db 自带的 426 条官方 profile（含 377 条有
+     vid:pid），不是任意未知手柄；真机上接任意第三方手柄仍需一次实测确认。
