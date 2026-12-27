@@ -637,6 +637,34 @@ int main(int argc, char **argv)
             "C12 inotify 热插拔 epoch 递增 ⇒ 空闲槽仍立即执行发现扫描（未误伤即插即用）");
     }
 
+    /* C13: 重叠序号 profile（官方 046d:c20b：b=0 且 l2=0）——同一键应同时触发两个输入 */
+    printf("== C13 overlapping profile positions merge bits (046d:c20b b=0,l2=0) ==\n");
+    setenv("CGM_DISABLE_FCFG", "1", 1);
+    reset_fd_sim();
+    fdsim[9].vid = 0x046d; fdsim[9].pid = 0xc20b; snprintf(fdsim[9].name, 128, "Logitech WingMan Action Pad");
+    for (unsigned i = 0; i < sizeof(keys3)/sizeof(keys3[0]); i++) cap_key(9, keys3[i]);
+    { int mf[1] = { 9 }; setup_slot(1, mf, 1, "event1"); }
+    chk(g_slots[1].match != NULL, "C13 profile matched (046d:c20b)");
+    /* 直接按 profile 语义构造重叠：b=0 l2=0 指向同一序号（btn_code 升序 = BTN_SOUTH..BTN_TR） */
+    cgm_prof overlap;
+    memset(&overlap, 0, sizeof overlap);
+    snprintf(overlap.name, sizeof overlap.name, "Logitech%%20WingMan%%20Action%%20Pad");
+    overlap.vid = 0x046d; overlap.pid = 0xc20b;
+    overlap.btn[0] = 0;   /* b -> 序号 0 */
+    overlap.btn[6] = 0;   /* l2 -> 同一序号 0（官方行原文如此） */
+    overlap.btn[1] = 1; overlap.btn[2] = 2; overlap.btn[3] = 3;
+    overlap.btn[4] = 4; overlap.btn[5] = 5;
+    build_keycode_map(&g_slots[1], &overlap);
+    feed_ev(9, EV_KEY, BTN_SOUTH, 1); feed_ev(9, EV_SYN, SYN_REPORT, 0);
+    unsigned int k13 = poll_key(1);
+    chk((k13 & (RK_A | RK_TL2)) == (RK_A | RK_TL2),
+        "C13 序号0 一键同时出 b(0x2000)+l2(0x100)（|= 合并，后槽不覆盖前槽）");
+    printf("    got=0x%x\n", k13);
+    press_key(9, BTN_SOUTH, 0); feed_ev(9, EV_KEY, BTN_SOUTH, 0); feed_ev(9, EV_SYN, SYN_REPORT, 0); poll_key(1);
+    feed_ev(9, EV_KEY, BTN_EAST, 1); feed_ev(9, EV_SYN, SYN_REPORT, 0);
+    chk((poll_key(1) & RK_B) != 0, "C13 序号1 -> B(0x4000) 不受重叠影响");
+    press_key(9, BTN_EAST, 0); feed_ev(9, EV_KEY, BTN_EAST, 0); feed_ev(9, EV_SYN, SYN_REPORT, 0); poll_key(1);
+
     printf("== SUMMARY: pass=%d fail=%d ==\n", passes, fails);
     return fails ? 1 : 0;
 }

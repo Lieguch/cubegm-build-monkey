@@ -1055,7 +1055,7 @@ static int code_already_in_map(const slot_t *s, int code)
 static void map_at(slot_t *s, int code, unsigned int rk)
 {
     if (code >= 0 && code < (int)(sizeof s->rk_by_keycode / sizeof s->rk_by_keycode[0]) && rk)
-        s->rk_by_keycode[code] = rk;
+        s->rk_by_keycode[code] |= rk;
 }
 
 /* ★ R587：按 kernel v4.4 drivers/input/joydev.c joydev_connect 原样构建 keymap/absmap。
@@ -1166,7 +1166,9 @@ static void build_keycode_map(slot_t *s, const cgm_prof *pr)
             int pos = pr->btn[slot];
             if (!rk || pos < 0 || pos >= s->btn_n) continue;
             int code = s->btn_code[pos];
-            /* 位置已被其它槽占用时不重复写（保留先者）；直接写目标 keycode */
+            /* ★ R588：同一设备按键序号被多个槽位声明时（如 046d:c20b 官方行
+             *   b=0 且 l2=0），按官方 autoconfig 语义该按键应同时触发两个输入 ⇒
+             *   按位合并（|=），后写槽位不得覆盖先写槽位的 RK 位。 */
             map_at(s, code, rk);
         }
         /* dpad 按键序号（profile 用按钮声明方向时） */
