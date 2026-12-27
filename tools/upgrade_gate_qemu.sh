@@ -193,7 +193,7 @@ case "\$1" in
   log "--- /dev ---"; ls /dev/dri /dev/input /dev/snd 2>&1
   if [ -x /evdev3_test ]; then
     log "EV3 launch"
-    EV3_MODE=$4 EV3_SEED=$5 EV3_BURST_AT=$1 EV3_BURST_N=$2 /evdev3_test /sdcard/cubegm/controller_db.txt > /dev/console 2>&1 &
+    EV3_MODE=${4:-} EV3_SEED=${5:-} EV3_BURST_AT=${1:-} EV3_BURST_N=${2:-} /evdev3_test /sdcard/cubegm/controller_db.txt > /dev/console 2>&1 &
   fi
   ( while [ ! -f /sdcard/cubegm/_diag/trace.log ]; do sleep 1; done
     tail -c +0 -f /sdcard/cubegm/_diag/trace.log | grep -aE "tag=[EKk]|[Ss]ram|\.srm|flush|load|slot|fail|root.dat|langrisser" > /dev/console 2>&1 ) &
@@ -247,7 +247,8 @@ if [ "$MODE" = "evdev" ] || [ "$MODE" = "all" ]; then
     #   识别路径"的机械覆盖面（真机只有两块手柄，无法广泛实测，用官方库做多轮抽样）。
     MR="${CGM_GATE_MAIN_ROUNDS:-1}"
     EVRC=0
-    for ((rr = 1; rr <= MR; rr++)); do
+    rr=1
+    while [ "$rr" -le "$MR" ]; do
         SEED=$((20260000 + rr * 7919))
         LOGF="$V/boot_evdev_r${rr}.log"
         say "5.r$rr) evdev gate random pads (seed=$SEED)"
@@ -265,6 +266,7 @@ if [ "$MODE" = "evdev" ] || [ "$MODE" = "all" ]; then
         RC=$?
         echo "  evdev gate r$rr rc=$RC"
         if [ "$EVRC" -eq 0 ] && [ "$RC" -ne 0 ]; then EVRC=$RC; fi
+        rr=$((rr + 1))
     done
     echo "  evdev gate rc=$EVRC"
 
