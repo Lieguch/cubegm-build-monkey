@@ -24,6 +24,7 @@
 # 用法:  sh tools/upgrade_gate_qemu.sh <evdev|sram|all> [ELF-for-evdev]
 #   ELF 默认 build/rkgame.diag（含位域观测），或传 build/rkgame.rebuilt.elf
 # 环境:  CGM_GATE_DIR（工作目录，默认 /tmp/cgm_gate）；CGM_GATE_SECS（单趟 QEMU 秒，默认 46/200）
+#        CGM_GATE_MAIN_ROUNDS（主趟随机手柄抽取轮数，默认 1；每轮不同种子独立断言）
 # 红线:  不改原厂任何文件；本脚本只读复用 bootchain/assets 与 golden/。
 # ============================================================================
 set -u
@@ -169,7 +170,7 @@ open(p, 'wb').write(bytes(m))
 print('FIXTURES_OK')
 PYEOF
 
-write_init() {  # $1=burst_at $2=burst_n $3=srmwait $4=ev3mode
+write_init() {  # $1=burst_at $2=burst_n $3=srmwait $4=ev3mode $5=seed（可空）
 cat > "$V/rootfs/etc/init.d/S00cgmmod" <<EOS
 #!/bin/sh
 log() { echo "cmdmod: \$*"; }
@@ -192,7 +193,7 @@ case "\$1" in
   log "--- /dev ---"; ls /dev/dri /dev/input /dev/snd 2>&1
   if [ -x /evdev3_test ]; then
     log "EV3 launch"
-    EV3_MODE=$4 EV3_BURST_AT=$1 EV3_BURST_N=$2 /evdev3_test /sdcard/cubegm/controller_db.txt > /dev/console 2>&1 &
+    EV3_MODE=$4 EV3_SEED=$5 EV3_BURST_AT=$1 EV3_BURST_N=$2 /evdev3_test /sdcard/cubegm/controller_db.txt > /dev/console 2>&1 &
   fi
   ( while [ ! -f /sdcard/cubegm/_diag/trace.log ]; do sleep 1; done
     tail -c +0 -f /sdcard/cubegm/_diag/trace.log | grep -aE "tag=[EKk]|[Ss]ram|\.srm|flush|load|slot|fail|root.dat|langrisser" > /dev/console 2>&1 ) &
@@ -241,17 +242,30 @@ if [ "$MODE" = "evdev" ] || [ "$MODE" = "all" ]; then
     #   + drop 之后仍有 EV3 PRESS 与非零 K/k（重同步后位域仍正确）。
     BROUND="${CGM_GATE_BURST_ROUND:-1}"
     BN="${CGM_GATE_BURST_N:-4096}"
-    write_init "$BROUND" "$BN" 60 ""
-    run_qemu "${CGM_GATE_SECS_EVDEV:-60}" "$V/boot_evdev.log"
-    # diag 产物才有 IOEV K/k 位域 → 自动判定；formal 产物只判基本项
-    if grep -aq "### build=" "$V/boot_evdev.log" 2>/dev/null || grep -aq "IOEV tag=K" "$V/boot_evdev.log" 2>/dev/null; then
-        python3 "$ROOT/tools/evdev3_assert.py" "$V/boot_evdev.log" --require-alive --require-bits --require-drop
-    else
-        # formal 产物无 IOEV 探针 ⇒ --require-drop 无从判定（探针 diag-only）：
-        # 只判基本项。要跑 drop 门禁必须传 diag 产物（build-diag 的 rkgame.diag）。
-        python3 "$ROOT/tools/evdev3_assert.py" "$V/boot_evdev.log" --require-alive
-    fi
-    EVRC=$?
+    # ★ R588：随机手柄抽取轮数扩到 CGM_GATE_MAIN_ROUNDS（默认 1）。每轮用不同种子
+    #   从 426 条官方 profile 中随机抽 3 个手柄做全位域断言 ⇒ 扩大"任意第三方手柄
+    #   识别路径"的机械覆盖面（真机只有两块手柄，无法广泛实测，用官方库做多轮抽样）。
+    MR="${CGM_GATE_MAIN_ROUNDS:-1}"
+    EVRC=0
+    for ((rr = 1; rr <= MR; rr++)); do
+        SEED=$((20260000 + rr * 7919))
+        LOGF="$V/boot_evdev_r${rr}.log"
+        say "5.r$rr) evdev gate random pads (seed=$SEED)"
+        rm -rf "$V/share"; mkdir -p "$V/share"
+        write_init "$BROUND" "$BN" 60 "" "$SEED"
+        run_qemu "${CGM_GATE_SECS_EVDEV:-60}" "$LOGF"
+        # diag 产物才有 IOEV K/k 位域 → 自动判定；formal 产物只判基本项
+        if grep -aq "### build=" "$LOGF" 2>/dev/null || grep -aq "IOEV tag=K" "$LOGF" 2>/dev/null; then
+            python3 "$ROOT/tools/evdev3_assert.py" "$LOGF" --require-alive --require-bits --require-drop
+        else
+            # formal 产物无 IOEV 探针 ⇒ --require-drop 无从判定（探针 diag-only）：
+            # 只判基本项。要跑 drop 门禁必须传 diag 产物（build-diag 的 rkgame.diag）。
+            python3 "$ROOT/tools/evdev3_assert.py" "$LOGF" --require-alive
+        fi
+        RC=$?
+        echo "  evdev gate r$rr rc=$RC"
+        if [ "$EVRC" -eq 0 ] && [ "$RC" -ne 0 ]; then EVRC=$RC; fi
+    done
     echo "  evdev gate rc=$EVRC"
 
     # ★ R571（52号症状 QEMU 复现）：1拖1 + 多候选 vid:pid(20bc:5500) + 设备名对不上。
