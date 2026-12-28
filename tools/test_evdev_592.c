@@ -1,26 +1,25 @@
 /* ============================================================
- * test_evdev_591.c —— 1拖2 同 HID 父多 eventN 发现/合并门禁（R591）
+ * test_evdev_592.c —— R592 忠于内核 joydev 1:1 机制的发现门禁
  *
- * 背景：QEMU uinput 装置无 hid 父（input_hid_parent 返回 -1 ⇒ hids[i][0]==0），
- *       426 条 profile sweep 从未进入 pad_discover 的 hid 父合并分支 ⇒ 对
- *       「1拖2 两柄被识别为同一个」覆盖为 0。本门禁用桩 sysfs 真实驱动
- *       pad_discover()，外部期望取自 61/62 号真机 trace 位图：
- *         IOEV tag=E a=0x00001409 b=0x00000fff (12 键 0x120..0x12b) ×2
- *         IOEV tag=E a=0x00001580 b=0x00030027 (6 轴含 HAT0X/Y) ×2
- *         IOEV tag=E a=0x00000010 b=0x00000002 (pad_merge=2，缺陷)
+ * 原始机制（kernel drivers/input/joydev.c: joydev_connect + 原厂 ReadUSBJoy）：
+ *   joydev 对每个满足 is_joystick 的 input_dev 独立分配一个 jsN（不按 hid 父
+ *   分组、不比较能力位图）；原厂 ReadUSBJoy 逐槽 open("/dev/input/js0..js3")。
+ *   ⇒ 1 个 is_gamepad eventN = 1 个 logical pad = 1 个 slot，无论同 hid 父下
+ *   接了几个手柄、名字/ID/能力是否相同。
  *
- * 双向断言：
- *   A 同 hid 父 + 能力重叠（1拖2 两柄）⇒ g_pad_n==2, members==1+1（不合并）
- *   B 同 hid 父 + 能力互补（56号 input1/input2 轴键分离）⇒ g_pad_n==1, members==2
- *   C 同 hid 父 + 部分重叠 ⇒ g_pad_n==2（不合并）
+ * 本门禁用桩 sysfs 真实驱动 pad_discover()，外部期望含：
+ *   A 同 hid 父 + 62号真机完全相同能力（1拖2 两柄）⇒ 2 pad
+ *   B 同 hid 父 + 不同手柄名字与 VID:PID ⇒ 2 pad，各自按 ID/name 命中独立 profile
+ *   C 同 hid 父 + 互补能力（R578 旧合并场景）⇒ 仍 2 pad（不合并，忠于 joydev）
+ *   D 同 hid 父 + 3 个不同手柄名字 ⇒ 3 pad
  *
- * 编译（x86 或 ARM）：
+ * 编译：
  *   gcc -O1 -g -I src/upgrade \
  *     -Wl,--wrap=read,--wrap=ioctl,--wrap=fstat,--wrap=fstat64,--wrap=open,--wrap=close \
  *     -Wl,--wrap=opendir,--wrap=readdir,--wrap=closedir,--wrap=readlink,--wrap=realpath \
  *     -Wl,--wrap=inotify_init1,--wrap=inotify_add_watch \
- *     tools/test_evdev_591.c -o test_evdev_591
- * 运行: ./test_evdev_591
+ *     tools/test_evdev_592.c -o test_evdev_592
+ * 运行: ./test_evdev_592 <controller_db.txt>
  * ============================================================ */
 #define _LARGEFILE64_SOURCE
 #include <stdio.h>
@@ -39,8 +38,8 @@
 void RARCH_LOG(char *fmt, ...) { (void)fmt; }
 void cgm_probe_io(int tag, unsigned a, unsigned b) { (void)tag; (void)a; (void)b; }
 
-int r591_fstat(int fd, struct stat *st);
-#define fstat r591_fstat
+int r592_fstat(int fd, struct stat *st);
+#define fstat r592_fstat
 #include "../src/upgrade/evdev_gamepad.c"
 #undef fstat
 
@@ -56,10 +55,10 @@ static struct {
     char name[128];
 } fdsim[NFD];
 
-static const char *g_ev_names[4];     /* "/sys/class/input" 列举的 eventN */
+static const char *g_ev_names[4];
 static int g_ev_count;
-static const char *g_ev_rel[4];       /* readlink("/sys/class/input/eventN") */
-static const char *g_ev_abs[4];       /* realpath(full) */
+static const char *g_ev_rel[4];
+static const char *g_ev_abs[4];
 static int g_dir_pos;
 
 static void set_bit_ulong(unsigned long *bits, int code)
@@ -71,7 +70,7 @@ static void fd_reset(int idx)
 {
     memset(&fdsim[idx], 0, sizeof fdsim[idx]);
     fdsim[idx].vid = 0x0810; fdsim[idx].pid = 0x0001;
-    snprintf(fdsim[idx].name, sizeof fdsim[idx].name, "1-to-2 pad");
+    snprintf(fdsim[idx].name, sizeof fdsim[idx].name, "Twin USB Joystick");
     fdsim[idx].rdev = 0x1000 + idx;
 }
 
@@ -103,7 +102,7 @@ static void sysfs_add(int idx, const char *rel, const char *abs)
     g_ev_abs[idx] = abs;
 }
 
-/* 同 HID 父：/sys/devices/usb/0003:0810:0001.0001/input/inputN */
+/* 同一 hid 父：/sys/devices/usb/0003:0810:0001.0001/input/inputN */
 static const char *REL_HID(int n)
 {
     static char b[4][160];
@@ -156,7 +155,6 @@ ssize_t __wrap_readlink(const char *p, char *buf, size_t cap)
         memcpy(buf, g_ev_rel[idx], L);
         return (ssize_t)(L - 1);
     }
-    /* input_hid_parent 逐层查 <dir>/subsystem；在 hid 父层返回以 "/hid" 结尾的串 */
     if (strstr(p, "/0003:0810:0001.0001/subsystem")) {
         const char *s = "../../class/hid";
         size_t L = strlen(s) + 1;
@@ -170,7 +168,6 @@ char *__wrap_realpath(const char *p, char *resolved)
 {
     int idx = ev_index_from_path(p);
     if (idx < 0) {
-        /* input_hid_parent 拼出 /sys/class/input/<相对路径>，末段是 inputN */
         const char *s = strrstr_local(p, "input");
         if (s) { int n = atoi(s + 5); if (n >= 0 && n < 4) idx = n; }
     }
@@ -239,9 +236,21 @@ int __wrap_ioctl(int fd, unsigned long req, ...)
         ai->flat = (int)fdsim[fd].absflat[a];
         return 0;
     }
+    if (nr == 0x02) {   /* EVIOCGID */
+        struct input_id *id = (struct input_id *)arg;
+        memset(id, 0, sizeof(*id));
+        id->vendor = fdsim[fd].vid; id->product = fdsim[fd].pid; id->version = 0x0111;
+        return 0;
+    }
+    if (nr == 0x06) {   /* EVIOCGNAME */
+        size_t L = strlen(fdsim[fd].name) + 1;
+        size_t n = size < (unsigned int)L ? size : (unsigned int)L;
+        memcpy(arg, fdsim[fd].name, n);
+        return (int)n;
+    }
     errno = ENOTTY; return -1;
 }
-int r591_fstat(int fd, struct stat *st)
+int r592_fstat(int fd, struct stat *st)
 {
     if (fd < 0 || fd >= NFD) { errno = EBADF; return -1; }
     memset(st, 0, sizeof(*st));
@@ -252,7 +261,7 @@ int r591_fstat(int fd, struct stat *st)
 int __wrap_fstat64(int fd, struct stat64 *st)
 {
     struct stat tmp;
-    int r = r591_fstat(fd, &tmp);
+    int r = r592_fstat(fd, &tmp);
     if (r == 0) { memset(st, 0, sizeof(*st)); st->st_rdev = tmp.st_rdev; st->st_mode = tmp.st_mode; }
     return r;
 }
@@ -264,44 +273,84 @@ static void chk(int cond, const char *msg)
     else { fails++; printf("  FAIL %s\n", msg); }
 }
 
-int main(void)
+/* 断言桩构造的拓扑确为「同一 hid 父」（避免假绿） */
+static int same_hid_parent(int a, int b)
 {
-    /* A: 1拖2 双柄同 hid 父、能力完全相同（62号真机位图） */
-    printf("== A 1-to-2 duplicate caps under same HID parent (62号) ==\n");
+    const char *pa = strstr(g_ev_abs[a], "/0003:0810:0001.0001");
+    const char *pb = strstr(g_ev_abs[b], "/0003:0810:0001.0001");
+    return pa && pb && !strncmp(pa, pb, strlen("/0003:0810:0001.0001"));
+}
+
+int main(int argc, char **argv)
+{
+    const char *dbp = (argc > 1) ? argv[1] : "golden/sdcard_min/controller_db.txt";
+    load_db(dbp);
+
+    /* A: 同 hid 父 + 62号真机完全相同能力（1拖2 两柄） */
+    printf("== A 1-to-2 identical caps under same HID parent (62号) ==\n");
     sysfs_reset();
     sysfs_add(0, REL_HID(0), ABS_HID(0));
     sysfs_add(1, REL_HID(1), ABS_HID(1));
     cap_0810(0); cap_0810(1);
     pad_discover();
-    chk(g_pad_n == 2, "A 两柄分成 2 个独立 logical pad（不合并）");
-    chk(g_pads[0].members == 1 && g_pads[1].members == 1, "A members=1+1（各自单接口）");
-    chk(g_pads[0].hid_devpath[0] != 0 && !strcmp(g_pads[0].hid_devpath, g_pads[1].hid_devpath), "A 共享同一非空 hid 父（拓扑确为 1拖2）");
-    chk(g_pads[0].evname[0] && g_pads[1].evname[0] && strcmp(g_pads[0].evname, g_pads[1].evname),
-        "A 主 event 节点不同（可分别分配 slot0/slot1）");
+    chk(same_hid_parent(0, 1), "A 拓扑确为同一 hid 父");
+    chk(g_pad_n == 2, "A 两柄分成 2 个独立 logical pad（joydev 1:1）");
+    chk(g_pads[0].members == 1 && g_pads[1].members == 1, "A members=1+1");
+    chk(!strcmp(g_pads[0].evname, "event0") && !strcmp(g_pads[1].evname, "event1"),
+        "A 两柄主 event 节点独立");
 
-    /* B: 同 hid 父 + 能力互补（56号 input1/input2 轴键分离） */
-    printf("== B complementary interfaces under same HID parent (56号) ==\n");
+    /* B: 同 hid 父 + 不同手柄名字与 VID:PID（用户指定的测试形态） */
+    printf("== B different controller names/IDs under same HID parent ==\n");
+    sysfs_reset();
+    sysfs_add(0, REL_HID(0), ABS_HID(0));
+    sysfs_add(1, REL_HID(1), ABS_HID(1));
+    cap_0810(0); cap_0810(1);
+    fdsim[0].vid = 0x0810; fdsim[0].pid = 0x0001;
+    snprintf(fdsim[0].name, sizeof fdsim[0].name, "Twin USB Joystick");
+    fdsim[1].vid = 0x28de; fdsim[1].pid = 0x11ff;
+    snprintf(fdsim[1].name, sizeof fdsim[1].name, "Microsoft X-Box 360 pad");
+    pad_discover();
+    chk(same_hid_parent(0, 1), "B 拓扑确为同一 hid 父");
+    chk(g_pad_n == 2, "B 不同名字/ID 分成 2 个 pad");
+    {
+        const cgm_prof *p0 = match_prof(fdsim[0].vid, fdsim[0].pid, fdsim[0].name);
+        const cgm_prof *p1 = match_prof(fdsim[1].vid, fdsim[1].pid, fdsim[1].name);
+        chk(p0 && p1 && p0 != p1, "B 两个 pad 各自命中独立 profile（不串味）");
+        chk(p0 && !strcmp(p0->name, "Twin USB Joystick"), "B pad0 -> Twin USB Joystick");
+        chk(p1 && !strcmp(p1->name, "Microsoft X-Box 360 pad"), "B pad1 -> Microsoft X-Box 360 pad");
+    }
+
+    /* C: 同 hid 父 + 互补能力（R578 旧合并场景）—— 忠于 joydev 仍不合并 */
+    printf("== C complementary caps under same HID parent (joydev 1:1) ==\n");
     sysfs_reset();
     sysfs_add(0, REL_HID(0), ABS_HID(0));
     sysfs_add(1, REL_HID(1), ABS_HID(1));
     for (int b = 0x120; b <= 0x12b; b++) set_bit_ulong(fdsim[0].capb, b);
-    /* event1 持独立键码 + 轴，双方均满足 is_gamepad 且能力互补 */
     set_bit_ulong(fdsim[1].capb, 0x130); set_bit_ulong(fdsim[1].capb, 0x131);
     fdsim[1].absmin[ABS_X] = -1; fdsim[1].absmax[ABS_X] = 1;
     fdsim[1].absmin[ABS_Y] = -1; fdsim[1].absmax[ABS_Y] = 1;
     pad_discover();
-    chk(g_pad_n == 1 && g_pads[0].members == 2, "B 互补接口合并为 1 个 pad / 2 个成员（R578 不回退）");
+    chk(g_pad_n == 2, "C 互补能力仍为 2 个 pad（不按 hid 父合并）");
 
-    /* C: 同 hid 父 + 部分键重叠（仅少一键，仍属重复手柄） */
-    printf("== C partial key overlap under same HID parent ==\n");
+    /* D: 同 hid 父 + 3 个不同手柄名字 */
+    printf("== D three different names under same HID parent ==\n");
     sysfs_reset();
-    sysfs_add(0, REL_HID(0), ABS_HID(0));
-    sysfs_add(1, REL_HID(1), ABS_HID(1));
-    cap_0810(0); cap_0810(1);
-    /* 去掉 event1 的一个键，制造部分重叠 */
-    fdsim[1].capb[9] &= ~(1UL << 11);
+    for (int i = 0; i < 3; i++) {
+        sysfs_add(i, REL_HID(i), ABS_HID(i));
+        cap_0810(i);
+    }
+    fdsim[0].vid = 0x0810; fdsim[0].pid = 0x0001; snprintf(fdsim[0].name, 128, "Twin USB Joystick");
+    fdsim[1].vid = 0x28de; fdsim[1].pid = 0x11ff; snprintf(fdsim[1].name, 128, "Microsoft X-Box 360 pad");
+    fdsim[2].vid = 0x054c; fdsim[2].pid = 0x0cda; snprintf(fdsim[2].name, 128, "Sony Interactive Entertainment Controller");
     pad_discover();
-    chk(g_pad_n == 2, "C 部分重叠仍不合并（防漏网）");
+    chk(g_pad_n == 3, "D 三个不同名字分成 3 个 pad");
+    {
+        const cgm_prof *p0 = match_prof(fdsim[0].vid, fdsim[0].pid, fdsim[0].name);
+        const cgm_prof *p1 = match_prof(fdsim[1].vid, fdsim[1].pid, fdsim[1].name);
+        const cgm_prof *p2 = match_prof(fdsim[2].vid, fdsim[2].pid, fdsim[2].name);
+        chk(p0 && p1 && p2 && p0 != p1 && p1 != p2 && p0 != p2,
+            "D 三个 profile 两两不同（按各自 ID/name 识别）");
+    }
 
     printf("== SUMMARY: pass=%d fail=%d ==\n", passes, fails);
     return fails ? 1 : 0;
