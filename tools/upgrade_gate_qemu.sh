@@ -225,6 +225,60 @@ run_qemu() {  # $1=secs $2=logfile
     echo "  qemu rc=$? (124 = timeout/alive)"
 }
 
+# ============================ R589 sweep426 ============================
+if [ "$MODE" = "sweep426" ]; then
+    say "7) sweep426 (426 条 profile 逐条 插拔 + 按键映射)"
+    cp -f "$ELF" "$SD/rkgame.real" || { echo "  !! ELF missing: $ELF"; exit 13; }
+    chmod +x "$SD/rkgame.real"
+    cp -f "$ROOT/build/sweep426.txt" "$SD/sweep426.txt" || { echo "  !! sweep426.txt missing"; exit 13; }
+    arm-linux-gnueabihf-gcc -O2 -static -o "$V/evdev3_test" "$ROOT/tools/evdev3_test.c" || exit 12
+    cp -f "$V/evdev3_test" "$V/rootfs/evdev3_test"; chmod +x "$V/rootfs/evdev3_test"
+    S_START="${CGM_SWEEP_START:-0}"
+    S_END="${CGM_SWEEP_END:-425}"
+    S_SECS="${CGM_SWEEP_SECS:-420}"
+    S_TAG="${CGM_SWEEP_TAG:-sweep}"
+    S_LOG="$V/boot_evdev_${S_TAG}.log"
+    rm -rf "$V/share"; mkdir -p "$V/share"
+    cat > "$V/rootfs/etc/init.d/S00cgmmod" <<EOS
+#!/bin/sh
+log() { echo "cmdmod: \$*"; }
+ld() { if modprobe "\$1" 2>&1; then log "modprobe \$1 OK"; else log "!!! modprobe \$1 FAILED"; fi; }
+case "\$1" in
+ start)
+  mount -t devtmpfs devtmpfs /dev 2>&1
+  mount -t sysfs sysfs /sys 2>&1
+  mount -t proc proc /proc 2>&1
+  mkdir -p /dev/dri /dev/snd /dev/input /sdcard/cubegm/saves/003 /mnt/sh
+  ld virtio_mmio; ld drm; ld drm_kms_helper; ld drm_shmem_helper; ld virtio_gpu
+  ld snd; ld snd_pcm; ld snd_dummy
+  ld evdev; ld joydev; ld uinput
+  ld 9p; ld 9pnet; ld 9pnet_virtio
+  mount -t 9p -o trans=virtio,version=9p2000.L host0 /mnt/sh 2>&1 || log "!!! 9p mount FAILED"
+  if [ -x /evdev3_test ]; then
+    log "EV3 sweep launch ${S_START}..${S_END}"
+    EV3_MODE=sweep EV3_SWEEP_FILE=/sdcard/cubegm/sweep426.txt EV3_SWEEP_START=${S_START} EV3_SWEEP_END=${S_END} \\
+      EV3_SWEEP_OPEN_MS=${CGM_SWEEP_OPEN_MS:-450} EV3_SWEEP_HOLD_MS=${CGM_SWEEP_HOLD_MS:-150} \\
+      EV3_SWEEP_REL_MS=${CGM_SWEEP_REL_MS:-100} EV3_SWEEP_UNPLUG_MS=${CGM_SWEEP_UNPLUG_MS:-450} \\
+      EV3_SWEEP_REINSERT=${CGM_SWEEP_REINSERT:-1} /evdev3_test /sdcard/cubegm/controller_db.txt > /dev/console 2>&1 &
+  fi
+  ( while [ ! -f /sdcard/cubegm/_diag/trace.log ]; do sleep 1; done
+    tail -c +0 -f /sdcard/cubegm/_diag/trace.log | grep -aE "tag=[EKk]|slot|移除" > /dev/console 2>&1 ) &
+  ;;
+esac
+exit 0
+EOS
+    chmod +x "$V/rootfs/etc/init.d/S00cgmmod"
+    run_qemu "$S_SECS" "$S_LOG"
+    if [ -f "$V/share/trace_sweep.log" ]; then
+        cp -f "$V/share/trace_sweep.log" "$V/trace_${S_TAG}.log"
+        echo "  sweep trace: $V/trace_${S_TAG}.log ($(stat -c %s "$V/trace_${S_TAG}.log" 2>/dev/null || echo 0) B)"
+    else
+        echo "  sweep trace: MISSING ($V/share/trace_sweep.log)"
+    fi
+    echo "  sweep log: $S_LOG"
+    exit 0
+fi
+
 # ============================ evdev 门禁 ============================
 if [ "$MODE" = "evdev" ] || [ "$MODE" = "all" ]; then
     say "5) evdev gate (3 random pads + bit-field)"

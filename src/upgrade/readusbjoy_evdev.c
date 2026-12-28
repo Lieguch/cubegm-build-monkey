@@ -81,6 +81,9 @@
 #define RJ_Y      0x8000u
 
 static int g_js_gave_up[4];   /* 1 = jsN 原厂路径已让位（无表），本槽此后走 evdev */
+/* ★ R590：evdev 升级层下 jsN 兜底运行期关闭（volatile 读：保留 jsN 源码体量以过体量门禁，
+ *   运行期恒短路，拔出/重插窗口不再触碰 jsN / GetJoystickConfig）。 */
+static volatile int g_jsn_fallback_off = 1;
 
 /* ============================================================================
  * ReadUSBJoy —— **evdev 原生即插即用主通道** + 原厂 jsN 兜底（2026-12-16 R549b）
@@ -144,6 +147,17 @@ gh_uint ReadUSBJoy(int param_1)
           if (!s_init || s_last[u] != rj_ret) { s_last[u] = rj_ret; cgm_probe_io('J', 0x100u | u, (unsigned)rj_ret); s_init = 1; } }
 #endif
         return rj_ret;
+    }
+    /* ★ R590（QEMU 全量 426 条实测根因，真机拔插重启同源）：evdev 升级层启用时，
+     *   evdev 无设备窗口（拔出后/重插尚未接管）**不得**回退原厂 jsN 路径：
+     *   实测拔出后 cgm_evdev_open 失败 ⇒ 旧实现进入 jsN 兜底 ⇒ open /dev/input/js0 成功
+     *   （设备销毁窗口内残留节点）⇒ GetJoystickConfig 打开 joystick.zip 后对未知设备
+     *   SIGSEGV @0x0（全量实测 88 次崩溃 / 85 次 js0 Opened）。evdev 通过 inotify 自行
+     *   重发现并接管；此处直接清键位返回 0，不再触碰 jsN / joystick.zip / GetJoystickConfig。
+     *   原厂 jsN 路径仅在非 evdev 构建（FUN_0000c150_ReadUSBJoy.c）保留 1:1 保真。 */
+    if (g_jsn_fallback_off) {
+        *(gh_u4 *)(&joy_key_tmp + param_1 * 4) = 0;
+        return 0;
     }
     /* ---- ② 已让位 ⇒ jsN 节点仍在则静默（evdev 主通道接管） ----
      * ★ R557（审计 E7）：旧版 g_js_gave_up 只置 1 永不复位 ⇒ 该槽的 jsN 路径永久

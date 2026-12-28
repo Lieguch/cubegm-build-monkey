@@ -1235,6 +1235,12 @@ static void build_keycode_map(slot_t *s, const cgm_prof *pr)
             if (s->rk_by_keycode[i]) n++;
         /* a=0x12 保留 n，bit16 表示 BTN_TR 有映射（供门禁/人工核对） */
         CGM_EV_TRACE(0x12u, (unsigned)(n | (s->rk_by_keycode[BTN_TR] ? 0x10000u : 0)));
+#ifdef CGM_DIAG_TRACE_INPUT
+        /* R591 诊断：逐个导出 keycode->RK 位，供 426 sweep 异常逐条核对 */
+        for (i = 0; i < (int)(sizeof s->rk_by_keycode / sizeof s->rk_by_keycode[0]); i++)
+            if (s->rk_by_keycode[i])
+                CGM_EV_TRACE(0x13u, (unsigned)((i << 16) | s->rk_by_keycode[i]));
+#endif
     }
 }
 
@@ -1343,7 +1349,7 @@ static void slot_calibrate(int slot)
         }
     }
     s->state = ST_READY;
-    CGM_EV_TRACE(0x1e01u, 0x587u);   /* R587 构建标识：真机 trace 机械核对 */
+    CGM_EV_TRACE(0x1e01u, 0x590u);   /* R590 构建标识：真机 trace 机械核对 */
     CGM_EV_TRACE(CGM_EV_OPENED, (unsigned)((slot << 16) | (unsigned)(atoi(s->pad.evname + 5) << 8)
                                            | (unsigned)s->btn_n));
     CGM_EV_TRACE(CGM_EV_VER, (unsigned)id.version);
@@ -1722,6 +1728,15 @@ int cgm_evdev_open(int slot)
     slot_t *s = &g_slots[slot];
     if (s->state == ST_READY && s->fd >= 0) return s->fd;
     load_db(db_path_resolve());   /* R257 懒加载：启动链只走 poll->open，不调 init */
+    /* ★ R589（拔插重连根因修复）：旧实现 hotplug_drain 只在 poll 的 slot0 里调用，
+     *   而 poll 只在 cgm_evdev_ready 为真时被 ReadUSBJoy 调用。设备拔出 ⇒ slot_release
+     *   (ST_IDLE) 后，重插时 cgm_evdev_ready 先调 cgm_evdev_open，但 open 从不 drain
+     *   inotify ⇒ g_hotplug_epoch 不增 ⇒ topology_changed() 恒假 ⇒ 不重扫 ⇒ 新设备
+     *   永远发现不了 ⇒ ready 恒假 ⇒ ReadUSBJoy 回退原厂 jsN 兜底 (GetJoystickConfig)
+     *   ⇒ QEMU 实测每条重插必现 SIGSEGV @0x0（真机拔插重启同源）。
+     *   修：open 自身也 drain（非阻塞、幂等），任何 slot 的 open 尝试都能感知热插事件。 */
+    hotplug_ensure();
+    hotplug_drain();
     {
         int did_scan = 0;
         if (topology_changed()) {

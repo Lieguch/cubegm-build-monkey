@@ -540,6 +540,307 @@ static void pump_burst(pad_t *p)
     fflush(stdout);
 }
 
+/* ============================================================================
+ * R589: EV3_MODE=sweep —— 全量 426 条 profile 逐条 插拔 + 按键映射校验
+ *   清单由 tools/gen_sweep426.py 生成（build/sweep426.txt），每条：
+ *     插(create) -> 等产品打开 -> 逐探针 按下/释放 -> 拔(destroy) ->
+ *     [可选] 重插(同设备再 create) -> 拔 -> 下一条
+ *   装置只负责按清单执行并打印 EV3 SWEEP/PRESS/REL/UNPLUG/REINSERT/UNPLUG2；
+ *   产品日志（[evdev] slotN 打开 / IOEV tag=K）由 host 侧 sweep426_report.py 对账。
+ * ============================================================================ */
+typedef struct {
+    int idx, nreg, axmode, maxax, hat, nprobe;
+    unsigned short vid, pid, ver;
+    char mode[8];
+    char name[160];
+    struct { int kind; unsigned short code; int val; unsigned int expect; char label[48]; } probes[32];
+} sweep_row_t;
+
+static unsigned long long sw_ms(void)
+{
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (unsigned long long)ts.tv_sec * 1000ull + (unsigned long long)(ts.tv_nsec / 1000000);
+}
+
+static int rkgame_up(void)
+{
+    DIR *d = opendir("/proc");
+    struct dirent *de;
+    int found = 0;
+    if (!d) return 0;
+    while ((de = readdir(d)) != NULL) {
+        char p[64], comm[64];
+        FILE *f;
+        if (de->d_name[0] < '0' || de->d_name[0] > '9') continue;
+        snprintf(p, sizeof p, "/proc/%s/comm", de->d_name);
+        f = fopen(p, "r");
+        if (!f) continue;
+        comm[0] = 0;
+        (void)fgets(comm, sizeof comm, f);
+        fclose(f);
+        if (strstr(comm, "rkgame")) { found = 1; break; }
+    }
+    closedir(d);
+    return found;
+}
+
+static int parse_manifest_line(char *line, sweep_row_t *r)
+{
+    char *save = NULL, *tok;
+    memset(r, 0, sizeof *r);
+    for (tok = strtok_r(line, " \r\n", &save); tok; tok = strtok_r(NULL, " \r\n", &save)) {
+        char *eq = strchr(tok, '=');
+        if (!eq) continue;
+        *eq = 0;
+        if (!strcmp(tok, "i")) r->idx = atoi(eq + 1);
+        else if (!strcmp(tok, "vid")) r->vid = (unsigned short)hex4v(eq + 1);
+        else if (!strcmp(tok, "pid")) r->pid = (unsigned short)hex4v(eq + 1);
+        else if (!strcmp(tok, "ver")) r->ver = (unsigned short)strtoul(eq + 1, NULL, 16);
+        else if (!strcmp(tok, "mode")) snprintf(r->mode, sizeof r->mode, "%s", eq + 1);
+        else if (!strcmp(tok, "nreg")) r->nreg = atoi(eq + 1);
+        else if (!strcmp(tok, "axmode")) r->axmode = atoi(eq + 1);
+        else if (!strcmp(tok, "maxax")) r->maxax = atoi(eq + 1);
+        else if (!strcmp(tok, "hat")) r->hat = atoi(eq + 1);
+        else if (!strcmp(tok, "nprobe")) r->nprobe = atoi(eq + 1);
+        else if (!strcmp(tok, "name")) {
+            size_t o = 0; const char *s = eq + 1;
+            while (*s && o + 1 < sizeof r->name) {
+                if (s[0] == '%' && s[1] == '2' && s[2] == '0') { r->name[o++] = ' '; s += 3; }
+                else if (s[0] == '%' && s[1] == '0' && s[2] == '9') { r->name[o++] = '\t'; s += 3; }
+                else r->name[o++] = *s++;
+            }
+            r->name[o] = 0;
+        } else if (!strcmp(tok, "probes")) {
+            char *p = eq + 1, *psave = NULL, *pt;
+            int pn = 0;
+            for (pt = strtok_r(p, ",", &psave); pt && pn < 32; pt = strtok_r(NULL, ",", &psave)) {
+                char *f1 = strchr(pt, ':');
+                char *f2, *f3, *f4;
+                if (!f1) continue;
+                *f1++ = 0;
+                f2 = strchr(f1, ':'); if (!f2) continue; *f2++ = 0;
+                f3 = strchr(f2, ':'); if (!f3) continue; *f3++ = 0;
+                f4 = strchr(f3, ':'); if (!f4) continue; *f4++ = 0;
+                r->probes[pn].kind = (pt[0] == 'a') ? 1 : 0;
+                r->probes[pn].code = (unsigned short)strtoul(f1, NULL, 16);
+                r->probes[pn].val = atoi(f2);
+                r->probes[pn].expect = (unsigned int)strtoul(f3, NULL, 16);
+                snprintf(r->probes[pn].label, sizeof r->probes[pn].label, "%s", f4);
+                pn++;
+            }
+            r->nprobe = pn;
+        }
+    }
+    return r->idx >= 0 ? 0 : -1;
+}
+
+static int make_pad_sweep(pad_t *p, const sweep_row_t *r, int idx)
+{
+    int fd, i;
+    struct uinput_setup usetup;
+    char want_sys[32];
+    memset(p, 0, sizeof *p);
+    p->fd = -1;
+    p->idx = idx;
+    p->vid = r->vid; p->pid = r->pid;
+    snprintf(p->name, sizeof p->name, "%s", r->name);
+    fd = open("/dev/uinput", O_WRONLY | O_NONBLOCK);
+    if (fd < 0) fd = open("/dev/input/uinput", O_WRONLY | O_NONBLOCK);
+    if (fd < 0) return -1;
+    if (ioctl(fd, UI_SET_EVBIT, EV_KEY) < 0 || ioctl(fd, UI_SET_EVBIT, EV_ABS) < 0
+        || ioctl(fd, UI_SET_EVBIT, EV_SYN) < 0) { close(fd); return -1; }
+    if (!strcmp(r->mode, "fcfg")) {
+        for (i = 0; i < r->nreg; i++) ioctl(fd, UI_SET_KEYBIT, 0x120 + i);
+    } else {
+        for (i = 0; i < r->nreg; i++) ioctl(fd, UI_SET_KEYBIT, BTN_MISC + i);
+    }
+    ioctl(fd, UI_SET_KEYBIT, BTN_TRIGGER_HAPPY);
+    ioctl(fd, UI_SET_KEYBIT, BTN_GAMEPAD);
+    if (r->hat) {
+        struct uinput_abs_setup as;
+        ioctl(fd, UI_SET_ABSBIT, ABS_HAT0X);
+        ioctl(fd, UI_SET_ABSBIT, ABS_HAT0Y);
+        memset(&as, 0, sizeof as);
+        as.absinfo.minimum = -1; as.absinfo.maximum = 1;
+        as.code = ABS_HAT0X; ioctl(fd, UI_ABS_SETUP, &as);
+        as.code = ABS_HAT0Y; ioctl(fd, UI_ABS_SETUP, &as);
+        p->has_hat = 1;
+    }
+    if (r->axmode == 1) {
+        for (i = 0; i <= r->maxax; i++) {
+            struct uinput_abs_setup as;
+            ioctl(fd, UI_SET_ABSBIT, i);
+            memset(&as, 0, sizeof as);
+            as.absinfo.minimum = -32768; as.absinfo.maximum = 32767;
+            as.absinfo.flat = 1024; as.absinfo.fuzz = 16;
+            as.code = (unsigned short)i; ioctl(fd, UI_ABS_SETUP, &as);
+        }
+        p->has_axis = 1;
+    } else if (r->axmode == 2) {
+        static const int jz_ax[4] = { ABS_X, ABS_Y, ABS_Z, ABS_RZ };
+        for (i = 0; i < 4; i++) {
+            struct uinput_abs_setup as;
+            ioctl(fd, UI_SET_ABSBIT, jz_ax[i]);
+            memset(&as, 0, sizeof as);
+            as.absinfo.minimum = 0; as.absinfo.maximum = 255; as.absinfo.flat = 15;
+            as.code = (unsigned short)jz_ax[i]; ioctl(fd, UI_ABS_SETUP, &as);
+        }
+        p->has_axis = 1;
+    }
+    memset(&usetup, 0, sizeof usetup);
+    usetup.id.bustype = BUS_USB;
+    usetup.id.vendor = p->vid; usetup.id.product = p->pid;
+    usetup.id.version = r->ver ? r->ver : 0x0111;
+    strncpy(usetup.name, p->name, sizeof(usetup.name) - 1);
+    if (ioctl(fd, UI_DEV_SETUP, &usetup) < 0) { close(fd); return -1; }
+    if (ioctl(fd, UI_DEV_CREATE) < 0) { close(fd); return -1; }
+    memset(want_sys, 0, sizeof want_sys);
+    if (ioctl(fd, UI_GET_SYSNAME(sizeof want_sys), want_sys) < 0) want_sys[0] = 0;
+    {
+        int t;
+        p->devnode[0] = 0;
+        for (t = 0; t < 300 && !p->devnode[0]; t++) {
+            int ev;
+            for (ev = 0; ev < 64 && !p->devnode[0]; ev++) {
+                char cand[64], sub[280];
+                struct input_id id;
+                char got[160];
+                int tfd;
+                snprintf(cand, sizeof cand, "/dev/input/event%d", ev);
+                if (want_sys[0]) {
+                    snprintf(sub, sizeof sub, "/sys/class/input/%s/event%d", want_sys, ev);
+                    if (access(sub, F_OK) != 0) continue;
+                }
+                tfd = open(cand, O_RDONLY | O_NONBLOCK);
+                if (tfd < 0) continue;
+                memset(got, 0, sizeof got);
+                memset(&id, 0, sizeof id);
+                if (ioctl(tfd, EVIOCGNAME(sizeof got - 1), got) >= 0
+                    && ioctl(tfd, EVIOCGID, &id) >= 0
+                    && !strcmp(got, p->name)
+                    && id.vendor == p->vid && id.product == p->pid) {
+                    snprintf(p->devnode, sizeof p->devnode, "%s", cand);
+                }
+                close(tfd);
+            }
+            if (!p->devnode[0]) usleep(10000);
+        }
+    }
+    if (!p->devnode[0]) { ioctl(fd, UI_DEV_DESTROY); close(fd); return -1; }
+    p->fd = fd;
+    return 0;
+}
+
+static int sweep_run(void)
+{
+    const char *mf = getenv("EV3_SWEEP_FILE");
+    int start = getenv("EV3_SWEEP_START") ? atoi(getenv("EV3_SWEEP_START")) : 0;
+    int end = getenv("EV3_SWEEP_END") ? atoi(getenv("EV3_SWEEP_END")) : 999999;
+    int wait_open = getenv("EV3_SWEEP_OPEN_MS") ? atoi(getenv("EV3_SWEEP_OPEN_MS")) : 450;
+    int hold = getenv("EV3_SWEEP_HOLD_MS") ? atoi(getenv("EV3_SWEEP_HOLD_MS")) : 150;
+    int rel = getenv("EV3_SWEEP_REL_MS") ? atoi(getenv("EV3_SWEEP_REL_MS")) : 100;
+    int unp = getenv("EV3_SWEEP_UNPLUG_MS") ? atoi(getenv("EV3_SWEEP_UNPLUG_MS")) : 450;
+    int do_re = getenv("EV3_SWEEP_REINSERT") ? atoi(getenv("EV3_SWEEP_REINSERT")) : 1;
+    int bootw = getenv("EV3_SWEEP_BOOT_WAIT_MS") ? atoi(getenv("EV3_SWEEP_BOOT_WAIT_MS")) : 3000;
+    int t;
+    FILE *fp;
+    char line[2048];
+    sweep_row_t row;
+    if (!mf || !*mf) mf = "/sdcard/cubegm/sweep426.txt";
+    for (t = 0; t < 600 && !rkgame_up(); t++) usleep(100000);
+    printf("EV3 SWEEP RK_UP wait=%dms\n", t * 100);
+    fflush(stdout);
+    usleep((useconds_t)bootw * 1000u);
+    fp = fopen(mf, "r");
+    if (!fp) { printf("EV3 SWEEP FATAL open %s\n", mf); fflush(stdout); return 2; }
+    printf("EV3 SWEEP BEGIN start=%d end=%d open=%d hold=%d rel=%d unp=%d re=%d\n",
+           start, end, wait_open, hold, rel, unp, do_re);
+    fflush(stdout);
+    while (fgets(line, sizeof line, fp)) {
+        pad_t pad;
+        if (parse_manifest_line(line, &row) != 0) continue;
+        if (row.idx < start || row.idx > end) continue;
+        printf("EV3 SWEEP i=%d vid:pid=%04x:%04x ver=%04x mode=%s nprobe=%d t=%llu\n",
+               row.idx, row.vid, row.pid, row.ver, row.mode, row.nprobe, sw_ms());
+        fflush(stdout);
+        if (make_pad_sweep(&pad, &row, 0) != 0) {
+            printf("EV3 SWEEPFAIL i=%d\n", row.idx);
+            fflush(stdout);
+            continue;
+        }
+        usleep((useconds_t)wait_open * 1000u);
+        for (t = 0; t < row.nprobe && pad.fd >= 0; t++) {
+            int kind = row.probes[t].kind;
+            unsigned short code = row.probes[t].code;
+            int val = row.probes[t].val;
+            int relv;
+            if (kind == 0) emit_key(&pad, code, val);
+            else emit_abs(&pad, code, val);
+            emit_syn(&pad);
+            printf("EV3 PRESS i=%d name=%s code=0x%03x kind=%s expect=0x%04x t=%llu\n",
+                   row.idx, row.probes[t].label, (unsigned)code,
+                   kind == 0 ? "key" : "axis", row.probes[t].expect, sw_ms());
+            fflush(stdout);
+            usleep((useconds_t)hold * 1000u);
+            if (kind == 0) emit_key(&pad, code, 0);
+            else {
+                relv = (row.axmode == 2 && code != ABS_HAT0X && code != ABS_HAT0Y) ? 127 : 0;
+                emit_abs(&pad, code, relv);
+            }
+            emit_syn(&pad);
+            printf("EV3 REL i=%d name=%s t=%llu\n", row.idx, row.probes[t].label, sw_ms());
+            fflush(stdout);
+            usleep((useconds_t)rel * 1000u);
+        }
+        if (pad.fd >= 0) { ioctl(pad.fd, UI_DEV_DESTROY); close(pad.fd); pad.fd = -1; }
+        printf("EV3 UNPLUG i=%d t=%llu\n", row.idx, sw_ms());
+        fflush(stdout);
+        usleep((useconds_t)unp * 1000u);
+        if (do_re) {
+            pad_t pad2;
+            if (make_pad_sweep(&pad2, &row, 1) == 0) {
+                printf("EV3 REINSERT i=%d t=%llu\n", row.idx, sw_ms());
+                fflush(stdout);
+                usleep((useconds_t)wait_open * 1000u);
+                ioctl(pad2.fd, UI_DEV_DESTROY);
+                close(pad2.fd);
+                printf("EV3 UNPLUG2 i=%d t=%llu\n", row.idx, sw_ms());
+                fflush(stdout);
+                usleep((useconds_t)unp * 1000u);
+            } else {
+                printf("EV3 REINSERTFAIL i=%d\n", row.idx);
+                fflush(stdout);
+            }
+        }
+        printf("EV3 SWEEP_DONE i=%d t=%llu\n", row.idx, sw_ms());
+        fflush(stdout);
+    }
+    fclose(fp);
+    printf("EV3 SWEEP END\n");
+    fflush(stdout);
+    /* R589: guest 是 initramfs，trace.log 在内存里，QEMU 结束即丢。等 diag 1s flush
+     * 落盘后复制到 9p share (/mnt/sh -> host $V/share)，供 host 侧按时间戳对账。 */
+    sleep(2);
+    {
+        FILE *in = fopen("/sdcard/cubegm/_diag/trace.log", "rb");
+        FILE *out = fopen("/mnt/sh/trace_sweep.log", "wb");
+        if (in && out) {
+            static char buf[65536];
+            size_t n;
+            while ((n = fread(buf, 1, sizeof buf, in)) > 0) {
+                if (fwrite(buf, 1, n, out) != n) break;
+            }
+            fflush(out);
+        }
+        if (in) fclose(in);
+        if (out) fclose(out);
+        printf("EV3 SWEEP TRACE_COPY %s\n", (in && out) ? "OK" : "FAIL");
+        fflush(stdout);
+    }
+    return 0;
+}
+
 int main(int argc, char **argv)
 {
     const char *dbp = (argc > 1) ? argv[1] : "/sdcard/cubegm/controller_db.txt";
@@ -556,6 +857,7 @@ int main(int argc, char **argv)
     pad_t pads[3];
 
     if (!gaps) gaps = "0,10,6";
+    if (mode && !strcmp(mode, "sweep")) return sweep_run();
     sscanf(gaps, "%ld,%ld,%ld", &gaps_s[0], &gaps_s[1], &gaps_s[2]);
 
     fp = fopen(dbp, "r");
