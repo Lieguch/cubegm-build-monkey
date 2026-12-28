@@ -145,6 +145,10 @@ typedef struct {
     char   members_list[CGM_PAD_MAX_MEMBERS][16];
     int    members;
     char   hid_devpath[160];
+    /* ★ R591：成员接口能力并集，用于区分「同一柄多接口（能力互补）」与
+     *   「1拖2 接收器下两柄（能力重叠）」。 */
+    unsigned long keyb[BITS_TO_LONGS(KEY_MAX + 1)];
+    unsigned long absb[BITS_TO_LONGS(ABS_MAX + 1)];
     char   devpath[128];
     unsigned long long rdev;
     unsigned short vid, pid, ver;
@@ -786,9 +790,29 @@ static int input_list_events_sysfs(char names[][16], char hids[][160], int maxn)
     return n;
 }
 
+/* ★ R591（1拖2 双柄被识别为同一个的根因修复）：
+ *   同一 hid 父设备下的多个 eventN 只有「能力互补」才是同一物理手柄的多接口
+ *   拆分（56号：input1/input2 轴与按键分属不同接口）；若两者声明重叠的手柄
+ *   键/轴，则是 1拖2 接收器下的两个独立手柄（0810:0001 两柄各占一个 input
+ *   节点、能力完全相同：61/62号真机 trace 0x1409=0x00000fff ×2、
+ *   0x1580=0x00030027 ×2 铁证）。重叠 ⇒ 不合并，各自独立 pad/slot，
+ *   与原厂 joydev 每 input_dev 一个 jsN 的 1:1 行为一致。 */
+static int cap_overlap_gamepad(const unsigned long *ka, const unsigned long *aa,
+                               const unsigned long *kb, const unsigned long *ab)
+{
+    int i;
+    for (i = BTN_MISC / LONG_BITS; i < (int)BITS_TO_LONGS(KEY_MAX + 1); i++)
+        if (ka[i] & kb[i]) return 1;
+    for (i = 0; i < (int)BITS_TO_LONGS(ABS_MAX + 1); i++)
+        if (aa[i] & ab[i]) return 1;
+    return 0;
+}
+
 static void pad_discover(void)
 {
     char names[16][16], hids[16][160];
+    unsigned long keys[16][BITS_TO_LONGS(KEY_MAX + 1)];
+    unsigned long abss[16][BITS_TO_LONGS(ABS_MAX + 1)];
     int nev = input_list_events_sysfs(names, hids, 16);
     g_pad_n = 0;
     if (nev < 0) { RARCH_LOG("[evdev] /sys/class/input 打不开\n"); return; }
@@ -803,13 +827,12 @@ static void pad_discover(void)
         {
             char pth[128];
             int tfd;
-            unsigned long keyb[BITS_TO_LONGS(KEY_MAX + 1)];
-            unsigned long absb[BITS_TO_LONGS(ABS_MAX + 1)];
+            unsigned long *keyb = keys[i], *absb = abss[i];
             snprintf(pth, sizeof pth, "/dev/input/%s", names[i]);
             tfd = open(pth, O_RDONLY | O_NONBLOCK);
             if (tfd < 0) continue;
-            memset(keyb, 0, sizeof keyb);
-            memset(absb, 0, sizeof absb);
+            memset(keyb, 0, sizeof(keyb[0]) * BITS_TO_LONGS(KEY_MAX + 1));
+            memset(absb, 0, sizeof(absb[0]) * BITS_TO_LONGS(ABS_MAX + 1));
             {
                 int rk = ioctl(tfd, EVIOCGBIT(EV_KEY, sizeof keyb), keyb);
                 int ra = ioctl(tfd, EVIOCGBIT(EV_ABS, sizeof absb), absb);
@@ -838,13 +861,19 @@ static void pad_discover(void)
             /* 仅当 hid 父路径非空且相等才合并（同一物理设备被 HID 拆成多接口）。
              * 无 hid 父（QEMU uinput、平台设备）时 hid 路径为空 ⇒ 不合并，
              * 各 eventN 视为独立 pad，避免把多个设备误并成一个。 */
-            if (hids[i][0] != 0 && !strcmp(g_pads[p].hid_devpath, hids[i])) {
+            if (hids[i][0] != 0 && !strcmp(g_pads[p].hid_devpath, hids[i])
+                && !cap_overlap_gamepad(keys[i], abss[i], g_pads[p].keyb, g_pads[p].absb)) {
                 /* ★ R578：保存全部成员节点名（旧实现只 members++，成员节点名
-                 *   丢失 ⇒ slot 只开主 fd，其余接口的事件永远读不到）。 */
+                 *   丢失 ⇒ slot 只开主 fd，其余接口的事件永远读不到）。
+                 * ★ R591：仅能力互补时合并；能力重叠 = 1拖2 的另一柄，独立成 pad。 */
                 if (g_pads[p].members < CGM_PAD_MAX_MEMBERS)
                     snprintf(g_pads[p].members_list[g_pads[p].members],
                              sizeof g_pads[p].members_list[0], "%s", names[i]);
                 g_pads[p].members++;
+                for (int w = 0; w < (int)BITS_TO_LONGS(KEY_MAX + 1); w++)
+                    g_pads[p].keyb[w] |= keys[i][w];
+                for (int w = 0; w < (int)BITS_TO_LONGS(ABS_MAX + 1); w++)
+                    g_pads[p].absb[w] |= abss[i][w];
                 merged = 0;
                 break;
             }
@@ -855,6 +884,8 @@ static void pad_discover(void)
             snprintf(pd->evname, sizeof pd->evname, "%s", names[i]);
             snprintf(pd->members_list[0], sizeof pd->members_list[0], "%s", names[i]);
             snprintf(pd->hid_devpath, sizeof pd->hid_devpath, "%s", hids[i]);
+            memcpy(pd->keyb, keys[i], sizeof pd->keyb);
+            memcpy(pd->absb, abss[i], sizeof pd->absb);
             snprintf(pd->devpath, sizeof pd->devpath, "/dev/input/%s", names[i]);
             pd->members = 1;
         }
@@ -1121,8 +1152,8 @@ static void setup_fcfg_map(slot_t *s, const cgm_fcfg_t *fc)
     for (int i = 0; i < 24; i++) tab[i] = fc->btn[i];
     memcpy(s->fcfg_tab, tab, sizeof s->fcfg_tab);
     /* 逐成员接口查 EV_KEY 能力，并把该接口的 joydev 序号映射写进 keycode→RK 表。
-     * 同一物理 HID 拆成多接口时（如 0810 的 event1/event2 声明同一组 BTN_*），
-     * 各接口在自己的 joydev 编号下同一 keycode 的 js 序号一致，映射天然统一。 */
+     * ★ R591：pad_discover 仅在能力互补时合并成员，1拖2 两柄（0810:0001）各自
+     *   独立成 pad/slot，不再在此处把两柄的 BTN_* 混成一张表。 */
     for (m = 0; m < s->mfd_n && m < CGM_PAD_MAX_MEMBERS; m++) {
         short jmap[1024];
         int fd = s->mfd[m];
@@ -1235,12 +1266,6 @@ static void build_keycode_map(slot_t *s, const cgm_prof *pr)
             if (s->rk_by_keycode[i]) n++;
         /* a=0x12 保留 n，bit16 表示 BTN_TR 有映射（供门禁/人工核对） */
         CGM_EV_TRACE(0x12u, (unsigned)(n | (s->rk_by_keycode[BTN_TR] ? 0x10000u : 0)));
-#ifdef CGM_DIAG_TRACE_INPUT
-        /* R591 诊断：逐个导出 keycode->RK 位，供 426 sweep 异常逐条核对 */
-        for (i = 0; i < (int)(sizeof s->rk_by_keycode / sizeof s->rk_by_keycode[0]); i++)
-            if (s->rk_by_keycode[i])
-                CGM_EV_TRACE(0x13u, (unsigned)((i << 16) | s->rk_by_keycode[i]));
-#endif
     }
 }
 
@@ -1349,7 +1374,7 @@ static void slot_calibrate(int slot)
         }
     }
     s->state = ST_READY;
-    CGM_EV_TRACE(0x1e01u, 0x590u);   /* R590 构建标识：真机 trace 机械核对 */
+    CGM_EV_TRACE(0x1e01u, 0x591u);   /* R591 构建标识：真机 trace 机械核对 */
     CGM_EV_TRACE(CGM_EV_OPENED, (unsigned)((slot << 16) | (unsigned)(atoi(s->pad.evname + 5) << 8)
                                            | (unsigned)s->btn_n));
     CGM_EV_TRACE(CGM_EV_VER, (unsigned)id.version);

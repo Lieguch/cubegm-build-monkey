@@ -665,6 +665,29 @@ int main(int argc, char **argv)
     chk((poll_key(1) & RK_B) != 0, "C13 序号1 -> B(0x4000) 不受重叠影响");
     press_key(9, BTN_EAST, 0); feed_ev(9, EV_KEY, BTN_EAST, 0); feed_ev(9, EV_SYN, SYN_REPORT, 0); poll_key(1);
 
+    /* C14: 1拖2 接收器（0810:0001）两柄同 hid 父、能力完全相同 ⇒ 必须分成两个独立 pad。
+     * 期望值取自 61/62 号真机 trace：0x1409=0x00000fff (12 keys 0x120..0x12b) ×2、
+     * 0x1580=0x00030027 (ABS_X/Y/Z/RX/RY + HAT0X/Y) ×2；R578 原先按 hid 父合并成 1 个 pad。 */
+    printf("== C14 1-to-2 duplicate capability split (0810:0001, 62号 trace) ==\n");
+    {
+        unsigned long ka[BITS_TO_LONGS(KEY_MAX + 1)], aa[BITS_TO_LONGS(ABS_MAX + 1)];
+        unsigned long kb[BITS_TO_LONGS(KEY_MAX + 1)], ab[BITS_TO_LONGS(ABS_MAX + 1)];
+        memset(ka, 0, sizeof ka); memset(aa, 0, sizeof aa);
+        memset(kb, 0, sizeof kb); memset(ab, 0, sizeof ab);
+        ka[9] = kb[9] = 0x00000fffu;      /* 12 键 0x120..0x12b */
+        aa[0] = ab[0] = 0x00030027u;      /* 六轴含 HAT0X/Y */
+        chk(cap_overlap_gamepad(ka, aa, kb, ab) == 1,
+            "C14 两柄能力完全重叠 -> overlap=1（不合并，各自独立 slot）");
+        /* 互补拆分（56号 input1/input2；C5 形态）：按键与轴分属不同接口 */
+        memset(kb, 0, sizeof kb); memset(aa, 0, sizeof aa);
+        chk(cap_overlap_gamepad(ka, aa, kb, ab) == 0,
+            "C14 互补接口（键/轴分离）-> overlap=0（合并为同一 pad）");
+        /* 仅缺一个键的部分重叠也算重复手柄 */
+        kb[9] = 0x00000ffeu;
+        chk(cap_overlap_gamepad(ka, aa, kb, ab) == 1,
+            "C14 部分键重叠 -> overlap=1（不合并）");
+    }
+
     printf("== SUMMARY: pass=%d fail=%d ==\n", passes, fails);
     return fails ? 1 : 0;
 }
