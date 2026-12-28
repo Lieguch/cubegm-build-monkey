@@ -831,11 +831,11 @@ static void pad_discover(void)
             snprintf(pth, sizeof pth, "/dev/input/%s", names[i]);
             tfd = open(pth, O_RDONLY | O_NONBLOCK);
             if (tfd < 0) continue;
-            memset(keyb, 0, sizeof(keyb[0]) * BITS_TO_LONGS(KEY_MAX + 1));
-            memset(absb, 0, sizeof(absb[0]) * BITS_TO_LONGS(ABS_MAX + 1));
+            memset(keyb, 0, sizeof(keys[0]));
+            memset(absb, 0, sizeof(abss[0]));
             {
-                int rk = ioctl(tfd, EVIOCGBIT(EV_KEY, sizeof keyb), keyb);
-                int ra = ioctl(tfd, EVIOCGBIT(EV_ABS, sizeof absb), absb);
+                int rk = ioctl(tfd, EVIOCGBIT(EV_KEY, sizeof(keys[0])), keyb);
+                int ra = ioctl(tfd, EVIOCGBIT(EV_ABS, sizeof(abss[0])), absb);
                 /* ★ R587：删除每次发现都对每个 eventN 格式化 10 个 %08x 的两条 RARCH_LOG
                  *   （R580 定位仪器已完成使命；62号空闲槽每秒全量重扫时它在手柄线程里放大开销）。
                  *   保留 diag 探针（仅 -DCGM_DIAG_TRACE_INPUT 编译）。 */
